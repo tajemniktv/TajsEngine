@@ -6,7 +6,10 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 
+#include "engine/renderer/transport/path_wave.h"
 #include <algorithm>
+#include <bit>
+#include <stdexcept>
 #include <cmath>
 #include <format>
 
@@ -35,11 +38,18 @@ XMFLOAT2 halton_pixels(unsigned phase) { return {radical_inverse(phase, 2U) - .5
 
 void ViewHistory::resize(unsigned const width, unsigned const height) {
     if (path_history_[0U] != nullptr || temporal_history_[0U].color != nullptr) {
-        ID3D12Resource* retired[] = {path_history_[0U].Get(),           path_history_[1U].Get(),
-                                     temporal_history_[0U].color.Get(), temporal_history_[0U].surface.Get(),
-                                     temporal_history_[1U].color.Get(), temporal_history_[1U].surface.Get(),
-                                     path_denoise_[0U].Get(),           path_denoise_[1U].Get(),
-                                     path_phase_target_.Get()};
+        ID3D12Resource* retired[] = {path_history_[0U].Get(),
+                                     path_history_[1U].Get(),
+                                     temporal_history_[0U].color.Get(),
+                                     temporal_history_[0U].surface.Get(),
+                                     temporal_history_[1U].color.Get(),
+                                     temporal_history_[1U].surface.Get(),
+                                     path_denoise_[0U].Get(),
+                                     path_denoise_[1U].Get(),
+                                     path_phase_target_.Get(),
+                                     work_.Get(),
+                                     queues_.Get(),
+                                     arguments_.Get()};
         graphics_.defer_release(retired);
     }
     width_ = width;
@@ -47,6 +57,10 @@ void ViewHistory::resize(unsigned const width, unsigned const height) {
     path_history_ = {};
     path_denoise_ = {};
     path_phase_target_.Reset();
+    work_.Reset();
+    queues_.Reset();
+    arguments_.Reset();
+    capacity_ = 0;
     temporal_history_ = {};
     invalidate_scene();
 }
@@ -212,8 +226,77 @@ void ViewHistory::ensure_path_history() {
     path_history_ = std::move(histories);
 }
 
+void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& phase, PathWave const& wave,
+                              ID3D12CommandSignature& dispatch) {
+    auto const count = phase.pixel_samples();
+    if (!count || count > PathSchedule::bounce_slots)
+        throw std::logic_error("Invalid wavefront path batch");
+    constexpr auto storage = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    constexpr auto indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+    constexpr auto sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+    if (capacity_ < count) {
+        auto const buffer = [&](unsigned bytes, wchar_t const* name) {
+            return graphics::create_buffer(graphics_.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, name,
+                                           graphics::MemorySubsystem::Reconstruction, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        };
+        unsigned const capacity = std::bit_ceil(static_cast<unsigned>(count));
+        // PathWork has a 524-byte DXIL stride including 32-bit bools.
+        auto work = buffer(640U * capacity, L"Path state");
+        auto queues = buffer(8U * (capacity + 1U), L"Path queues");
+        auto arguments = buffer(sizeof(D3D12_DISPATCH_ARGUMENTS), L"Path dispatch");
+        if (capacity_) {
+            ID3D12Resource* retired[]{work_.Get(), queues_.Get(), arguments_.Get()};
+            graphics_.defer_release(retired);
+        }
+        work_ = std::move(work);
+        queues_ = std::move(queues);
+        arguments_ = std::move(arguments);
+        capacity_ = capacity;
+        for (auto* resource : {work_.Get(), queues_.Get(), arguments_.Get()})
+            Device::transition(list, *resource, D3D12_RESOURCE_STATE_COMMON, storage);
+    } else {
+        Device::order_uav(list, work_.Get(), sync);
+        Device::order_uav(list, queues_.Get(), sync);
+    }
+    list.SetComputeRootUnorderedAccessView(path_work_root, work_->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(path_queue_root, queues_->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(path_arguments_root, arguments_->GetGPUVirtualAddress());
+    auto const grid = [&](auto const& pipeline, char const* label) {
+        auto const detail = gpu_detail(list, label);
+        list.SetPipelineState(pipeline.Get());
+        list.Dispatch((phase.width + 7U) / 8U, (phase.height + 7U) / 8U, 1U);
+    };
+    grid(wave.generate, "Path generation");
+    for (unsigned bounce = 0; bounce < path_bounces_; ++bounce) {
+        list.SetComputeRoot32BitConstant(path_iteration_root, bounce, 0U);
+        Device::order_uav(list, queues_.Get(), sync);
+        {
+            auto const detail = gpu_detail(list, "Path queue advance");
+            list.SetPipelineState(wave.advance.Get());
+            list.Dispatch(1U, 1U, 1U);
+        }
+        Device::transition(list, *arguments_.Get(), storage, indirect);
+        Device::order_uav(list, queues_.Get(), sync);
+        auto const run = [&](auto const& pipeline, char const* label) {
+            Device::order_uav(list, work_.Get(), sync);
+            auto const detail = gpu_detail(list, label);
+            list.SetPipelineState(pipeline.Get());
+            list.ExecuteIndirect(&dispatch, 1U, arguments_.Get(), 0U, nullptr, 0U);
+        };
+        if (bounce || !path_raster_primary_)
+            run(wave.traverse, "Path traversal");
+        run(wave.shade, "Path shading");
+        run(wave.shadow, "Path shadow");
+        if (bounce + 1U < path_bounces_)
+            run(wave.continuation, "Path continuation");
+        Device::transition(list, *arguments_.Get(), indirect, storage);
+    }
+    Device::order_uav(list, work_.Get(), sync);
+    grid(wave.accumulate, "Path accumulation");
+}
+
 void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
-                              PathPhase const& phase) const {
+                              PathPhase const& phase, PathWave const* wave, ID3D12CommandSignature& dispatch) {
     unsigned const next = path_write_slot_;
     auto&          target = phase.refines_preview() ? *path_phase_target_.Get() : *path_history_[next].Get();
     list.SetComputeRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
@@ -241,8 +324,10 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
         list.ClearRenderTargetView(rtvs_.cpu(path_target_rtv + next), empty, 0, nullptr);
     }
     Device::transition(list, target, state, write);
-    list.SetPipelineState(&pipeline);
-    {
+    if (wave) {
+        record_wave(list, phase, *wave, dispatch);
+    } else {
+        list.SetPipelineState(&pipeline);
         auto const detail = gpu_detail(list, "Path integration dispatch");
         list.Dispatch((phase.width + 7U) / 8U, (phase.height + 7U) / 8U, 1U);
     }

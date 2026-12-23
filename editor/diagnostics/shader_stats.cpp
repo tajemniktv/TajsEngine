@@ -76,6 +76,13 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
                                    "VisibilityLocalShadowMask",
                                    "VisibilityLocalShadowMask-compressed8",
                                    "TraceReferenceOpaque-compressed8-no-mesh-proposals",
+                                   "PathGenerate-compressed8",
+                                   "PathAdvance-compressed8",
+                                   "PathTraverse-compressed8",
+                                   "PathShade-compressed8",
+                                   "PathShadow-compressed8",
+                                   "PathContinue-compressed8",
+                                   "PathAccumulate-compressed8",
                                    "TraceReference",
                                    "TraceReference-compressed8",
                                    "TraceReferenceOpaque",
@@ -91,7 +98,8 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
             auto const& entry = entries.at(name);
             auto const  vertex = stem == "Shade-no-local-rays" ? "ViewVertex.dxil" : "PreviewVertex.dxil";
             using platform::diagnostics::file_sha256;
-            auto const vertex_hash = stem.starts_with("TraceReference") ? std::string{} : file_sha256(shaders / vertex);
+            auto const vertex_hash =
+                (stem.starts_with("TraceReference") || stem.starts_with("Path")) ? std::string{} : file_sha256(shaders / vertex);
             if (entry.at("shader_sha256") != file_sha256(shaders / name) || entry.at("vertex_sha256") != vertex_hash)
                 result.variants[name] = {{L"Offline shader ISA", L"Stale DXIL · regenerate shader statistics"}};
             else
@@ -108,11 +116,20 @@ ShaderStatRows shader_stat_rows(ShaderStatsCache const& cache, renderer::Complet
     auto const variant = frame.stage_shader(stage);
     if (variant.empty())
         return {};
+    ShaderStatRows rows;
     if (!cache.unavailable.empty())
-        return {{L"Offline shader ISA", cache.unavailable}};
-    auto const entry = cache.variants.find(variant);
-    if (entry == cache.variants.end())
-        return {{L"Offline shader ISA", L"No matching shader analysis"}};
-    return entry->second;
+        rows.emplace_back(L"Offline shader ISA", cache.unavailable);
+    else if (auto const entry = cache.variants.find(variant); entry != cache.variants.end())
+        rows = entry->second;
+    else
+        rows.emplace_back(L"Offline shader ISA", L"No matching shader analysis");
+    if (stage == Stage::Reference) {
+        for (auto const& kernel : frame.path_kernels) {
+            rows.emplace_back(L"Path kernel", std::wstring(kernel.begin(), kernel.end()));
+            if (auto const found = cache.variants.find(kernel); found != cache.variants.end())
+                rows.insert(rows.end(), found->second.begin(), found->second.end());
+        }
+    }
+    return rows;
 }
 } // namespace tajs::editor

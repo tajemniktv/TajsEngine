@@ -415,6 +415,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"fsr_sharpening_enabled", frame.fsr_quality && frame.fsr_sharpness > 0},
                   {"fsr_sharpness", frame.fsr_sharpness},
                   {"frame_generation", frame.frame_generation},
+                  {"path_wavefront", frame.path_wavefront},
                   {"path_progressive_preview", frame.path_progressive_preview},
                   {"path_adaptive_budget", frame.path_phase_target_ms > 0},
                   {"path_phase_target_ms", frame.path_phase_target_ms},
@@ -433,6 +434,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
             settings[reference].swap(settings[interactive]);
     };
     sampling("path_sample_limit", "reference_sample_limit");
+    sampling("path_wavefront", "reference_wavefront");
     sampling("path_progressive_preview", "reference_progressive_preview");
     sampling("path_continuous", "reference_continuous");
     sampling("path_seed", "reference_seed");
@@ -483,7 +485,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
             settings["shadow_filter_scale"] = nullptr;
         if (!paths)
             for (auto key : {"path_sample_limit", "path_continuous", "path_max_bounces", "path_samples_per_frame", "path_phase_target_ms",
-                             "path_progressive_preview", "direct_light_sampling"})
+                             "path_wavefront", "path_progressive_preview", "direct_light_sampling"})
                 settings[key] = nullptr;
     }
     return settings;

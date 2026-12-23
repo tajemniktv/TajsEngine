@@ -321,6 +321,10 @@ std::array const schema{
                                      Group::PathReference, {}, core::SettingRange{0, Settings::max_path_seed}),
     field<&Settings::reference_max_bounces>("reference_max_bounces", "Maximum bounces", "Maximum scattering events per reference path.",
                                             Group::PathReference, {}, core::SettingRange{1, Settings::max_reference_bounces}),
+    field<&Settings::reference_wavefront>(
+        "reference_wavefront", "Wavefront execution",
+        "Queue opaque Compressed8 paths by bounce. Turn off to compare fused compute. Optical transport, all-hit proposals, reservoir reuse and ray counters use fused compute.",
+        Group::PathReference),
     field<&Settings::reference_progressive_preview>(
         "reference_progressive_preview", "Progressive preview",
         "Refine a coarse image across the view during the first sample. Off shows full-detail tiles as they finish.", Group::PathReference),
@@ -363,6 +367,10 @@ std::array const schema{
     field<&Settings::path_max_bounces>("path_max_bounces", "Maximum bounces",
                                        "Maximum BSDF or phase-scattering events along a path. Enter 1 to 64.", Group::PathTransport, {},
                                        core::SettingRange{1, Settings::max_path_bounces}),
+    field<&Settings::path_wavefront>(
+        "path_wavefront", "Wavefront execution",
+        "Queue opaque Compressed8 paths by bounce. Turn off to compare fused compute. Optical transport, all-hit proposals, reservoir reuse and ray counters use fused compute.",
+        Group::PathTransport),
     field<&Settings::path_progressive_preview>(
         "path_progressive_preview", "Progressive preview",
         "Refine a coarse image across the view during the first sample. Off shows full-detail tiles as they finish.", Group::PathTransport),

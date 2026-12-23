@@ -2267,6 +2267,7 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
         auto const plan = make_frame_plan(frame, available);
         EXPECT_EQ(plan.effective.direct_light_sampling, SpatialReservoir);
         EXPECT_EQ(plan.effective.light_selection, AnalyticLightSelection::WorldAllHits);
+        EXPECT_FALSE(plan.effective.path_wavefront);
         EXPECT_EQ(plan.direct_sampling_fallback, FrameFallback::None);
         EXPECT_EQ(plan.path_uses_surface(), !software);
         EXPECT_FALSE(plan.executes(Stage::ReceiverLights));
@@ -2287,7 +2288,11 @@ TEST(RendererFramePlan, SpatialReservoirOnlySamplesOpaqueFinalPaths) {
     }
     frame.output = Output::PathReference;
     expect_fallback();
+    EXPECT_TRUE(make_frame_plan(frame, available).effective.path_wavefront);
     frame.output = Output::Lighting;
+    frame.direct_light_sampling = ReservoirReuse;
+    EXPECT_FALSE(make_frame_plan(frame, available).effective.path_wavefront);
+    frame.direct_light_sampling = SpatialReservoir;
     frame.path_transport = false;
     auto const inactive = make_frame_plan(frame, available);
     EXPECT_EQ(inactive.effective.direct_light_sampling, Exhaustive);

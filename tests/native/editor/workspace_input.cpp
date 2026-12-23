@@ -180,6 +180,18 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     workspace.bind_diagnostics(diagnostics);
     EXPECT_FALSE(value(L"Path Transport").empty());
     EXPECT_TRUE(value(L"Path Reference").empty());
+    auto const integration = static_cast<unsigned>(renderer::Stage::Reference);
+    frame->stage_shaders[integration] = "PathGenerate-compressed8.dxil";
+    frame->path_kernels = {"PathAdvance-compressed8.dxil"};
+    frame->timings.available[integration] = true;
+    frame->timings.milliseconds[integration] = 0.125;
+    workspace.bind_diagnostics(diagnostics);
+    EXPECT_EQ(value(L"Compute shader"), L"PathGenerate-compressed8.dxil");
+    EXPECT_EQ(value(L"Path kernel"), L"PathAdvance-compressed8.dxil");
+    frame->timings.available[integration] = false;
+    frame->timings.milliseconds[integration] = 0;
+    frame->stage_shaders[integration].clear();
+    frame->path_kernels.clear();
     frame->plan = original_plan;
     frame->workload.detail_pages = {};
     workspace.bind_diagnostics(diagnostics);

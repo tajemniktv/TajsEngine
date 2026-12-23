@@ -129,9 +129,10 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
                 auto const completed = viewer.latest_completed_frame();
                 ASSERT_TRUE(completed && completed->plan.available());
                 ASSERT_TRUE(completed->plan.integrates_paths());
+                EXPECT_EQ(completed->plan.effective.path_wavefront, !counters);
+                EXPECT_EQ(completed->path_kernels.empty(), counters);
                 auto const shader = completed->stage_shader(Stage::Reference);
-                EXPECT_EQ(shader,
-                          counters ? "TraceReferenceOpaqueCounters.dxil" : "TraceReferenceOpaque-compressed8-no-mesh-proposals.dxil");
+                EXPECT_EQ(shader, counters ? "TraceReferenceOpaqueCounters.dxil" : "PathGenerate-compressed8.dxil");
                 EXPECT_TRUE(completed->stage_shader(Stage::Occlusion).empty());
                 ASSERT_EQ(completed->plan.effective.ray_build, frame.ray_build);
                 ASSERT_EQ(completed->plan.effective.visible_background, frame.visible_background);

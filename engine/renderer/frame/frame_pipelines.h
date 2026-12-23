@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/renderer/transport/path_wave.h"
+
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/renderer/geometry/primitive_pipeline.h"
@@ -203,6 +205,9 @@ private:
     bool                                            warm_validation_;
     std::vector<Pipeline>*                          cache_;
 
+    PathWave                                       wave_;
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature> path_dispatch_;
+    bool wavefront(FramePlan const& plan, bool instrumented) const;
     Signature                                      path_root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    ray_diagnostic_root_;

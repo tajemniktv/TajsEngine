@@ -2023,11 +2023,28 @@ the outgoing side of the geometric plane and stop short of finite emitters.
 The offset accounts for world-space precision. Reconstructed receivers use
 a sampling-scale floor and path hits include error from distance traveled.
 
-TajsPT integrates paths in 8×8 compute groups on the direct queue. The
-dispatch covers one scheduled region, reads the previous complete history
-and writes either a full-detail tile or compact preview samples. Preview
-reconstruction remains a graphics pass. Compute dispatch alone implies
-neither asynchronous overlap nor separate bounce queues.
+TajsPT runs compute on the direct queue. Path Transport and Path Reference
+each have a **Wavefront execution** setting, enabled by default. Switch it
+off for a fused compute comparison. Both schedules use the same sample
+sequence, BSDFs, history and region budget. Preview reconstruction remains
+a graphics pass.
+
+For opaque Compressed8 transport with independent samples, 8×8 groups
+generate paths with stable pixel and sample IDs. An indirect dispatch reads
+the active count each bounce. Groups of 64 traverse, shade, evaluate direct
+lighting and shadow visibility, then sample continuation. A raster first
+hit skips the first traversal. Continuation includes the mesh proposal
+query and compacts at most one survivor per input into the other queue.
+An 8×8 accumulation pass combines samples in order. Each view retains
+storage sized to the largest phase until resize, up to 81 MiB plus dispatch
+arguments and allocation overhead. Full material records and queue traffic
+can make this slower than fused compute.
+
+Binary traversal, optical and thin materials, participating media, all-hit
+light proposals, reservoir reuse and instrumented ray counters use fused
+compute. Check the selected shaders in Diagnostics. A recorded indirect
+dispatch can have zero active groups. Ray counters describe a separate
+replay and cannot establish the wavefront queue population.
 
 BVH8 traversal intersects two groups of four child boxes at a time.
 The ray signs select near and far byte planes before decoding. Parallel axes

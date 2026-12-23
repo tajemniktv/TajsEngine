@@ -343,6 +343,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.path_restart_at_target);
         mix(o.reference_samples_per_frame);
         mix(o.path_progressive_preview);
+        mix(o.path_wavefront);
         mix(o.path_phase_target_ms);
         mix(o.reference_denoise);
         mix(o.mesh_light_sampling);
@@ -1924,7 +1925,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->detailed_gpu = bool(details);
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
     plan.geometry_sources = geometry_sources_;
-    recorded->plan = plan;
     recorded->path_sample_begin = history_.path_samples();
     recorded->path_samples_generated = phase.completed_samples();
     recorded->temporal_history_frames = temporal ? history_.temporal_frames() + 1U : 0U;
@@ -1939,6 +1939,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const counter_stage = plan.ray_counter_stage();
     bool const instrument_rays = collection.ray_counters && counter_stage != Stage::Count && plan.executes(counter_stage);
     bool const count_ao = instrument_rays && counter_stage == Stage::Occlusion;
+    plan.effective.path_wavefront = pipelines_.wavefront(plan, instrument_rays);
+    recorded->plan = plan;
     recorded->ray_counters.requested = collection.ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
     recorded->render_settings_identity =
@@ -2235,8 +2237,21 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_material_preview(list, options);
     }
     if (begin_stage(Stage::Reference)) {
-        auto& pipeline = pipelines_.path_pipeline(plan, instrument_rays);
+        auto const* wave = plan.effective.path_wavefront ? &pipelines_.wave_ : nullptr;
+        auto&       pipeline = wave ? pipelines_.wave_.generate : pipelines_.path_pipeline(plan, instrument_rays);
         record_shader(Stage::Reference, pipeline);
+        if (wave) {
+            auto const record_kernel = [&](auto& kernel) { recorded->path_kernels.push_back(pipelines_.stage_shader(kernel)); };
+            auto&      kernels = pipelines_.wave_;
+            record_kernel(kernels.advance);
+            if (!plan.path_uses_surface() || options.reference_bounces > 1U)
+                record_kernel(kernels.traverse);
+            record_kernel(kernels.shade);
+            record_kernel(kernels.shadow);
+            if (options.reference_bounces > 1U)
+                record_kernel(kernels.continuation);
+            record_kernel(kernels.accumulate);
+        }
         list.SetComputeRootSignature(pipelines_.path_root_.Get());
         list.SetComputeRootConstantBufferView(0U, slot.constants->GetGPUVirtualAddress());
         list.SetComputeRootDescriptorTable(6U, srvs_.gpu(lights_srv));
@@ -2260,7 +2275,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         };
         list.OMSetRenderTargets(0U, nullptr, FALSE, nullptr);
         transition_guides(true);
-        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase);
+        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase, wave, *pipelines_.path_dispatch_.Get());
         transition_guides(false);
         if (counters)
             counters->resolve(list);

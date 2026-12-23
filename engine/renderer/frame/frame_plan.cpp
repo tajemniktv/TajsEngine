@@ -517,6 +517,7 @@ void project_sampling(FrameOptions& frame, scene::RenderSettings const& settings
     frame.path_seed = reference ? settings.reference_seed : settings.path_seed;
     frame.continuous_reference = reference ? settings.reference_continuous : settings.path_continuous;
     frame.mesh_light_sampling = reference ? settings.reference_mesh_light_sampling : settings.mesh_light_sampling;
+    frame.path_wavefront = reference ? settings.reference_wavefront : settings.path_wavefront;
     frame.path_progressive_preview = reference ? settings.reference_progressive_preview : settings.path_progressive_preview;
     frame.path_phase_target_ms = !reference && settings.path_adaptive_budget ? settings.path_phase_target_ms : 0.F;
     frame.path_restart_at_target = !reference && settings.path_restart_at_target;
@@ -837,6 +838,13 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         plan.effective.technique = Technique::Off;
     }
     choose_providers(plan, needs, availability, ray_ready);
+    // Reservoir reuse can feed a winner into the next sample in the same batch.
+    // Only independent samples may run concurrently in the compact queues.
+    plan.effective.path_wavefront = plan.integrates_paths() && requested.path_wavefront && !plan.complex_path_transport &&
+                                    !plan.thin_path_transport &&
+                                    plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8 &&
+                                    plan.effective.direct_light_sampling != scene::DirectLightSampling::ReservoirReuse &&
+                                    plan.effective.light_selection == AnalyticLightSelection::None;
     plan.effective.reproject_light_proposals =
         requested.reproject_light_proposals && plan.path_uses_surface() && plan.analytic_lighting_enabled() &&
         requested.output == Output::Lighting && !plan.complex_path_transport && !plan.thin_path_transport &&

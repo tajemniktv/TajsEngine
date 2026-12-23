@@ -10,6 +10,7 @@ class Device;
 }
 
 namespace tajs::renderer {
+struct PathWave;
 class ViewHistory {
 public:
     ViewHistory(graphics::Device& graphics, graphics::DescriptorHeap const& rtvs, graphics::DescriptorHeap const& srvs)
@@ -35,7 +36,7 @@ public:
     [[nodiscard]] DirectX::XMFLOAT4X4 const& previous_view() const { return temporal_previous_view_; }
 
     void record_path(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
-                     PathPhase const& phase) const;
+                     PathPhase const& phase, PathWave const* wave, ID3D12CommandSignature& dispatch);
     void resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
     [[nodiscard]] unsigned previous_temporal_surface_srv() const;
     void record_temporal(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
@@ -75,6 +76,9 @@ private:
     DirectX::XMFLOAT4X4                                   path_view_{};
     Microsoft::WRL::ComPtr<ID3D12Resource>                path_phase_target_;
     PathSchedule                                          path_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                work_, queues_, arguments_;
+    unsigned                                              capacity_ = 0;
+    void record_wave(ID3D12GraphicsCommandList& list, PathPhase const& phase, PathWave const& wave, ID3D12CommandSignature& dispatch);
     // The slot survives a camera move so a validated proposal can still
     // read metadata. Only path_.samples() authorizes radiance accumulation.
     unsigned                   path_write_slot_ = 0;

@@ -447,10 +447,25 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   Point `--assets` at the staged assets of the build under test. Restart the
   editor and expand the relevant stage in Diagnostics → GPU.
   The editor checks the Navi 10 adapter and the compute DXIL hash for
-  TajsPT or both vertex and pixel DXIL hashes for graphics pipelines. Only the
-  analyzed lighting, AO, reflection, local mask and path variants have estimates. The register ceiling
-  is an upper bound on occupancy. Capture counters
-  separately from ordinary timings. For a presented RGP Cache trace,
+  each TajsPT kernel or both vertex and pixel DXIL hashes for graphics pipelines.
+  To compare path schedules, change **Wavefront execution** in the active
+  Path Transport or Path Reference group. Restart sampling and check the
+  path stage for `PathGenerate` and the additional kernels. A `TraceReference`
+  variant indicates fused execution. Enable detailed GPU timings for the
+  per-dispatch breakdown. Turn off ray counters when timing wavefront.
+  Only the analyzed lighting, AO, reflection, local mask and path variants
+  have estimates. The register ceiling is an upper bound on occupancy.
+
+  For the private Bistro Exterior benchmark set `TAJS_DEMAND_SCENE` to
+  the absolute Scene path. Run `RendererGeometryScaleGpu.DISABLED_LabPathCosts`
+  and `DISABLED_LabFusedPathCosts` in the same suite separately with
+  `--gtest_also_run_disabled_tests`. The two tests check the selected
+  schedule, time complete 320×180 samples and replay with counters.
+  Use `DISABLED_LabPathSchedule` and `DISABLED_LabFusedPathSchedule`
+  for 1080p previews and full-detail tiles. Compare the same FOV, primary,
+  mesh sampling, phase target and sample number across runs.
+
+  For a presented RGP Cache trace,
   `python tools/profiling/rgp_cache.py profile.rgp --frame 32` summarizes
   device samples during the longest submission on that frame. See the
   script for capture options and supported trace format.

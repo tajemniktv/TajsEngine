@@ -299,7 +299,8 @@ void gpu_history(Readouts& rows, DiagnosticsView const& state, renderer::Complet
             frame.render_settings_identity != selected.render_settings_identity || frame.render_width != selected.render_width ||
             frame.render_height != selected.render_height || frame.display_width != selected.display_width ||
             frame.display_height != selected.display_height || frame.stage_shaders != selected.stage_shaders ||
-            frame.detailed_gpu != selected.detailed_gpu || frame.details_truncated != selected.details_truncated ||
+            frame.path_kernels != selected.path_kernels || frame.detailed_gpu != selected.detailed_gpu ||
+            frame.details_truncated != selected.details_truncated ||
             frame.ray_counters.instrumented != selected.ray_counters.instrumented ||
             frame.workload.submission_counters != selected.workload.submission_counters)
             break;
@@ -484,7 +485,8 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
             rows.back().indent = 1;
             auto stats = shader_stat_rows(state.shader_stats, frame, stage);
             if (auto shader = frame.stage_shader(stage); !shader.empty())
-                stats.insert(stats.begin(), {L"Pixel shader", wide(std::string(shader))});
+                stats.insert(stats.begin(),
+                             {stage == renderer::Stage::Reference ? L"Compute shader" : L"Pixel shader", wide(std::string(shader))});
             auto const has_geometry =
                 std::ranges::any_of(frame.geometry_intervals, [stage](auto const& interval) { return interval.stage == stage; });
             if (!details.roots[index].empty() || !stats.empty() || has_geometry) {
@@ -1311,6 +1313,9 @@ void shader_coverage(Readouts& rows, DiagnosticsView const& state, renderer::Com
         for (unsigned i = 0; i < frame.stage_shaders.size(); ++i)
             if (frame.plan.passes[i].execute && !frame.stage_shaders[i].empty())
                 ++selections[frame.stage_shaders[i]];
+        if (frame.plan.executes(renderer::Stage::Reference))
+            for (auto const& kernel : frame.path_kernels)
+                ++selections[kernel];
     }
     heading(rows, L"Shader coverage", L"Retained submissions through selection · same view and project · all settings");
     row(rows, L"Completed submissions", std::to_wstring(records));

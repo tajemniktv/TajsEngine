@@ -471,7 +471,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     check(device.CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create frame root signature");
     // Path kernels share the frame resources, without the draw-only bindings.
-    D3D12_ROOT_PARAMETER path_parameters[path_counter_root + 1U]{};
+    D3D12_ROOT_PARAMETER path_parameters[path_iteration_root + 1U]{};
     for (unsigned i = 0; i < path_output_root; ++i) {
         path_parameters[i] = parameters[i];
         path_parameters[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -487,6 +487,16 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     path_parameters[path_region_root].Constants = {.ShaderRegister = 2U, .RegisterSpace = 0U, .Num32BitValues = 4U};
     path_parameters[path_counter_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     path_parameters[path_counter_root].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 3U};
+    for (unsigned slot = path_work_root; slot <= path_arguments_root; ++slot) {
+        path_parameters[slot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        path_parameters[slot].Descriptor = {.ShaderRegister = 1U + slot - path_work_root, .RegisterSpace = 0U};
+    }
+    path_parameters[path_iteration_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    path_parameters[path_iteration_root].Constants = {.ShaderRegister = 3U, .RegisterSpace = 0U, .Num32BitValues = 1U};
+    D3D12_INDIRECT_ARGUMENT_DESC dispatch{};
+    dispatch.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+    D3D12_COMMAND_SIGNATURE_DESC const indirect{sizeof(D3D12_DISPATCH_ARGUMENTS), 1U, &dispatch, 0U};
+    check(device.CreateCommandSignature(&indirect, nullptr, IID_PPV_ARGS(&path_dispatch_)), "Create path dispatch signature");
     auto path_samplers = std::to_array(static_samplers);
     for (auto& s : path_samplers)
         s.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -838,6 +848,18 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.RTVFormats[0] = reference_format;
     desc.pixel = assets / "ResolvePathPhase.dxil";
     create_pipeline(desc, path_phase_pipeline_, "Create path phase resolve pipeline");
+    auto const path_stage = [&](Pipeline& destination, char const* entry) {
+        desc.pixel = material_shader(std::string(entry) + "-compressed8.dxil");
+        create_pipeline(desc, destination, "Create wavefront path pipeline");
+        entries_.at(std::addressof(destination)).recipe.compute = true;
+    };
+    path_stage(wave_.generate, "PathGenerate");
+    path_stage(wave_.advance, "PathAdvance");
+    path_stage(wave_.traverse, "PathTraverse");
+    path_stage(wave_.shade, "PathShade");
+    path_stage(wave_.shadow, "PathShadow");
+    path_stage(wave_.continuation, "PathContinue");
+    path_stage(wave_.accumulate, "PathAccumulate");
     auto const path_variants = [&](PathKernels& paths, char const* suffix, bool counters) {
         auto const add = [&](Pipeline& destination, char const* entry, wchar_t const* name) {
             desc.pixel = material_shader(std::string(entry) + suffix + ".dxil");
@@ -902,6 +924,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     if (cache_)
         cache_->resize(entries_.size());
 }
+
+bool FramePipelines::wavefront(FramePlan const& plan, bool instrumented) const { return plan.effective.path_wavefront && !instrumented; }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
     auto& paths = instrumented ? instrumented_paths_ : paths_[walk_index(plan.effective)];
@@ -1125,7 +1149,16 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     bool const instrument = ray_counters && plan.ray_counter_stage() != Stage::Count;
     if (plan.pass(Stage::Reference).required) {
         add(path_phase_pipeline_);
-        add(path_pipeline(plan, instrument));
+        if (wavefront(plan, instrument)) {
+            add(wave_.generate);
+            add(wave_.advance);
+            add(wave_.traverse);
+            add(wave_.shade);
+            add(wave_.shadow);
+            add(wave_.continuation);
+            add(wave_.accumulate);
+        } else
+            add(path_pipeline(plan, instrument));
     }
     if (plan.pass(Stage::Denoise).required)
         add(path_denoise_pipeline_);

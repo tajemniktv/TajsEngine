@@ -251,6 +251,7 @@ struct FrameOptions {
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
     float                                reference_samples_per_frame = 1;
     bool                                 path_progressive_preview = true;
+    bool                                 path_wavefront = true;
     float                                path_phase_target_ms = 0;
     bool                                 reference_denoise = false;
     bool                                 mesh_light_sampling = false;

@@ -16,6 +16,7 @@
 #include <cmath>
 #include <format>
 #include <iostream>
+#include <map>
 #include <numeric>
 #include <unordered_set>
 
@@ -487,6 +488,7 @@ void measure_path_schedule(Renderer& view, scene::Camera const& eye, FrameOption
                 auto const done = view.latest_completed_frame();
                 ASSERT_TRUE(done);
                 ASSERT_TRUE(done->timings.measured(Stage::Reference));
+                ASSERT_EQ(!done->path_kernels.empty(), frame.path_wavefront);
                 ASSERT_EQ(done->path_phase, submissions);
                 ++submissions;
                 ASSERT_LE(submissions, done->path_phase_count);
@@ -520,7 +522,7 @@ enum class LabStudy { Passes, RayAO, Paths, Schedule };
 
 // Keep the camera, publication and native materials fixed. Timing includes
 // neither diagnostic atomics nor capture. The counter draw replays sample zero.
-void lab_pass_costs(LabStudy study) {
+void lab_pass_costs(LabStudy study, bool wavefront = true) {
     wchar_t*    raw = nullptr;
     std::size_t length = 0;
     ASSERT_EQ(_wdupenv_s(&raw, &length, L"TAJS_DEMAND_SCENE"), 0);
@@ -553,6 +555,7 @@ void lab_pass_costs(LabStudy study) {
     constexpr unsigned width = 320, height = 180;
     FrameOptions       screen{.technique = Technique::Hard, .ambient_occlusion = true};
     screen.ao_radius = .25F;
+    screen.path_wavefront = wavefront;
     screen.reference_samples = 1;
     screen.reference_bounces = 4;
     auto ao = screen;
@@ -644,6 +647,8 @@ void lab_pass_costs(LabStudy study) {
             for (unsigned i = 0; i < 15; ++i) {
                 auto const  phases = draw(frame);
                 auto const& first = *phases.front();
+                if (paths)
+                    ASSERT_EQ(!first.path_kernels.empty(), wavefront);
                 if (i == 0)
                     std::cout << labels[m] << " shader=" << first.stage_shader(stage) << " lighting=" << first.stage_shader(Stage::Lighting)
                               << " phases=" << phases.size() << std::endl;
@@ -693,8 +698,9 @@ void lab_pass_costs(LabStudy study) {
                 // A separate replay keeps extra timestamp queries out of the medians.
                 options.detailed_gpu = true;
                 graphics::configure_graphics_diagnostics(options);
-                auto const details = draw(frame);
-                double     integration = 0, accumulation = 0;
+                auto const                    details = draw(frame);
+                std::map<std::string, double> kernel_ms;
+                double                        integration = 0, accumulation = 0;
                 for (auto const& done : details) {
                     ASSERT_TRUE(done->detailed_gpu && !done->details_truncated);
                     unsigned traced = 0, resolved = 0;
@@ -702,9 +708,11 @@ void lab_pass_costs(LabStudy study) {
                         if (detail.stage != Stage::Reference && detail.stage != Stage::PathResolve)
                             continue;
                         ASSERT_TRUE(detail.valid);
-                        if (detail.stage == Stage::Reference && detail.label == "Path integration dispatch") {
+                        if (detail.stage == Stage::Reference) {
                             integration += detail.milliseconds;
-                            ++traced;
+                            kernel_ms[detail.label] += detail.milliseconds;
+                            if (detail.label == "Path integration dispatch" || detail.label == "Path generation")
+                                ++traced;
                         } else if (detail.stage == Stage::PathResolve && detail.label == "Phase accumulation draw") {
                             accumulation += detail.milliseconds;
                             ++resolved;
@@ -714,6 +722,8 @@ void lab_pass_costs(LabStudy study) {
                     EXPECT_EQ(resolved, done->plan.executes(Stage::PathResolve) ? 1U : 0U);
                 }
                 std::cout << std::format("detail_replay integration_ms={} accumulation_ms={}\n", integration, accumulation);
+                for (auto const& [label, ms] : kernel_ms)
+                    std::cout << std::format("kernel={} ms={:.4f}\n", label, ms);
                 options.detailed_gpu = false;
             }
             options.ray_counters = true;
@@ -807,6 +817,10 @@ TEST(RendererGeometryScaleGpu, DISABLED_LabRayAO) { lab_pass_costs(LabStudy::Ray
 TEST(RendererGeometryScaleGpu, DISABLED_LabPathSchedule) { lab_pass_costs(LabStudy::Schedule); }
 
 TEST(RendererGeometryScaleGpu, DISABLED_LabPathCosts) { lab_pass_costs(LabStudy::Paths); }
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabFusedPathSchedule) { lab_pass_costs(LabStudy::Schedule, false); }
+
+TEST(RendererGeometryScaleGpu, DISABLED_LabFusedPathCosts) { lab_pass_costs(LabStudy::Paths, false); }
 
 TEST(RendererGeometryScaleGpu, DISABLED_LabIndexedMaterials) {
     wchar_t*    raw = nullptr;

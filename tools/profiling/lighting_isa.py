@@ -29,7 +29,8 @@ def signature(split, compute=False):
               "DescriptorTable(SRV(t116,numDescriptors=41))",
               "SRV(t0,space=2,visibility=SHADER_VISIBILITY_VERTEX)", f"RootConstants(num32BitConstants=1,b2,{pixel})"]
     if compute:
-        params = params[:8] + ["DescriptorTable(UAV(u0))", "RootConstants(num32BitConstants=4,b2)", "UAV(u0,space=3)"]
+        params = params[:8] + ["DescriptorTable(UAV(u0))", "RootConstants(num32BitConstants=4,b2)", "UAV(u0,space=3)",
+                               "UAV(u1)", "UAV(u2)", "UAV(u3)", "RootConstants(num32BitConstants=1,b3)"]
         params[0] = params[0].replace("ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | ", "")
         params = [param.replace("," + pixel, "") for param in params]
         pixel = "visibility=SHADER_VISIBILITY_ALL"
@@ -124,7 +125,8 @@ def main():
                "ResolveOpaqueMaterial", "ShadeResolvedMaterial", "AmbientOcclusion", "ScreenReflections") + tuple(
         stem + suffix for stem in ("RayAmbientOcclusion", "RayTracedReflections", "VisibilityLocalShadowMask",
                                    "TraceReferenceOpaque", "TraceReferenceThin", "TraceReference", "TraceReferenceAllHits")
-        for suffix in ("-compressed8", "")) + ("TraceReferenceOpaque-compressed8-no-mesh-proposals",)
+        for suffix in ("-compressed8", "")) + ("TraceReferenceOpaque-compressed8-no-mesh-proposals",) + tuple(
+        "Path" + stage + "-compressed8" for stage in ("Generate", "Advance", "Traverse", "Shade", "Shadow", "Continue", "Accumulate"))
     parser.add_argument("--shaders", nargs="+", choices=shaders, default=shaders)
     args = parser.parse_args()
     rga = shutil.which("rga")
@@ -142,7 +144,7 @@ def main():
         forward = name == "Shade-no-local-rays"
         material = name == "ResolveOpaqueMaterial"
         vertex = args.assets.resolve() / ("ViewVertex.dxil" if forward else "PreviewVertex.dxil")
-        compute = name.startswith("TraceReference")
+        compute = name.startswith(("TraceReference", "Path"))
         shader = args.assets.resolve() / (name + ".dxil")
         identity = "" if compute else digest(vertex), digest(shader)
         inputs = subprocess.check_output([dxc, "-dumpbin", vertex], text=True) if forward else ""

@@ -121,6 +121,72 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
     return result * samples.scale;
 }
 
+bool path_scatter<let optical_surface : bool, let medium_transport : bool>(RayHit hit, RaySurfaceMaterial material,
+        PathBoundary boundary, PathMedium incident_medium, float3 view, float bias, bool primary_leg,
+        uint mesh_light_count, bool volumes, float3 throughput, inout float3 radiance, inout uint random_state,
+        out float3 continuation, out float3 weight, out bool refracts, out float previous_reflection_pdf)
+{
+    continuation = weight = 0.0;
+    refracts = false;
+    previous_reflection_pdf = 0.0;
+    const SurfaceLobes enabled = {!primary_leg || composable_diffuse_indirect_enabled(),
+            !primary_leg || specular_indirect_enabled(), !primary_leg || transmission_enabled()};
+    const bool reflection = enabled.diffuse || enabled.specular;
+    if (!reflection && !(enabled.transmission && optical_surface))
+        return false;
+    // Preserve the existing finite path integral: a sampled emitter
+    // replaces a possible next surface hit, never an extra final bounce.
+    // Transmission, fibers, and scattering media retain continuation.
+    const bool sample_mesh = reflection && mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
+            boundary.fraction == 0.0 && (!medium_transport || !any(path_medium_extinction(incident_medium) > 0.0));
+    if (sample_mesh)
+    {
+        uint light_seed = path_hash(random_state ^ 0x7d19a68bu);
+        float3 xi;
+        xi.x = path_random(light_seed);
+        xi.y = path_random(light_seed);
+        xi.z = path_random(light_seed);
+        radiance += throughput * mesh_direct_lighting(mesh_light_count, hit.position + bias * material.geometric_normal,
+                material, boundary, view, xi, light_seed, enabled, !volumes);
+    }
+    const float choice = path_random(random_state);
+    const float sample_x = path_random(random_state);
+    const float sample_y = path_random(random_state);
+    const float interface_event = boundary.fraction > 0.0 ? path_random(random_state) : 0.0;
+    if (!path_scatter_surface(material.pbr, boundary, material.geometric_normal, view, choice,
+            float2(sample_x, sample_y), interface_event, continuation, weight, refracts, previous_reflection_pdf, enabled))
+    {
+        return false;
+    }
+    if (!sample_mesh)
+    {
+        previous_reflection_pdf = 0.0;
+    }
+    return true;
+}
+
+bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout uint random_state)
+{
+    throughput *= weight;
+    const float strength = pbr_max_component(throughput);
+    if (!(strength > 0.0) || !all(isfinite(throughput)))
+    {
+        return false;
+    }
+    if (bounce >= 2u)
+    {
+        const float survival = clamp(strength, 0.05, 0.95);
+        if (path_random(random_state) >= survival)
+        {
+            ray_counter_add(12u);
+            return false;
+        }
+        throughput /= survival;
+    }
+    ray_counter_add(10u);
+    return true;
+}
+
 float3 path_sample<let optical_surface : bool, let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
         uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel, inout uint winner)
 {
@@ -359,41 +425,12 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         {
             break;
         }
-        const SurfaceLobes enabled = {!primary_leg || composable_diffuse_indirect_enabled(),
-                !primary_leg || specular_indirect_enabled(), !primary_leg || transmission_enabled()};
-        const bool reflection = enabled.diffuse || enabled.specular;
-        if (!reflection && !(enabled.transmission && optical_surface))
-            break;
-        // Preserve the existing finite path integral: a sampled emitter
-        // replaces a possible next surface hit, never an extra final bounce.
-        // Transmission, fibers, and scattering media retain continuation.
-        const bool sample_mesh = reflection && mesh_light_count != 0u && !material.pbr.hair && !boundary.optical_only &&
-                boundary.fraction == 0.0 && (!medium_transport || !any(path_medium_extinction(incident_medium) > 0.0));
-        if (sample_mesh)
-        {
-            uint light_seed = path_hash(random_state ^ 0x7d19a68bu);
-            float3 xi;
-            xi.x = path_random(light_seed);
-            xi.y = path_random(light_seed);
-            xi.z = path_random(light_seed);
-            radiance += throughput * mesh_direct_lighting(mesh_light_count, hit.position + bias * material.geometric_normal,
-                    material, boundary, view, xi, light_seed, enabled, !volumes);
-        }
         float3 continuation, weight;
         bool refracts;
-        const float choice = path_random(random_state);
-        const float sample_x = path_random(random_state);
-        const float sample_y = path_random(random_state);
-        const float interface_event = boundary.fraction > 0.0 ? path_random(random_state) : 0.0;
-        if (!path_scatter_surface(material.pbr, boundary, material.geometric_normal, view, choice,
-                float2(sample_x, sample_y), interface_event, continuation, weight, refracts, previous_reflection_pdf, enabled))
-        {
+        if (!path_scatter<optical_surface, medium_transport>(hit, material, boundary, incident_medium, view, bias,
+                primary_leg, mesh_light_count, volumes, throughput, radiance, random_state,
+                continuation, weight, refracts, previous_reflection_pdf))
             break;
-        }
-        if (!sample_mesh)
-        {
-            previous_reflection_pdf = 0.0;
-        }
         const bool changes_side = dot(material.geometric_normal, continuation) < 0.0;
         if (medium_transport && changes_side && !material.pbr.hair)
         {
@@ -418,23 +455,8 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                 path_set_current_medium(media, medium_count, background, opposite_medium);
             }
         }
-        throughput *= weight;
-        const float strength = pbr_max_component(throughput);
-        if (!(strength > 0.0) || !all(isfinite(throughput)))
-        {
+        if (!path_survives(weight, bounce, throughput, random_state))
             break;
-        }
-        if (bounce >= 2u)
-        {
-            const float survival = clamp(strength, 0.05, 0.95);
-            if (path_random(random_state) >= survival)
-            {
-                ray_counter_add(12u);
-                break;
-            }
-            throughput /= survival;
-        }
-        ray_counter_add(10u);
         ++bounce;
         primary_leg = false;
         origin = hit.position + material.geometric_normal * (changes_side ? -bias : bias);
@@ -475,7 +497,64 @@ uint reproject_light(uint2 pixel, float2 uv, uint2 size)
     return expected != 0u && (stored & ~127u) == expected ? stored & 127u : invalid_light_index;
 }
 
-float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(uint2 position)
+RWTexture2D<float4> path_output : register(u0);
+cbuffer PathRegion : register(b2)
+{
+    uint2 path_origin;
+    uint2 path_extent;
+};
+
+// A queue entry is a stable path ID, independent of lane and compaction order.
+// One successor at most per input makes the phase sample count a hard capacity.
+struct PathWork
+{
+    float3 origin;
+    float3 direction;
+    float2 range;
+    float3 primary_origin;
+    float3 primary_direction;
+    float atmosphere_distance;
+    float3 throughput;
+    float3 radiance;
+    uint rng;
+    uint winner;
+    float previous_pdf;
+    uint found;
+    RayHit hit;
+    RaySurfaceMaterial material;
+};
+RWStructuredBuffer<PathWork> paths : register(u1);
+RWByteAddressBuffer queues : register(u2);
+RWByteAddressBuffer dispatch_args : register(u3);
+cbuffer PathIteration : register(b3)
+{
+    uint iteration;
+};
+
+uint queue_slot(uint side, uint index)
+{
+    return 8u + 4u * (side * path_extent.x * path_extent.y * path_options.w + index);
+}
+
+bool work_id(uint lane, out uint id)
+{
+    uint side = iteration & 1u;
+    id = 0u;
+    if (lane >= queues.Load(4u * side))
+        return false;
+    id = queues.Load(queue_slot(side, lane));
+    return true;
+}
+
+[numthreads(1,1,1)]
+void PathAdvance()
+{
+    uint side = iteration & 1u;
+    queues.Store(4u * (1u - side), 0u);
+    dispatch_args.Store3(0u, uint3((queues.Load(4u * side) + 63u) / 64u, 1u, 1u));
+}
+
+float4 trace_reference<let optical_surface : bool, let medium_transport : bool, let stage : int>(uint2 position, uint id)
 {
     const uint first_sample = path_options.x;
     const uint sample_count = clamp(path_options.w, 1u, path_max_samples_per_frame);
@@ -519,6 +598,34 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
         float3 origin, direction;
         float near_distance, far_distance;
         camera_primary_ray(sample_uv, inverse_view_projection, origin, direction, near_distance, far_distance);
+        if (stage == 0)
+        {
+            PathWork work = {};
+            work.origin = work.primary_origin = origin;
+            work.direction = work.primary_direction = direction;
+            work.range = float2(near_distance, far_distance);
+            work.atmosphere_distance = -1.0;
+            work.throughput = 1.0;
+            work.rng = random_state;
+            work.winner = winner;
+            const uint pixels = path_extent.x * path_extent.y;
+            const uint slot = id + pixels * offset;
+            paths[slot] = work;
+            queues.Store(queue_slot(0u, slot), slot);
+            if (slot == 0u)
+                queues.Store(0u, pixels * sample_count);
+            continue;
+        }
+        if (stage == 1)
+        {
+            PathWork work = paths[id + offset * path_extent.x * path_extent.y];
+            winner = work.winner;
+            float3 radiance = work.radiance;
+            if (work.atmosphere_distance >= 0.0 || visible_background_enabled())
+                radiance = view_atmosphere(radiance, origin, direction, work.atmosphere_distance);
+            sum += all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
+            continue;
+        }
         sum += path_sample<optical_surface, medium_transport>(origin, direction, near_distance, far_distance,
                 bounce_limit, random_state, raster_primary, int2(pixel), winner);
     }
@@ -541,20 +648,13 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     return float4(lerp(previous, batch, weight), metadata);
 }
 
-RWTexture2D<float4> path_output : register(u0);
-cbuffer PathRegion : register(b2)
-{
-    uint2 path_origin;
-    uint2 path_extent;
-};
-
 void dispatch_path<let optical_surface : bool, let medium_transport : bool>(uint2 local)
 {
     // Edge groups must not touch the next tile or advance its counters.
     if (any(local >= path_extent))
         return;
     const uint2 pixel = path_origin + local;
-    path_output[pixel] = trace_reference<optical_surface, medium_transport>(pixel);
+    path_output[pixel] = trace_reference<optical_surface, medium_transport, -1>(pixel, 0u);
 }
 
 [numthreads(8, 8, 1)]
@@ -613,3 +713,145 @@ void TraceReferenceThinCounters(uint3 thread : SV_DispatchThreadID)
     dispatch_path<true, false>(thread.xy);
 }
 #endif
+
+[numthreads(8,8,1)]
+void PathGenerate(uint3 lane : SV_DispatchThreadID)
+{
+    // Allow headroom for DXIL widening bool fields to 32 bits.
+    static_assert(sizeof(PathWork) <= 560, "Check the path storage allocation");
+    if (all(lane.xy < path_extent))
+        trace_reference<false, false, 0>(path_origin + lane.xy, lane.y * path_extent.x + lane.x);
+}
+
+[numthreads(8,8,1)]
+void PathAccumulate(uint3 lane : SV_DispatchThreadID)
+{
+    if (all(lane.xy < path_extent))
+        path_output[path_origin + lane.xy] = trace_reference<false, false, 1>(path_origin + lane.xy, lane.y * path_extent.x + lane.x);
+}
+
+[numthreads(64,1,1)]
+void PathTraverse(uint3 lane : SV_DispatchThreadID)
+{
+    uint id;
+    if (!work_id(lane.x, id))
+        return;
+    PathWork work = paths[id];
+    RayHit hit = {};
+    bool found = path_options.z != 0u && ray_nearest(work.origin, work.direction, work.range.x, work.range.y,
+            hit, true, work.rng, false, true, false, work.range);
+    paths[id].found = found ? 1u : 0u;
+    paths[id].hit = hit;
+}
+
+uint path_mesh_count()
+{
+#if defined(TAJS_NO_MESH_PROPOSALS)
+    return 0u;
+#else
+    return (path_options.z >> 1u) & 0x1ffffffu;
+#endif
+}
+
+[numthreads(64,1,1)]
+void PathShade(uint3 lane : SV_DispatchThreadID)
+{
+    uint id;
+    if (!work_id(lane.x, id))
+        return;
+    PathWork work = paths[id];
+    const bool primary = iteration == 0u;
+    RayHit hit = work.hit;
+    RaySurfaceMaterial material = {};
+    bool found = work.found != 0u;
+    if (primary && temporal_controls.y != 0.0)
+    {
+        const uint2 position = path_origin + uint2(id % path_extent.x, (id / path_extent.x) % path_extent.y);
+        uint width, height;
+        pass_input.GetDimensions(width, height);
+        const uint stride = uint(temporal_controls.z);
+        const uint phase = uint(temporal_controls.w);
+        const uint columns = min(width, stride);
+        PrimarySurface surface;
+        found = load_primary(int2(position * stride + uint2(phase % columns, phase / columns)), surface);
+        hit = surface.hit;
+        hit.distance = dot(hit.position - work.origin, work.direction);
+        paths[id].hit = hit;
+        material = surface.material;
+    }
+    else if (found)
+        material = ray_surface_material(hit, -work.direction, false, !primary || surface_emission_enabled());
+    if (!found)
+    {
+        if (primary ? visible_background_enabled() : environment_lighting_enabled())
+            paths[id].radiance = work.radiance + work.throughput *
+                    (primary ? visible_environment_radiance(work.direction) : environment_radiance(work.direction));
+        paths[id].found = 0u;
+        return;
+    }
+    if (primary)
+        paths[id].atmosphere_distance = max(0.0, dot(hit.position - work.primary_origin, work.primary_direction));
+    float emission_weight = 1.0;
+    if (work.previous_pdf > 0.0 && any(material.emission > 0.0))
+        emission_weight = continuation_emission_weight(path_mesh_count(), hit, work.direction, work.previous_pdf);
+    paths[id].radiance = work.radiance + work.throughput * material.emission * emission_weight;
+    paths[id].found = material.pbr.unlit ? 0u : 1u;
+    if (pbr_thin_scatter(material.pbr) == 0.0)
+        material.pbr.transmission = 0.0;
+    paths[id].material = material;
+}
+
+PathBoundary opaque_boundary(float ior)
+{
+    PathBoundary boundary = {};
+    boundary.interface_data = {1.0, path_rgb_ior(max(1.0, ior), 0.0, -1), ior, true};
+    return boundary;
+}
+
+[numthreads(64,1,1)]
+void PathShadow(uint3 lane : SV_DispatchThreadID)
+{
+    uint id;
+    if (!work_id(lane.x, id) || paths[id].found == 0u)
+        return;
+    PathWork work = paths[id];
+    PathMedium media[path_medium_capacity] = {};
+    float bias = ray_hit_bias(work.hit, work.material.geometric_normal, work.direction);
+    uint winner = work.winner;
+    paths[id].radiance = work.radiance + work.throughput * path_direct_lighting<false>(work.hit, work.material,
+            opaque_boundary(work.material.pbr.ior), path_air(), path_air(), media, 0u, path_air(), -work.direction,
+            bias, work.rng, iteration == 0u, winner);
+    paths[id].winner = winner;
+}
+
+[numthreads(64,1,1)]
+void PathContinue(uint3 lane : SV_DispatchThreadID)
+{
+    uint id;
+    if (!work_id(lane.x, id) || paths[id].found == 0u)
+        return;
+    PathWork work = paths[id];
+    float bias = ray_hit_bias(work.hit, work.material.geometric_normal, work.direction);
+    float3 continuation, weight;
+    bool refracts;
+    bool scattered = path_scatter<false, false>(work.hit, work.material, opaque_boundary(work.material.pbr.ior),
+            path_air(), -work.direction, bias, iteration == 0u, path_mesh_count(), false,
+            work.throughput, work.radiance, work.rng, continuation, weight, refracts, work.previous_pdf);
+    paths[id].radiance = work.radiance;
+    if (!scattered || !path_survives(weight, iteration, work.throughput, work.rng))
+        return;
+    const bool changes_side = dot(work.material.geometric_normal, continuation) < 0.0;
+    paths[id].origin = work.hit.position + work.material.geometric_normal * (changes_side ? -bias : bias);
+    paths[id].direction = continuation;
+    paths[id].range = float2(0.0, unbounded_light_distance);
+    paths[id].throughput = work.throughput;
+    paths[id].rng = work.rng;
+    paths[id].previous_pdf = work.previous_pdf;
+    uint side = 1u - (iteration & 1u);
+    uint first = 0u;
+    uint count = WaveActiveCountBits(true);
+    if (WaveIsFirstLane())
+        queues.InterlockedAdd(side * 4u, count, first);
+    uint index = WaveReadLaneFirst(first) + WavePrefixCountBits(true);
+    queues.Store(queue_slot(side, index), id);
+}

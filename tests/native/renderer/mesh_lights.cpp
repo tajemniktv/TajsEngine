@@ -193,6 +193,7 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
         mean /= pixels;
         return Estimate{mean, second / pixels - mean * mean};
     };
+    frame.path_wavefront = false;
     auto const control = estimate();
     // Disabling explicit proposals must retain the emissive continuation.
     // Re-enabling them must select a kernel with the independent light query.
@@ -208,6 +209,14 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     EXPECT_NEAR(control.mean, expected, 0.10 * expected);
     EXPECT_NEAR(mixed.mean, expected, 0.012 * expected);
     EXPECT_LT(mixed.variance, control.variance * 0.1);
+    // A schedule change must execute a fresh batch. Reusing the last
+    // complete result would hide lost paths in the multi-sample queues.
+    frame.path_wavefront = true;
+    viewer.reset_surface_history();
+    auto const queued = estimate();
+    ASSERT_EQ(viewer.latest_completed_frame()->stage_shader(renderer::Stage::Reference), "PathGenerate-compressed8.dxil");
+    EXPECT_NEAR(queued.mean, mixed.mean, 1.e-6);
+    EXPECT_NEAR(queued.variance, mixed.variance, 1.e-6);
     // Hide camera-visible emission and analytic lighting. The lamp must
     // still illuminate the receiver through both proposals, with the same
     // MIS weights as the complete reference.

@@ -99,6 +99,9 @@ struct CompletedRenderFrame {
     std::string                  integrator;
 
     std::array<std::string, static_cast<unsigned>(Stage::Count)> stage_shaders{};
+    // Additional compute kernels submitted after generation. An indirect
+    // dispatch can have zero groups. Selection alone says nothing about occupancy.
+    std::vector<std::string> path_kernels;
     [[nodiscard]] std::string_view stage_shader(Stage stage) const {
         if (stage == Stage::Count || !plan.executes(stage))
             return {};

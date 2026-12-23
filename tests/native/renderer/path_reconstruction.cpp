@@ -601,6 +601,25 @@ TEST(RendererPathReconstructionGpu, ProgressiveViewAndExactCapture) {
     }
     auto const tiled = view.capture_linear(frame.output);
     ASSERT_EQ(view.path_samples(), 4U);
+    auto const queued_frame = view.latest_completed_frame();
+    ASSERT_EQ(queued_frame->stage_shader(renderer::Stage::Reference), "PathGenerate-compressed8.dxil");
+    EXPECT_EQ(queued_frame->path_kernels, (std::vector<std::string>{"PathAdvance-compressed8.dxil", "PathTraverse-compressed8.dxil",
+                                                                    "PathShade-compressed8.dxil", "PathShadow-compressed8.dxil",
+                                                                    "PathContinue-compressed8.dxil", "PathAccumulate-compressed8.dxil"}));
+    // A duplicate or missing survivor can corrupt a single pixel even when
+    // aggregate work and mean radiance match. Compare every channel.
+    frame.path_wavefront = false;
+    view.reset_surface_history();
+    view.draw(world.camera, frame);
+    view.draw(world.camera, frame);
+    ASSERT_EQ(view.path_samples(), 4U);
+    ASSERT_TRUE(view.latest_completed_frame()->path_kernels.empty());
+    ASSERT_TRUE(view.latest_completed_frame()->stage_shader(renderer::Stage::Reference).starts_with("TraceReference"));
+    auto const fused = view.capture_linear(frame.output);
+    ASSERT_EQ(tiled.pixels.size(), fused.pixels.size());
+    for (std::size_t i = 0; i < fused.pixels.size(); ++i)
+        ASSERT_NEAR(tiled.pixels[i], fused.pixels[i], .00002F * std::max(1.F, std::abs(fused.pixels[i]))) << i;
+    frame.path_wavefront = true;
     view.reset_surface_history();
     frame.reference_samples_per_frame = 1;
     for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
