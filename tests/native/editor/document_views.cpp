@@ -696,14 +696,17 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
     frame.stage_shaders[static_cast<unsigned>(Stage::Lighting)] = "ShadeResolvedMaterial.dxil";
     auto const material = std::string("ResolveOpaqueMaterial.dxil");
     frame.plan.passes[static_cast<unsigned>(Stage::Lighting)].execute = true;
-    document_json::Json stats{{"schema", 1}, {"target", "gfx1010"}};
+    document_json::Json stats{{"schema", 2}, {"target", "gfx1010"}};
     frame.stage_shaders[static_cast<unsigned>(Stage::MaterialResolve)] = material;
     std::string const ao = "RayAmbientOcclusion-compressed8.dxil";
     frame.stage_shaders[static_cast<unsigned>(Stage::Occlusion)] = ao;
-    for (auto const& variant : {frame.shader_variant(), material, ao}) {
+    std::string const path = "TraceReferenceOpaque-compressed8-no-mesh-proposals.dxil";
+    frame.stage_shaders[static_cast<unsigned>(Stage::Reference)] = path;
+    frame.plan.passes[static_cast<unsigned>(Stage::Reference)].execute = true;
+    for (auto const& variant : {frame.shader_variant(), material, ao, path}) {
         std::ofstream(dir.path() / variant) << variant;
-        stats["shaders"][variant] = {{"pixel_sha256", platform::diagnostics::file_sha256(dir.path() / variant)},
-                                     {"vertex_sha256", platform::diagnostics::file_sha256(vertex)},
+        stats["shaders"][variant] = {{"shader_sha256", platform::diagnostics::file_sha256(dir.path() / variant)},
+                                     {"vertex_sha256", variant == path ? std::string{} : platform::diagnostics::file_sha256(vertex)},
                                      {"vgpr", variant == material ? 99 : 128},
                                      {"sgpr", 102},
                                      {"wave", 64},
@@ -720,7 +723,7 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
     auto       load = [&] { return editor::load_shader_stats(dir.path(), "RX;vendor=1002;device=731f;subsystem=0", report); };
     auto const cache = load();
     ASSERT_TRUE(cache.unavailable.empty());
-    ASSERT_EQ(cache.variants.size(), 3U);
+    ASSERT_EQ(cache.variants.size(), 4U);
     EXPECT_TRUE(editor::shader_stat_rows(cache, frame, Stage::Occlusion).empty());
     frame.plan.passes[static_cast<unsigned>(Stage::Occlusion)].execute = true;
     auto const ao_rows = editor::shader_stat_rows(cache, frame, Stage::Occlusion);
@@ -741,6 +744,9 @@ TEST(EditorDocumentViews, OfflineShaderStatistics) {
     EXPECT_EQ(editor::shader_stat_rows(stale, frame, Stage::Lighting), lighting);
     std::ofstream(vertex) << "changed";
     EXPECT_EQ(editor::shader_stat_rows(load(), frame, Stage::Lighting).size(), 1U);
+    EXPECT_EQ(editor::shader_stat_rows(load(), frame, Stage::Reference).size(), 4U);
+    std::ofstream(dir.path() / path) << "changed";
+    EXPECT_EQ(editor::shader_stat_rows(load(), frame, Stage::Reference).size(), 1U);
     std::ofstream(report) << "{";
     EXPECT_FALSE(load().unavailable.empty());
 }

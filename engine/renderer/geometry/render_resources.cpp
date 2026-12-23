@@ -115,7 +115,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> stage_ray_position_ranges(graphics::Devic
         list.CopyBufferRegion(scratch.Get(), atlas.first_triangle(slot) * ray_vertex_stride, staging.Get(), offset, size);
         offset += size;
     }
-    graphics::Device::transition(list, *scratch.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    graphics::Device::transition(list, *scratch.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     device.submit(false);
     return scratch;
 }
@@ -493,7 +493,7 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     bool const                         gpu = gpu_requested && gpu_bvh_supported(*atlas);
     auto const                         index_data = indexed ? indexed_ray_data(*atlas, *indexed) : std::vector<std::uint32_t>{};
     auto const                         index_bytes = std::as_bytes(std::span(index_data));
-    constexpr auto                     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto                     sampled = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     graphics::StaticBufferUpload const index_upload{.bytes = index_bytes,
                                                     .final_state = sampled,
                                                     .name = L"Indexed ray primitive remap and stream table",
@@ -715,13 +715,13 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
             throw std::logic_error("Visibility requires published geometry.");
         append(mesh->vertices.Get(), mesh->vertex_view.BufferLocation + static_cast<UINT64>(mesh->base_vertex) * sizeof(assets::MeshVertex),
                source->vertices.size() * mesh->vertex_view.StrideInBytes + (atlas->broadcast(*source) ? vertex_tail : 0U),
-               D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+               D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         append(mesh->indices.Get(), mesh->index_view.BufferLocation + static_cast<UINT64>(mesh->first_index) * sizeof(unsigned),
-               source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+               source->indices.size() * sizeof(unsigned), D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         if (source->deformation_active && source->previous_pose_valid) {
             append(mesh->previous_vertices.Get(), mesh->previous_vertex_view.BufferLocation,
                    source->previous_positions.size() * sizeof(DirectX::XMFLOAT3),
-                   D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                   D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         }
     }
     // A detail page binds both streams from one buffer. Pooled meshes share
@@ -733,13 +733,13 @@ RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                 
     for (auto const& [resource, state] : states)
         graphics::Device::transition(list, *resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     if (reuse)
-        graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, atlas->headers().size());
     for (auto const& copy : copies)
         list.CopyBufferRegion(buffer.Get(), copy.destination, copy.resource, copy.offset, copy.size);
     for (auto const& [resource, state] : states)
         graphics::Device::transition(list, *resource, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
-    graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     auto resident = std::make_shared<RenderVisibilityGeometry const>(RenderVisibilityGeometry{
         .copied_payload_bytes = copied, .copied_meshes = changed, .atlas = std::move(atlas), .buffer = std::move(buffer)});
     device_.observe_recording([valid = resident->valid](auto const& submission) {

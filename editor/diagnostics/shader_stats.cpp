@@ -27,8 +27,8 @@ ShaderStatRows read_stats(Json const& value) {
     auto const scratch_label = scratch && bytes != value.end() && !bytes->is_null() ? std::format(L"{} B", number("scratch_bytes"))
                                : scratch                                            ? L"on"
                                                                                     : L"off";
-    return {{L"Offline pixel ISA", std::format(L"gfx1010 · wave{} · {} B · RGA {}", wave, number("isa_bytes"),
-                                               std::wstring(compiler.begin(), compiler.begin() + 8))},
+    return {{L"Offline shader ISA", std::format(L"gfx1010 · wave{} · {} B · RGA {}", wave, number("isa_bytes"),
+                                                std::wstring(compiler.begin(), compiler.begin() + 8))},
             {L"Registers", std::format(L"{} VGPR · {} SGPR", vgpr, sgpr)},
             {L"VGPR ceiling", std::format(L"≤ {} waves/SIMD · theoretical", limit)},
             {L"Spills", std::format(L"{} vector · {} scalar · scratch {}", number("vgpr_spills"), number("sgpr_spills"), scratch_label)}};
@@ -55,7 +55,7 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
         if (std::filesystem::file_size(cache) > 65536)
             return {.unavailable = L"Invalid shader statistics file", .variants = {}};
         auto const report = Json::parse(input);
-        if (report.at("schema") != 1 || report.at("target") != "gfx1010")
+        if (report.at("schema") != 2 || report.at("target") != "gfx1010")
             return {.unavailable = L"Unsupported shader statistics format or target", .variants = {}};
         auto const& entries = report.at("shaders");
         document_json::require_object(entries);
@@ -75,6 +75,7 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
                                    "RayTracedReflections-compressed8",
                                    "VisibilityLocalShadowMask",
                                    "VisibilityLocalShadowMask-compressed8",
+                                   "TraceReferenceOpaque-compressed8-no-mesh-proposals",
                                    "TraceReference",
                                    "TraceReference-compressed8",
                                    "TraceReferenceOpaque",
@@ -90,8 +91,9 @@ ShaderStatsCache load_shader_stats(std::filesystem::path const& shaders, std::st
             auto const& entry = entries.at(name);
             auto const  vertex = stem == "Shade-no-local-rays" ? "ViewVertex.dxil" : "PreviewVertex.dxil";
             using platform::diagnostics::file_sha256;
-            if (entry.at("pixel_sha256") != file_sha256(shaders / name) || entry.at("vertex_sha256") != file_sha256(shaders / vertex))
-                result.variants[name] = {{L"Offline pixel ISA", L"Stale DXIL · regenerate shader statistics"}};
+            auto const vertex_hash = stem.starts_with("TraceReference") ? std::string{} : file_sha256(shaders / vertex);
+            if (entry.at("shader_sha256") != file_sha256(shaders / name) || entry.at("vertex_sha256") != vertex_hash)
+                result.variants[name] = {{L"Offline shader ISA", L"Stale DXIL · regenerate shader statistics"}};
             else
                 result.variants[name] = read_stats(entry);
         }
@@ -107,10 +109,10 @@ ShaderStatRows shader_stat_rows(ShaderStatsCache const& cache, renderer::Complet
     if (variant.empty())
         return {};
     if (!cache.unavailable.empty())
-        return {{L"Offline pixel ISA", cache.unavailable}};
+        return {{L"Offline shader ISA", cache.unavailable}};
     auto const entry = cache.variants.find(variant);
     if (entry == cache.variants.end())
-        return {{L"Offline pixel ISA", L"No matching shader analysis"}};
+        return {{L"Offline shader ISA", L"No matching shader analysis"}};
     return entry->second;
 }
 } // namespace tajs::editor

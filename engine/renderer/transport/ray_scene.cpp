@@ -250,7 +250,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
             publication.counts[index] = static_cast<unsigned>(bytes[index].size() / strides[index]);
             if (!bytes[index].empty()) {
                 uploads.push_back({.bytes = bytes[index],
-                                   .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                   .final_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                                    .name = names[index],
                                    .subsystem = graphics::MemorySubsystem::RayTracing});
             }

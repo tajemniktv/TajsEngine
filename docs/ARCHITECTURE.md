@@ -2023,6 +2023,12 @@ the outgoing side of the geometric plane and stop short of finite emitters.
 The offset accounts for world-space precision. Reconstructed receivers use
 a sampling-scale floor and path hits include error from distance traveled.
 
+TajsPT integrates paths in 8×8 compute groups on the direct queue. The
+dispatch covers one scheduled region, reads the previous complete history
+and writes either a full-detail tile or compact preview samples. Preview
+reconstruction remains a graphics pass. Compute dispatch alone implies
+neither asynchronous overlap nor separate bounce queues.
+
 BVH8 traversal intersects two groups of four child boxes at a time.
 The ray signs select near and far byte planes before decoding. Parallel axes
 retain a separate conservative slab test. Compressed8 uses direction signs to

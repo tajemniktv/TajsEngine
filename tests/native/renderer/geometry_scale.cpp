@@ -702,7 +702,7 @@ void lab_pass_costs(LabStudy study) {
                         if (detail.stage != Stage::Reference && detail.stage != Stage::PathResolve)
                             continue;
                         ASSERT_TRUE(detail.valid);
-                        if (detail.stage == Stage::Reference && detail.label == "Path integration draw") {
+                        if (detail.stage == Stage::Reference && detail.label == "Path integration dispatch") {
                             integration += detail.milliseconds;
                             ++traced;
                         } else if (detail.stage == Stage::PathResolve && detail.label == "Phase accumulation draw") {

@@ -445,8 +445,9 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   installed. Add `--publish-editor` to replace the per-user offline analysis
   in `%LOCALAPPDATA%/TajemnikTV/TajsEngine/Profiles/lighting-gfx1010.json`.
   Point `--assets` at the staged assets of the build under test. Restart the
-  editor and expand Lighting or Material Resolve in Diagnostics → GPU.
-  The editor checks the Navi 10 adapter and both DXIL hashes. Only the
+  editor and expand the relevant stage in Diagnostics → GPU.
+  The editor checks the Navi 10 adapter and the compute DXIL hash for
+  TajsPT or both vertex and pixel DXIL hashes for graphics pipelines. Only the
   analyzed lighting, AO, reflection, local mask and path variants have estimates. The register ceiling
   is an upper bound on occupancy. Capture counters
   separately from ordinary timings. For a presented RGP Cache trace,

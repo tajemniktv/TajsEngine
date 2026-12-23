@@ -2098,7 +2098,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         }
     }
     auto const record_shader = [&](Stage stage, auto& pipeline) {
-        recorded->stage_shaders[static_cast<unsigned>(stage)] = pipelines_.pixel_shader(pipeline);
+        recorded->stage_shaders[static_cast<unsigned>(stage)] = pipelines_.stage_shader(pipeline);
     };
     if (begin_stage(Stage::Surface)) {
         record_shader(Stage::Surface, !plan.effective.visibility_buffer() ? pipelines_.software_primary_pipeline_
@@ -2237,16 +2237,33 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (begin_stage(Stage::Reference)) {
         auto& pipeline = pipelines_.path_pipeline(plan, instrument_rays);
         record_shader(Stage::Reference, pipeline);
+        list.SetComputeRootSignature(pipelines_.path_root_.Get());
+        list.SetComputeRootConstantBufferView(0U, slot.constants->GetGPUVirtualAddress());
+        list.SetComputeRootDescriptorTable(6U, srvs_.gpu(lights_srv));
         if (counters) {
             counters->begin(list);
-            bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
-            list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());
+            list.SetComputeRootUnorderedAccessView(path_counter_root, counters->address());
         }
+        auto const transition_guides = [&](bool entering) {
+            if (!plan.path_uses_surface())
+                return;
+            auto const transition = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES state) {
+                constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                if (resource)
+                    Device::transition(list, *resource, entering ? state : read, entering ? read : state);
+            };
+            for (auto* resource : {targets_.primary_material_.Get(), targets_.primary_uv_.Get(), targets_.primary_coat_.Get(),
+                                   targets_.primary_vertex_modulation_.Get(), targets_.normals_.Get(), targets_.geometric_normals_.Get(),
+                                   targets_.motion_.Get()})
+                transition(resource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            transition(targets_.view_depth_.Get(), sampled_depth);
+        };
+        list.OMSetRenderTargets(0U, nullptr, FALSE, nullptr);
+        transition_guides(true);
         history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase);
-        if (counters) {
+        transition_guides(false);
+        if (counters)
             counters->resolve(list);
-            bind_view(list, slot.constants->GetGPUVirtualAddress());
-        }
     }
     if (begin_stage(Stage::PathResolve)) {
         history_.resolve_path_phase(list, *pipelines_.path_phase_pipeline_.Get());

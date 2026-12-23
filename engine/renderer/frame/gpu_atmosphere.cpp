@@ -8,7 +8,7 @@ namespace tajs::renderer {
 using namespace frame_layout;
 using graphics::Device;
 namespace {
-constexpr auto     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr auto     sampled = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 constexpr auto     target = D3D12_RESOURCE_STATE_RENDER_TARGET;
 constexpr unsigned width = 512;
 constexpr unsigned height = 256;

@@ -48,7 +48,7 @@ struct CompressedSubmission {
 // Copy first and rebuild only selected jobs. The old atlas remains readable
 // by prior and later submissions and can be released independently.
 void seed_nodes(ID3D12GraphicsCommandList& list, ID3D12Resource& target, ID3D12Resource& source) {
-    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     constexpr auto read = D3D12_RESOURCE_STATE_COPY_SOURCE;
     graphics::Device::transition(list, source, sampled, read);
     graphics::Device::transition(list, target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -209,7 +209,7 @@ GpuBvhResult GpuBvhBuilder::build(PackedRayGeometry const& atlas, ID3D12Resource
         Submission{root_, partitions ? partition_pipeline_ : pipeline_, jobs, &triangles, previous_nodes, result.nodes, words});
     auto& list = device_.begin();
     device_.retain_recording_owner(owner);
-    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     graphics::Device::transition(list, triangles, sampled, read);
@@ -264,7 +264,7 @@ GpuBvhResult GpuBvhBuilder::build_compressed(PackedRayGeometry const& atlas, ID3
     using graphics::create_buffer;
     constexpr auto state = D3D12_RESOURCE_STATE_COMMON;
     constexpr auto copy = D3D12_RESOURCE_STATE_COPY_DEST;
-    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     constexpr auto group = graphics::MemorySubsystem::RayTracing;

@@ -475,7 +475,7 @@ uint reproject_light(uint2 pixel, float2 uv, uint2 size)
     return expected != 0u && (stored & ~127u) == expected ? stored & 127u : invalid_light_index;
 }
 
-float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(float4 position, float2 uv)
+float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(uint2 position)
 {
     const uint first_sample = path_options.x;
     const uint sample_count = clamp(path_options.w, 1u, path_max_samples_per_frame);
@@ -484,7 +484,7 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     const uint stride = uint(temporal_controls.z);
     const uint phase = uint(temporal_controls.w);
     const uint columns = min(width, stride);
-    const uint2 pixel = uint2(position.xy) * stride + uint2(phase % columns, phase / columns);
+    const uint2 pixel = position * stride + uint2(phase % columns, phase / columns);
     // Derive primary rays from full-resolution pixel centers for both paths.
     // A compact viewport must not change jitter, raster hits or random streams.
     const float2 pixel_uv = (float2(pixel) + 0.5) / float2(width, height);
@@ -541,51 +541,75 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool>(
     return float4(lerp(previous, batch, weight), metadata);
 }
 
-float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+RWTexture2D<float4> path_output : register(u0);
+cbuffer PathRegion : register(b2)
 {
-    return trace_reference<true, true>(position, uv);
+    uint2 path_origin;
+    uint2 path_extent;
+};
+
+void dispatch_path<let optical_surface : bool, let medium_transport : bool>(uint2 local)
+{
+    // Edge groups must not touch the next tile or advance its counters.
+    if (any(local >= path_extent))
+        return;
+    const uint2 pixel = path_origin + local;
+    path_output[pixel] = trace_reference<optical_surface, medium_transport>(pixel);
+}
+
+[numthreads(8, 8, 1)]
+void TraceReference(uint3 thread : SV_DispatchThreadID)
+{
+    dispatch_path<true, true>(thread.xy);
 }
 
 // Selected only for scenes and camera media proven to need no optical or volume
 // transport. Specialization removes medium stacks while sharing BSDFs and RNG.
-float4 TraceReferenceOpaque(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceOpaque(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<false, false>(position, uv);
+    dispatch_path<false, false>(thread.xy);
 }
 
 #if TAJS_ALL_HIT_LIGHTS
-float4 TraceReferenceAllHits(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceAllHits(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<false, false>(position, uv);
+    dispatch_path<false, false>(thread.xy);
 }
 #if TAJS_RAY_DIAGNOSTICS
-float4 TraceReferenceAllHitsCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceAllHitsCounters(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<false, false>(position, uv);
+    dispatch_path<false, false>(thread.xy);
 }
 #endif
 #endif
 
 // Non-index-matched legacy sheets retain their surface scattering in vacuum.
 // Direct connections through their refracting lobe require a sampled path.
-float4 TraceReferenceThin(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceThin(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<true, false>(position, uv);
+    dispatch_path<true, false>(thread.xy);
 }
 
 #if TAJS_RAY_DIAGNOSTICS
-float4 TraceReferenceCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceCounters(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<true, true>(position, uv);
+    dispatch_path<true, true>(thread.xy);
 }
 
-float4 TraceReferenceOpaqueCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceOpaqueCounters(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<false, false>(position, uv);
+    dispatch_path<false, false>(thread.xy);
 }
 
-float4 TraceReferenceThinCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+[numthreads(8, 8, 1)]
+void TraceReferenceThinCounters(uint3 thread : SV_DispatchThreadID)
 {
-    return trace_reference<true, false>(position, uv);
+    dispatch_path<true, false>(thread.xy);
 }
 #endif

@@ -470,6 +470,37 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     root_signature_bytes_.assign(root_bytes, root_bytes + serialized->GetBufferSize());
     check(device.CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create frame root signature");
+    // Path kernels share the frame resources, without the draw-only bindings.
+    D3D12_ROOT_PARAMETER path_parameters[path_counter_root + 1U]{};
+    for (unsigned i = 0; i < path_output_root; ++i) {
+        path_parameters[i] = parameters[i];
+        path_parameters[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    }
+    D3D12_DESCRIPTOR_RANGE const output{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                                        .NumDescriptors = 1U,
+                                        .BaseShaderRegister = 0U,
+                                        .RegisterSpace = 0U,
+                                        .OffsetInDescriptorsFromTableStart = 0U};
+    path_parameters[path_output_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    path_parameters[path_output_root].DescriptorTable = {1U, &output};
+    path_parameters[path_region_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    path_parameters[path_region_root].Constants = {.ShaderRegister = 2U, .RegisterSpace = 0U, .Num32BitValues = 4U};
+    path_parameters[path_counter_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    path_parameters[path_counter_root].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 3U};
+    auto path_samplers = std::to_array(static_samplers);
+    for (auto& s : path_samplers)
+        s.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    auto path_signature = signature;
+    path_signature.NumParameters = d3d_uint<std::size(path_parameters)>();
+    path_signature.pParameters = path_parameters;
+    path_signature.pStaticSamplers = path_samplers.data();
+    path_signature.Flags =
+        D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED;
+    ComPtr<ID3DBlob> path_bytes;
+    check(D3D12SerializeRootSignature(&path_signature, D3D_ROOT_SIGNATURE_VERSION_1, &path_bytes, nullptr),
+          "Serialize path root signature");
+    check(device.CreateRootSignature(0U, path_bytes->GetBufferPointer(), path_bytes->GetBufferSize(), IID_PPV_ARGS(&path_root_)),
+          "Create path root signature");
     D3D12_INDIRECT_ARGUMENT_DESC identity_arguments[2]{};
     identity_arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     identity_arguments[0].Constant = {.RootParameterIndex = primitive_base_root, .DestOffsetIn32BitValues = 0U, .Num32BitValuesToSet = 1U};
@@ -811,7 +842,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         auto const add = [&](Pipeline& destination, char const* entry, wchar_t const* name) {
             desc.pixel = material_shader(std::string(entry) + suffix + ".dxil");
             create_pipeline(desc, destination, counters ? "Create instrumented path pipeline" : "Create path pipeline", name);
-            entries_.at(std::addressof(destination)).recipe.instrumented = counters;
+            entries_.at(std::addressof(destination)).recipe.compute = true;
         };
         add(paths.optical, "TraceReference", L"Path transport: optical and participating media");
         add(paths.opaque, "TraceReferenceOpaque", L"Path transport: opaque vacuum");
@@ -823,6 +854,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.pixel = material_shader("TraceReferenceOpaque-compressed8-no-mesh-proposals.dxil");
     create_pipeline(desc, opaque_compressed_without_mesh_proposals_, "Create path pipeline",
                     L"Path transport: opaque vacuum without mesh proposals");
+    entries_.at(&opaque_compressed_without_mesh_proposals_).recipe.compute = true;
     // The specialized BVH8 walk with counter atomics corrupted environment
     // radiance on RDNA1. The general walk decodes the same compressed nodes.
     path_variants(instrumented_paths_, "Counters", true);
@@ -911,7 +943,7 @@ FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan co
 std::string FramePipelines::lighting_shader(FramePlan const& plan) {
     auto const mask = frame_layout::receiver_outputs(plan.effective);
     auto&      pipeline = plan.effective.software_primary() ? primary_lighting_pipeline(plan, mask) : lighting_pipeline(plan, mask);
-    return pixel_shader(pipeline);
+    return stage_shader(pipeline);
 }
 
 FramePipelines::Signature FramePipelines::create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes) {
@@ -940,11 +972,29 @@ FramePipelines::Signature FramePipelines::create_ray_diagnostic_root(ID3D12Devic
 }
 
 FramePipelines::Pipeline FramePipelines::compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel) {
+    auto const shader = load_shader(recipe.shader);
+    if (recipe.compute) {
+        if (cancel.stop_requested())
+            return {};
+        TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateCompute", diagnostics::Category::Pipeline);
+        diagnostics::Scope const                detail(recipe.operation, diagnostics::Category::Pipeline);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC const desc{.pRootSignature = recipe.description.pRootSignature,
+                                                     .CS = bytecode(shader),
+                                                     .NodeMask = 0U,
+                                                     .CachedPSO = {},
+                                                     .Flags = D3D12_PIPELINE_STATE_FLAG_NONE};
+        Pipeline                                result;
+        check(device.CreateComputePipelineState(&desc, IID_PPV_ARGS(&result)), recipe.operation);
+        if (recipe.name)
+            check(result->SetName(recipe.name), "Name path compute pipeline");
+        if (warm && !cancel.stop_requested())
+            graphics::warm_validation_pipeline(device, *result.Get());
+        return result;
+    }
     auto const vertex = load_shader(recipe.vertex);
-    auto const pixel = load_shader(recipe.pixel);
     auto       desc = recipe.description;
     desc.VS = bytecode(vertex);
-    desc.PS = bytecode(pixel);
+    desc.PS = bytecode(shader);
     if (cancel.stop_requested())
         return {};
     TAJS_PROFILE_SCOPE_CATEGORY("GPU.Pipeline.CreateGraphics", diagnostics::Category::Pipeline);
@@ -1101,8 +1151,8 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     }
 
     auto const requested = std::span(needed).first(count);
-    bool const diagnostic_root = frame.split_material_resolve || instrument || frame.shadow_receiver.has_value() ||
-                                 frame.secondary.active() || std::ranges::contains(requested, std::addressof(ray_ao_counters_));
+    bool const diagnostic_root =
+        std::ranges::any_of(requested, [&](auto* destination) { return entries_.at(destination).recipe.instrumented; });
     if (worker_) {
         for (auto& [destination, entry] : entries_) {
             if (std::ranges::find(requested, destination) == requested.end())
@@ -1133,7 +1183,10 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         }
         auto const preparation = entry.job.poll(
             worker_, wait, entry.recipe.operation,
-            [recipe = entry.recipe, device = device_, root = entry.recipe.instrumented ? ray_diagnostic_root_ : root_,
+            [recipe = entry.recipe, device = device_,
+             root = entry.recipe.compute        ? path_root_
+                    : entry.recipe.instrumented ? ray_diagnostic_root_
+                                                : root_,
              warm = warm_validation_](std::stop_token cancel) mutable {
                 recipe.description.pRootSignature = root.Get();
                 return compile(recipe, *device.Get(), warm, cancel);
@@ -1155,7 +1208,7 @@ PipelinePreparation FramePipelines::prepare_ray_diagnostics(bool wait) {
     if (ray_diagnostic_root_)
         return {};
     return ray_job_.poll(
-        worker_, wait, "Create instrumented path signature",
+        worker_, wait, "Create instrumented graphics signature",
         [device = device_, bytes = root_signature_bytes_](std::stop_token) { return create_ray_diagnostic_root(*device.Get(), bytes); },
         [&](Signature result) { ray_diagnostic_root_ = std::move(result); });
 }

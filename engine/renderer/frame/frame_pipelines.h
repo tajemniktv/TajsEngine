@@ -119,11 +119,12 @@ private:
     using Signature = Microsoft::WRL::ComPtr<ID3D12RootSignature>;
     struct Recipe {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC description;
-        std::filesystem::path              vertex, pixel;
+        std::filesystem::path              vertex, shader;
         char const*                        operation;
         wchar_t const*                     name = nullptr;
         bool                               geometry;
         bool                               instrumented = false;
+        bool                               compute = false;
     };
     using Variants = std::array<Pipeline, 2>;
     struct Entry {
@@ -179,8 +180,8 @@ private:
         return receiver ? self.receiver_ray_visibility_ : self.ray_visibility_[walk_index(frame)];
     }
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, unsigned mask);
-    [[nodiscard]] std::string pixel_shader(Pipeline& pipeline) {
-        return entries_.at(std::addressof(pipeline)).recipe.pixel.filename().string();
+    [[nodiscard]] std::string stage_shader(Pipeline& pipeline) {
+        return entries_.at(std::addressof(pipeline)).recipe.shader.filename().string();
     }
     [[nodiscard]] std::string lighting_shader(FramePlan const& plan);
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
@@ -202,6 +203,7 @@ private:
     bool                                            warm_validation_;
     std::vector<Pipeline>*                          cache_;
 
+    Signature                                      path_root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    root_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>    ray_diagnostic_root_;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> identity_draws_;

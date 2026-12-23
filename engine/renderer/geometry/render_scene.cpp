@@ -45,11 +45,11 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
         throw std::length_error("A mesh exceeds the D3D12 vertex or index view limit.");
     }
     return {{{.bytes = vertex_bytes,
-              .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+              .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
               .name = L"Mesh vertices",
               .subsystem = graphics::MemorySubsystem::Geometry},
              {.bytes = index_bytes,
-              .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+              .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
               .name = L"Mesh indices",
               .subsystem = graphics::MemorySubsystem::Geometry}}};
 }
@@ -593,7 +593,7 @@ unsigned RenderScene::prepare_path_data(ID3D12GraphicsCommandList& list, bool sa
         ID3D12Resource* resources[]{buffer.Get(), staging.Get()};
         graphics_.retain_upload_targets(resources);
         list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, bytes.size());
-        graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         if (path_data_) {
             ID3D12Resource* retired[]{path_data_.Get()};
             graphics_.defer_release(retired);
@@ -1135,7 +1135,7 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
                 throw std::invalid_argument("An evaluated previous pose must contain one finite position per mesh vertex.");
             }
             requests.push_back({.bytes = std::as_bytes(std::span(source.previous_positions)),
-                                .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                                 .name = L"Previous mesh positions"});
         }
         first = end;
@@ -2078,7 +2078,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     std::vector<graphics::StaticBufferUpload> uploads;
     if (replace_instances && !instance_bytes.empty()) {
         uploads.push_back({.bytes = instance_bytes,
-                           .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                            .name = L"Scene instances",
                            .subsystem = graphics::MemorySubsystem::Scene,
                            .reserve_tail = true});
@@ -2107,7 +2107,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const advanced_buffer_index = uploads.size();
     if (replace_advanced && !advanced_bytes.empty()) {
         uploads.push_back({.bytes = advanced_bytes,
-                           .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .final_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                            .name = L"Advanced material source rows",
                            .subsystem = graphics::MemorySubsystem::Materials,
                            .reserve_tail = true});
@@ -2118,16 +2118,16 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const has_local_views = !local_matrices.empty();
     if (lights_changed) {
         uploads.push_back({.bytes = light_bytes,
-                           .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .final_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                            .name = L"Scene lights",
                            .subsystem = graphics::MemorySubsystem::Scene});
         uploads.push_back({.bytes = std::as_bytes(std::span(light_tree)),
-                           .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .final_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                            .name = L"Spatial light tree",
                            .subsystem = graphics::MemorySubsystem::Scene});
         if (has_local_views) {
             uploads.push_back({.bytes = local_shadow_bytes,
-                               .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                               .final_state = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                                .name = L"Local shadow matrices",
                                .subsystem = graphics::MemorySubsystem::Shadows});
         }
@@ -2290,9 +2290,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             }
             Device::transition(list, *target, D3D12_RESOURCE_STATE_COPY_DEST, state);
         };
-        patch(instance_buffer_.Get(), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, updates,
+        patch(instance_buffer_.Get(), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, updates,
               sizeof(InstanceData));
-        patch(advanced_material_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, material_updates, sizeof(GpuAdvancedMaterial));
+        patch(advanced_material_buffer_.Get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, material_updates, sizeof(GpuAdvancedMaterial));
         if (bounds_patch)
             patch(bounds_patch->target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, bounds_patch->ranges, sizeof(CullingBounds));
         graphics_.submit(false);
@@ -2504,8 +2504,7 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
         constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         Device::transition(list, *surface.Get(), D3D12_RESOURCE_STATE_COMMON, write);
         resources_.particle_builder(particle_shaders_).history(particles_, previous_particles_, *surface.Get(), offset);
-        Device::transition(list, *surface.Get(), write,
-                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        Device::transition(list, *surface.Get(), write, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
         structured_view(graphics_.native(), surface.Get(), count, graphics::d3d_uint<sizeof(GpuSurfaceInstance)>(),
                         srvs_.cpu(primary_instances_srv));
         return surface->GetGPUVirtualAddress();

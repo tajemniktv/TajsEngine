@@ -107,7 +107,7 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
              .subsystem = graphics::MemorySubsystem::Geometry,
              .additional = tails},
             {.bytes = std::as_bytes(std::span(bind.indices)),
-             .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+             .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
              .name = L"Morph topology",
              .subsystem = graphics::MemorySubsystem::Geometry}};
         auto resident = graphics::upload_fresh_buffers(device_, inputs);
@@ -151,7 +151,7 @@ std::shared_ptr<RenderMesh> RenderResources::morph_mesh(std::shared_ptr<assets::
         it = bank->slots.end() - 1;
     }
     auto const&    output = it->output;
-    constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     struct Constants {
         unsigned count, targets, skinned, pose_stride;
@@ -220,7 +220,7 @@ void RenderResources::record_morph_bounds(ID3D12GraphicsCommandList& list, Rende
     if (!address || row >= UINT_MAX / sizeof(CullingBounds) || row >= destination.GetDesc().Width / sizeof(CullingBounds))
         throw std::invalid_argument("Invalid GPU pose bounds row.");
     auto const&    pipeline = *mesh.morph_streams->pipeline;
-    constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     Device::transition(list, *mesh.vertices.Get(), state, read);
     list.SetComputeRootSignature(pipeline.root.Get());

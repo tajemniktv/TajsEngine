@@ -140,14 +140,14 @@ PathPhase ViewHistory::schedule_path(FrameOptions const& options, PathPhaseTimin
     if (phase.refines_preview() &&
         (!path_phase_target_ || path_phase_target_->GetDesc().Width < phase.width || path_phase_target_->GetDesc().Height < phase.height)) {
         auto& device = graphics_.native();
-        auto  target = create_texture_2d(device, phase.width, phase.height, reference_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        auto  target = create_texture_2d(device, phase.width, phase.height, reference_format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, L"Path preview samples",
                                          graphics::MemorySubsystem::Reconstruction);
         if (path_phase_target_) {
             ID3D12Resource* retired[] = {path_phase_target_.Get()};
             graphics_.defer_release(retired);
         }
-        device.CreateRenderTargetView(target.Get(), nullptr, rtvs_.cpu(path_phase_rtv));
+        device.CreateUnorderedAccessView(target.Get(), nullptr, nullptr, srvs_.cpu(path_preview_uav));
         shader_view(device, *target.Get(), reference_format, srvs_.cpu(path_phase_srv));
         path_phase_target_ = std::move(target);
     }
@@ -202,10 +202,11 @@ void ViewHistory::ensure_path_history() {
     constexpr auto                         clear = color_clear(reference_format, empty_background);
     std::array<ComPtr<ID3D12Resource>, 2U> histories;
     for (unsigned index = 0U; index < histories.size(); ++index) {
-        histories[index] = create_texture_2d(device, width_, height_, reference_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Reference path history",
-                                             graphics::MemorySubsystem::Reconstruction);
+        histories[index] = create_texture_2d(
+            device, width_, height_, reference_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Reference path history", graphics::MemorySubsystem::Reconstruction);
         device.CreateRenderTargetView(histories[index].Get(), nullptr, rtvs_.cpu(path_target_rtv + index));
+        device.CreateUnorderedAccessView(histories[index].Get(), nullptr, nullptr, srvs_.cpu(path_output_uav + index));
         shader_view(device, *histories[index].Get(), reference_format, srvs_.cpu(path_color_srv + index));
     }
     path_history_ = std::move(histories);
@@ -215,28 +216,38 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
                               PathPhase const& phase) const {
     unsigned const next = path_write_slot_;
     auto&          target = phase.refines_preview() ? *path_phase_target_.Get() : *path_history_[next].Get();
-    list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
-    list.SetGraphicsRootDescriptorTable(3U, srvs_.gpu(path_data_srv));
-    list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
-    list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
+    list.SetComputeRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
+    list.SetComputeRootDescriptorTable(3U, srvs_.gpu(path_data_srv));
+    list.SetComputeRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
+    list.SetComputeRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     XMFLOAT4X4 matrix{};
     XMStoreFloat4x4(&matrix, inverse_view);
-    list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
-    Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    auto const rtv = rtvs_.cpu(phase.refines_preview() ? path_phase_rtv : path_target_rtv + next);
+    list.SetComputeRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
+    bool const                    preview = phase.refines_preview();
+    std::array<unsigned, 4> const region{preview ? 0U : phase.x, preview ? 0U : phase.y, phase.width, phase.height};
+    list.SetComputeRoot32BitConstants(path_region_root, 4U, region.data(), 0U);
+    list.SetComputeRootDescriptorTable(path_output_root, srvs_.gpu(preview ? path_preview_uav : path_output_uav + next));
+    auto&          previous = *path_history_[1U - next].Get();
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    Device::transition(list, previous, sampled, read);
+    auto state = sampled;
     // A cut can reuse a history slot containing an unrelated camera.
-    if (!phase.refines_preview() && phase.index == 0U && phase.count > 1U && !path_samples()) {
+    if (!preview && phase.index == 0U && phase.count > 1U && !path_samples()) {
         constexpr float empty[4]{};
-        list.ClearRenderTargetView(rtv, empty, 0, nullptr);
+        state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        Device::transition(list, target, sampled, state);
+        list.ClearRenderTargetView(rtvs_.cpu(path_target_rtv + next), empty, 0, nullptr);
     }
-    list.OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
-    viewport(list, phase.width, phase.height, phase.refines_preview() ? 0U : phase.x, phase.refines_preview() ? 0U : phase.y);
+    Device::transition(list, target, state, write);
     list.SetPipelineState(&pipeline);
     {
-        auto const detail = gpu_detail(list, "Path integration draw");
-        list.DrawInstanced(3U, 1U, 0U, 0U);
+        auto const detail = gpu_detail(list, "Path integration dispatch");
+        list.Dispatch((phase.width + 7U) / 8U, (phase.height + 7U) / 8U, 1U);
     }
-    Device::transition(list, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Device::transition(list, target, write, sampled);
+    Device::transition(list, previous, read, sampled);
 }
 
 void ViewHistory::resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const {
