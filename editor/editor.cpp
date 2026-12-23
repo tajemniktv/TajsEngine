@@ -879,6 +879,11 @@ private:
         bool availability_changed = false;
         for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_)) {
             completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
+            if (completed->display_batch && completed->path_phase + 1U < completed->path_phase_count) {
+                // A counter recording can belong to the first list of the batch.
+                gpu_->diagnostics.view()->profile.observe(completed);
+                continue;
+            }
             gpu_->diagnostics.consume(completed);
             auto const* view = views_.find(completed->context.view_id);
             if (view && view->document.kind == DocumentKind::Scene) {

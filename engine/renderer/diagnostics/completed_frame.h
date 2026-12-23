@@ -132,22 +132,30 @@ struct CompletedRenderFrame {
     // renderer. A host changes epoch across a pause in viewport rendering.
     // Effective settings can alternate as shadow and history products become
     // reusable. They identify profiler workloads, not breaks in the frame stream.
+    // Display batches retain the final list's raw timestamps for profiling.
+    bool                  display_batch = false;
+    std::optional<double> batch_gpu_ms;
+    std::uint64_t         batch_begin_ns = 0;
+    diagnostics::Tick     batch_begin_ticks = 0;
+    auto viewport_begin_ns() const { return display_batch ? batch_begin_ns : record_begin_ns; }
+    auto viewport_begin_ticks() const { return display_batch ? batch_begin_ticks : record_begin_ticks; }
     double viewport_seconds = 0;
     void measure_cadence(CompletedRenderFrame const& previous) {
         viewport_seconds = 0;
         if (status != diagnostics::Status::Valid || previous.status != diagnostics::Status::Valid || renderer_id != previous.renderer_id ||
             frame_id <= previous.frame_id || context.view_id != previous.context.view_id || context.host_id != previous.context.host_id ||
             context.project_generation != previous.context.project_generation || context.cadence_epoch != previous.context.cadence_epoch ||
-            plan.requested.output != previous.plan.requested.output || record_begin_ns <= previous.record_begin_ns ||
+            plan.requested.output != previous.plan.requested.output || viewport_begin_ns() <= previous.viewport_begin_ns() ||
             cpu_clock_domain != previous.cpu_clock_domain)
             return;
-        auto const interval = static_cast<double>(record_begin_ns - previous.record_begin_ns) * 1e-9;
+        auto const interval = static_cast<double>(viewport_begin_ns() - previous.viewport_begin_ns()) * 1e-9;
         viewport_seconds = previous.viewport_seconds > 0 ? previous.viewport_seconds * 0.85 + interval * 0.15 : interval;
     }
 
     // Scene boundaries include timestamp gaps around inactive stages. They
     // exclude separate uploads, composition of the editor UI and Present.
-    [[nodiscard]] std::optional<double> scene_gpu_ms() const {
+    [[nodiscard]] std::optional<double> scene_gpu_ms() const { return display_batch ? batch_gpu_ms : submission_gpu_ms(); }
+    [[nodiscard]] std::optional<double> submission_gpu_ms() const {
         if (status != diagnostics::Status::Valid || gpu.status != diagnostics::Status::Valid || !gpu.frequency ||
             gpu.ticks.size() != stages.size() + 1U || !std::ranges::is_sorted(gpu.ticks)) {
             return std::nullopt;

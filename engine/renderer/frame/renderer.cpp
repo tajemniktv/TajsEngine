@@ -114,6 +114,10 @@ struct ClusterPreview {
 };
 
 struct RendererDiagnosticState {
+    unsigned                                                next_phase = 0;
+    diagnostics::Tick                                       batch_ticks = 0;
+    std::uint64_t                                           batch_ns = 0;
+    std::optional<double>                                   batch_ms;
     std::deque<std::shared_ptr<CompletedRenderFrame const>> frames;
     PathPhaseTiming                                         path_timing;
 };
@@ -698,7 +702,7 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.status = frame->status;
     summary.gpu_status = frame->gpu.status;
     summary.cpu_elapsed_ms = diagnostics::milliseconds(summary.begin, summary.end);
-    summary.gpu_elapsed_ms = frame->scene_gpu_ms().value_or(0.0);
+    summary.gpu_elapsed_ms = frame->submission_gpu_ms().value_or(0.0);
     summary.width = frame->render_width;
     summary.height = frame->render_height;
     summary.sample_begin = frame->path_sample_begin;
@@ -707,10 +711,31 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         std::string("Scene.") + frame->integrator +
         ((frame->detailed_gpu || frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver) ? ".instrumented" : "");
     std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
-    if (!destination->frames.empty())
-        frame->measure_cadence(*destination->frames.back());
     record_publication_retired(*frame);
     static_cast<void>(diagnostics::record(summary));
+    // Keep per-list recorder evidence and adaptive feedback above. Only
+    // the final list produces a new image for viewport consumers.
+    if (frame->display_batch) {
+        if (frame->path_phase == 0) {
+            destination->next_phase = 0;
+            destination->batch_ticks = frame->record_begin_ticks;
+            destination->batch_ns = frame->record_begin_ns;
+            destination->batch_ms = 0.;
+        }
+        auto const ms = frame->submission_gpu_ms();
+        if (destination->next_phase != frame->path_phase || !ms)
+            destination->batch_ms.reset();
+        else if (destination->batch_ms)
+            *destination->batch_ms += *ms;
+        destination->next_phase = frame->path_phase + 1U;
+        frame->batch_begin_ticks = destination->batch_ticks;
+        frame->batch_begin_ns = destination->batch_ns;
+        if (destination->next_phase == frame->path_phase_count)
+            frame->batch_gpu_ms = destination->batch_ms;
+    }
+    bool const intermediate = frame->display_batch && frame->path_phase + 1U < frame->path_phase_count;
+    if (!intermediate && !destination->frames.empty())
+        frame->measure_cadence(*destination->frames.back());
     {
         std::lock_guard lock(completed_history_mutex);
         frame->completion_sequence = ++completion_sequence;
@@ -718,6 +743,8 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         if (completed_history.size() > 512)
             completed_history.pop_front();
     }
+    if (intermediate)
+        return;
     destination->frames.push_back(std::move(frame));
     constexpr std::size_t history_capacity = 256;
     if (destination->frames.size() > history_capacity)
@@ -1570,18 +1597,19 @@ void Renderer::record(Camera const& camera, FrameOptions const& requested, Bound
 }
 void Renderer::record_for_display(Camera const& camera, FrameOptions const& requested, std::function<void()> const& next_submission,
                                   Bounds const* selection, std::span<OverlayTriangle const> overlay) {
-    record(camera, requested, selection, overlay);
+    auto const phase = [&] { record_frame(camera, requested, selection, overlay, interactive_world_, FrameExecution::Queued, true); };
+    phase();
     while (last_plan_.effective.path_complete_updates && last_plan_.executes(Stage::Reference) && path_phase() != 0U) {
         auto const previous_phase = path_phase();
         next_submission();
-        record(camera, requested, selection, overlay);
+        phase();
         if (path_phase() != 0U && path_phase() <= previous_phase)
             throw std::runtime_error("Path sampling restarted during a complete display update.");
     }
 }
 
 void Renderer::record_frame(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
-                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution) {
+                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution, bool for_display) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
     auto const begin_ticks = diagnostics::now();
     auto const begin_ns = graphics::diagnostics_nanoseconds();
@@ -1950,6 +1978,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->path_samples_total = history_.path_samples() + phase.completed_samples();
     recorded->path_phase = phase.index;
     recorded->path_phase_count = phase.count;
+    recorded->display_batch = for_display && options.path_complete_updates && phase.count > 1U;
     recorded->path_bounce_budget = phase.bounce_budget;
     recorded->path_controller_slots = phase.controller_slots;
     recorded->path_light_slots = phase.light_slots;

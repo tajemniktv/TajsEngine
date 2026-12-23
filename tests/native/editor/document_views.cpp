@@ -130,7 +130,8 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     EXPECT_EQ(edit.path_samples(), 0U);
     edit.reset_surface_history();
     request.frame.path_complete_updates = true;
-    unsigned intermediate = 0;
+    auto const prior = edit.latest_completed_frame();
+    unsigned   intermediate = 0;
     begin();
     request.record(work, [&] {
         EXPECT_EQ(edit.path_samples(), 0U);
@@ -140,6 +141,10 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
         begin();
     });
     device.submit();
+    edit.collect_diagnostics();
+    ASSERT_TRUE(prior);
+    EXPECT_EQ(edit.diagnostics_history(prior->frame_id).size(), 1U);
+    EXPECT_TRUE(edit.latest_completed_frame()->display_batch);
     EXPECT_GT(intermediate, 2U);
     EXPECT_EQ(edit.path_phase(), 0U);
     ASSERT_EQ(edit.path_samples(), 1U);
@@ -649,6 +654,12 @@ TEST(EditorDocumentViews, CompletedViewportCadence) {
     next.record_begin_ns = 30000000;
     next.measure_cadence(first);
     EXPECT_DOUBLE_EQ(next.viewport_seconds, 0.02);
+    first.display_batch = next.display_batch = true;
+    first.batch_begin_ns = 1000000;
+    next.batch_begin_ns = 26000000;
+    next.measure_cadence(first);
+    EXPECT_DOUBLE_EQ(next.viewport_seconds, .025);
+    first.display_batch = next.display_batch = false;
     ++next.render_settings_identity;
     next.plan.effective.gpu_shadow_culling = !first.plan.effective.gpu_shadow_culling;
     next.measure_cadence(first);
@@ -690,6 +701,12 @@ TEST(EditorDocumentViews, SceneTimingRequiresACompleteMonotonicClock) {
     frame.gpu.ticks.front() = 1;
     frame.timings.milliseconds.front() = 3;
     EXPECT_EQ(frame.scene_gpu_ms(), 4.0);
+    frame.display_batch = true;
+    EXPECT_FALSE(frame.scene_gpu_ms());
+    frame.batch_gpu_ms = 24.;
+    EXPECT_EQ(frame.scene_gpu_ms(), 24.);
+    EXPECT_EQ(frame.submission_gpu_ms(), 4.);
+    frame.display_batch = false;
     frame.gpu.ticks[2] = 3;
     EXPECT_FALSE(frame.scene_gpu_ms());
     frame.gpu.ticks[2] = 5;

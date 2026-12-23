@@ -542,8 +542,12 @@ void measure_path_schedule(graphics::Device& device, Renderer& view, scene::Came
             ASSERT_EQ(done->path_phase + 1U, submissions);
             EXPECT_FALSE(done->plan.executes(Stage::PathResolve));
             ASSERT_EQ(!done->path_kernels.empty(), frame.path_wavefront);
-            std::cout << std::format("complete target={} sample={} submissions={} wall_ms={:.3f}", target, sample + 1U, submissions,
-                                     elapsed)
+            ASSERT_TRUE(done->scene_gpu_ms());
+            ASSERT_TRUE(done->submission_gpu_ms());
+            if (submissions > 1)
+                EXPECT_GT(*done->scene_gpu_ms(), *done->submission_gpu_ms());
+            std::cout << std::format("complete target={} sample={} submissions={} wall_ms={:.3f} scene_ms={:.3f} last_ms={:.3f}", target,
+                                     sample + 1U, submissions, elapsed, *done->scene_gpu_ms(), *done->submission_gpu_ms())
                       << std::endl;
         }
         EXPECT_TRUE(view.capture_linear(frame.output).pixels == control);

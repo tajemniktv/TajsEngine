@@ -2781,7 +2781,9 @@ The editor and Play window default to **Present complete samples**.
 They submit all phases of a batch before composing the window once.
 A fractional rate starts with one complete sample and pays the deficit
 over subsequent display updates. Large batches can block interaction
-while command lists are recycled. GPU timings describe one submission.
+while command lists are recycled. Viewport cadence counts completed batches. Scene GPU time sums their
+measured scene intervals and is unavailable if any timestamp is missing.
+Detailed stage intervals and hardware counters describe individual submissions.
 With complete samples off, the host displays each phase.
 With Progressive preview enabled, the first phase fills a coarse preview
 across the view. The first batch refines blocks from coarse to fine.

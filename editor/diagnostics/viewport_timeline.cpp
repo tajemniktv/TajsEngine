@@ -24,7 +24,7 @@ TimelineSpan ViewportTimeline::window(unsigned zoom, unsigned page) const {
 
 std::optional<ViewportTimeline> viewport_timeline(DiagnosticsView const& state) {
     auto const frame = state.selected_frame();
-    if (!frame || !frame->scene_gpu_ms() || !frame->context.view_id)
+    if (!frame || !frame->submission_gpu_ms() || !frame->context.view_id)
         return {};
     auto const& batch = frame->submission;
     auto const& cal = frame->gpu.calibration;
@@ -52,7 +52,7 @@ std::optional<ViewportTimeline> viewport_timeline(DiagnosticsView const& state) 
             (!previous || previous->frame_id < item->frame_id) && context.view_id == frame->context.view_id &&
             context.host_id == frame->context.host_id && context.project_generation == frame->context.project_generation &&
             context.cadence_epoch == frame->context.cadence_epoch && item->submission.queue_id == batch.queue_id &&
-            item->gpu.frequency == cal.gpu_frequency && item->scene_gpu_ms() && item->gpu.ticks.back() <= frame->gpu.ticks.front()) {
+            item->gpu.frequency == cal.gpu_frequency && item->submission_gpu_ms() && item->gpu.ticks.back() <= frame->gpu.ticks.front()) {
             previous = item.get();
             result.previous_scene = {gpu(item->gpu.ticks.front()), gpu(item->gpu.ticks.back())};
         }

@@ -154,7 +154,9 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
                 std::format(L"Phase {} of {} · {} pixel samples", frame.path_phase + 1U, frame.path_phase_count,
                             frame.workload.pixel_samples));
             if (actual.path_complete_updates)
-                row(rows, L"GPU timing scope", L"One submission within the update");
+                row(rows, L"GPU timing scope",
+                    frame.display_batch ? L"Scene total across submissions · detail for final submission"
+                                        : L"One submission within the update");
         }
         auto const requested = frame.plan.requested.reference_samples_per_frame;
         auto const effective = frame.plan.effective.reference_samples_per_frame;
@@ -442,8 +444,10 @@ struct DetailTree {
 };
 
 void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::CompletedRenderFrame const& frame) {
-    auto const total = frame.scene_gpu_ms();
+    auto const total = frame.submission_gpu_ms();
     heading(rows, L"Scene GPU", scene_time(frame));
+    if (frame.display_batch)
+        row(rows, L"Final submission GPU", total ? elapsed(*total) : L"Unavailable");
     row(rows, L"Primary visibility", std::wstring(renderer::provider_label(frame.plan.primary.effective)));
     row(rows, L"Render size",
         std::format(L"{} × {} · display {} × {}", frame.render_width, frame.render_height, frame.display_width, frame.display_height));
@@ -451,7 +455,8 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
         for (auto i = snapshot->events.rbegin(); i != snapshot->events.rend(); ++i) {
             if (i->kind == EventKind::GpuPass && i->related_id == frame.submission_id && i->payload[3] == frame.submission.queue_id &&
                 std::string_view(i->label.data()) == "GPU.Submission.Envelope" && i->status == Status::Valid) {
-                row(rows, L"Whole GPU command list", elapsed(i->value) + L" · includes this scene");
+                row(rows, frame.display_batch ? L"Final GPU command list" : L"Whole GPU command list",
+                    elapsed(i->value) + (frame.display_batch ? L"" : L" · includes this scene"));
                 break;
             }
         }
@@ -499,7 +504,8 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                 gap_ticks += frame.gpu.ticks[i + 1] - frame.gpu.ticks[i];
         row(rows, L"Inactive stage intervals", elapsed(1000. * static_cast<double>(gap_ticks) / static_cast<double>(frame.gpu.frequency)));
     }
-    heading(rows, L"Scene stage intervals", L"Group totals exclude gaps · bars show position in scene");
+    heading(rows, frame.display_batch ? L"Final submission stage intervals" : L"Scene stage intervals",
+            L"Group totals exclude gaps · bars show position in scene");
     for (auto const& group : groups) {
         auto const timing = group_time(frame, group);
         if (!timing.required)
@@ -640,12 +646,12 @@ void viewport_interval(Readouts& rows, DiagnosticsView const& state) {
         start = &frame;
         break;
     }
-    if (!start || start->record_begin_ticks >= end->record_begin_ticks || start->frame_id >= end->frame_id) {
+    if (!start || start->viewport_begin_ticks() >= end->viewport_begin_ticks() || start->frame_id >= end->frame_id) {
         row(rows, L"Viewport frame interval", L"Waiting for two comparable renders");
         return;
     }
-    auto const first = start->record_begin_ticks;
-    auto const last = end->record_begin_ticks;
+    auto const first = start->viewport_begin_ticks();
+    auto const last = end->viewport_begin_ticks();
     auto       ms = [&](Tick ticks) { return 1000. * static_cast<double>(ticks) / static_cast<double>(snapshot->clock.frequency); };
     row(rows, L"Viewport frame interval", std::format(L"{:.3f} ms · frames {} → {}", ms(last - first), start->frame_id, end->frame_id));
     rows.back().group = "viewport.interval";
@@ -672,8 +678,8 @@ void viewport_interval(Readouts& rows, DiagnosticsView const& state) {
             }
         return total;
     };
-    auto const record = add(first, start->record_end_ticks);
-    row(rows, L"Scene CPU recording", elapsed(ms(record)));
+    auto const record = add(start->record_begin_ticks, start->record_end_ticks);
+    row(rows, start->display_batch ? L"Final submission CPU recording" : L"Scene CPU recording", elapsed(ms(record)));
     row(rows, L"Scene GPU (overlaps CPU)", scene_time(*start));
     unsigned     fresh = 0, reused = 0;
     Tick         present = 0, composition = 0;
@@ -781,7 +787,7 @@ void cpu_rows(Readouts& rows, DiagnosticsView const& state) {
     }
     if (auto const frame = state.selected_frame()) {
         heading(rows, L"Viewport CPU", std::format(L"View {} · frame {}", frame->context.view_id, frame->frame_id));
-        row(rows, L"Scene recording",
+        row(rows, frame->display_batch ? L"Final submission recording" : L"Scene recording",
             frame->status == Status::Valid && frame->record_end_ns >= frame->record_begin_ns
                 ? elapsed(static_cast<double>(frame->record_end_ns - frame->record_begin_ns) / 1e6)
                 : L"Not recorded");
