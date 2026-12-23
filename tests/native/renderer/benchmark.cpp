@@ -643,7 +643,7 @@ void run(bool present) {
             if (request.diagnostic && frame->plan.has_camera_depth())
                 require(row["counters"].at("ia_primitives").get<std::uint64_t>() > 0, "Missing diagnostic pipeline statistics.");
             if (frame->plan.integrates_paths()) {
-                require(frame->path_phase_count == 1U && frame->path_samples_generated == 1U,
+                require(frame->path_samples_generated == 1U,
                         "Use a reference resolution that completes one full path sample per submission.");
                 row["path_samples"] = frame->path_samples_total;
             }

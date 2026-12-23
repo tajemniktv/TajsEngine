@@ -125,7 +125,7 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     FrameOptions           frame;
     frame.output = Output::PathReference;
     auto plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated});
-    plan.set_reference_cached(false, true);
+    plan.set_reference_cached(false);
     frames.emplace_back().plan = plan;
     plan.set_reference_cached(true);
     frames.emplace_back().plan = plan;
@@ -134,11 +134,8 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     auto const  data = document_json::Json::parse(stream.str());
     auto const& captures = data.at("scenes").at(0).at("captures");
     auto const& active = captures.at(0).at("products");
-    EXPECT_EQ(active.at("reference_radiance").at("producer"), "path_resolve");
-    EXPECT_EQ(active.at("path_phase").at("producer"), "reference");
-    EXPECT_EQ(active.at("path_phase").at("consumers").at(0), "path_resolve");
+    EXPECT_EQ(active.at("reference_radiance").at("producer"), "reference");
     auto const& cached = captures.at(1).at("products");
-    EXPECT_FALSE(cached.contains("path_phase"));
     EXPECT_TRUE(cached.at("ray_scene").at("consumers").empty());
     EXPECT_TRUE(active.at("ray_scene").at("cached_dependents").empty());
     EXPECT_EQ(cached.at("ray_scene").at("cached_dependents").at(0), "reference");
@@ -178,8 +175,7 @@ TEST(RendererCaptureReport, ReferenceCaptureUsesFiniteProjectSamplesUnlessOverri
     using namespace tajs;
     using namespace renderer;
     scene::RenderSettings settings;
-    settings.path_samples_per_frame = .125F;
-    settings.path_adaptive_budget = true;
+    settings.path_samples_per_frame = 1;
     settings.path_denoise = true;
     settings.path_max_bounces = 1;
     settings.reference_sample_limit = 9;
@@ -198,7 +194,6 @@ TEST(RendererCaptureReport, ReferenceCaptureUsesFiniteProjectSamplesUnlessOverri
     EXPECT_EQ(request.reference_samples_per_frame, 2.F);
     EXPECT_EQ(request.path_seed, 42U);
     EXPECT_FALSE(request.reference_denoise);
-    EXPECT_EQ(request.path_phase_target_ms, 0.F);
     auto const plan = make_frame_plan(request, {.ray_scene = RaySceneStatus::Populated});
     ASSERT_TRUE(plan.available());
     auto const report = settings_report(plan);
@@ -659,7 +654,6 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     auto const& work = captured.at("shadow_work");
     EXPECT_EQ(work.at("local_deferred"), 0U);
     EXPECT_EQ(work.at("requests").size(), work.at("local_requested").get<unsigned>());
-    EXPECT_EQ(captured.at("path_phase_target_ms").at("effective"), 0.F);
     EXPECT_EQ(uploads.at("ray_gpu_fallback_meshes"), 0U);
     EXPECT_EQ(captured.at("split_ray_triangles").at("effective"), false);
     EXPECT_EQ(captured.at("ray_traversal").at("effective"), "compressed8");
@@ -845,7 +839,7 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
         EXPECT_TRUE(frame.at("stages").at("lighting").at("executed").get<bool>());
         EXPECT_TRUE(frame.at("stages").at("sky").at("executed").get<bool>());
         EXPECT_GE(frame.at("stages").at("sky").at("milliseconds").get<double>(), 0.0);
-        EXPECT_TRUE(frame.at("stages").at("path_resolve").at("milliseconds").is_null());
+        EXPECT_TRUE(frame.at("stages").at("reference").at("milliseconds").is_null());
     }
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
     EXPECT_EQ(frames.at(2).at("camera").at("position_m").at(0), 0.5);

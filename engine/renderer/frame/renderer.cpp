@@ -114,12 +114,7 @@ struct ClusterPreview {
 };
 
 struct RendererDiagnosticState {
-    unsigned                                                next_phase = 0;
-    diagnostics::Tick                                       batch_ticks = 0;
-    std::uint64_t                                           batch_ns = 0;
-    std::optional<double>                                   batch_ms;
     std::deque<std::shared_ptr<CompletedRenderFrame const>> frames;
-    PathPhaseTiming                                         path_timing;
 };
 namespace {
 using namespace DirectX;
@@ -346,17 +341,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.path_scale);
         mix(o.path_restart_at_target);
         mix(o.reference_samples_per_frame);
-        mix(o.path_complete_updates);
-        mix(o.path_budget.submission_slots);
-        mix(o.path_budget.scattering_slots);
-        mix(o.path_budget.minimum_slots);
-        mix(o.path_budget.light_weight);
-        mix(o.path_budget.dead_band);
-        mix(o.path_budget.shrink_limit);
-        mix(o.path_budget.growth_limit);
-        mix(o.path_progressive_preview);
         mix(o.path_wavefront);
-        mix(o.path_phase_target_ms);
         mix(o.reference_denoise);
         mix(o.mesh_light_sampling);
         mix(o.spectral_absorption);
@@ -633,18 +618,6 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
             static_cast<void>(diagnostics::record(counter));
         }
     }
-    if (frame->path_phase_count > 1U) {
-        auto event = diagnostics::make_event(diagnostics::EventKind::Counter, diagnostics::Category::Render, "Path.PhasePixelSamples",
-                                             "Scheduled pixel samples in this submission");
-        event.frame_id = frame->frame_id;
-        event.related_id = submission.submission_id;
-        event.value = static_cast<double>(frame->workload.pixel_samples);
-        event.payload[0] = frame->path_phase;
-        event.payload[1] = frame->path_phase_count;
-        event.status = frame->status;
-        diagnostics::set_unit(event, "count");
-        static_cast<void>(diagnostics::record(event));
-    }
     frame->gpu.intervals.resize(stages.size(), frame->gpu.status);
     frame->gpu.milliseconds.resize(stages.size());
     for (unsigned index = 0; index < stages.size(); ++index) {
@@ -671,16 +644,6 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         }
         static_cast<void>(diagnostics::record(event));
     }
-    // Keep only the newest measured interactive phase. A cached fractional
-    // update, disabled timestamps or a canceled submission supplies no timing.
-    if (!frame->detailed_gpu && frame->status == diagnostics::Status::Valid && frame->path_timing_generation &&
-        frame->timings.measured(Stage::Reference) &&
-        (!frame->plan.executes(Stage::PathResolve) || frame->timings.measured(Stage::PathResolve)) && frame->workload.pixel_samples &&
-        frame->frame_id > destination->path_timing.frame) {
-        destination->path_timing = {frame->path_timing_generation, frame->frame_id,
-                                    frame->workload.pixel_samples * frame->plan.effective.reference_bounces,
-                                    frame->timings.stage(Stage::Reference) + frame->timings.stage(Stage::PathResolve)};
-    }
     diagnostics::FrameSummary summary;
     summary.id = frame->frame_id;
     summary.view_id = frame->context.view_id;
@@ -702,7 +665,7 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.status = frame->status;
     summary.gpu_status = frame->gpu.status;
     summary.cpu_elapsed_ms = diagnostics::milliseconds(summary.begin, summary.end);
-    summary.gpu_elapsed_ms = frame->submission_gpu_ms().value_or(0.0);
+    summary.gpu_elapsed_ms = frame->scene_gpu_ms().value_or(0.0);
     summary.width = frame->render_width;
     summary.height = frame->render_height;
     summary.sample_begin = frame->path_sample_begin;
@@ -711,31 +674,10 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         std::string("Scene.") + frame->integrator +
         ((frame->detailed_gpu || frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver) ? ".instrumented" : "");
     std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
+    if (!destination->frames.empty())
+        frame->measure_cadence(*destination->frames.back());
     record_publication_retired(*frame);
     static_cast<void>(diagnostics::record(summary));
-    // Keep per-list recorder evidence and adaptive feedback above. Only
-    // the final list produces a new image for viewport consumers.
-    if (frame->display_batch) {
-        if (frame->path_phase == 0) {
-            destination->next_phase = 0;
-            destination->batch_ticks = frame->record_begin_ticks;
-            destination->batch_ns = frame->record_begin_ns;
-            destination->batch_ms = 0.;
-        }
-        auto const ms = frame->submission_gpu_ms();
-        if (destination->next_phase != frame->path_phase || !ms)
-            destination->batch_ms.reset();
-        else if (destination->batch_ms)
-            *destination->batch_ms += *ms;
-        destination->next_phase = frame->path_phase + 1U;
-        frame->batch_begin_ticks = destination->batch_ticks;
-        frame->batch_begin_ns = destination->batch_ns;
-        if (destination->next_phase == frame->path_phase_count)
-            frame->batch_gpu_ms = destination->batch_ms;
-    }
-    bool const intermediate = frame->display_batch && frame->path_phase + 1U < frame->path_phase_count;
-    if (!intermediate && !destination->frames.empty())
-        frame->measure_cadence(*destination->frames.back());
     {
         std::lock_guard lock(completed_history_mutex);
         frame->completion_sequence = ++completion_sequence;
@@ -743,8 +685,6 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
         if (completed_history.size() > 512)
             completed_history.pop_front();
     }
-    if (intermediate)
-        return;
     destination->frames.push_back(std::move(frame));
     constexpr std::size_t history_capacity = 256;
     if (destination->frames.size() > history_capacity)
@@ -1576,40 +1516,24 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
         if (preparation.state == PipelinePreparation::State::Failed)
             throw std::runtime_error(std::string(preparation.detail));
     }
-    // Synchronous callers expect a whole batch. Presenting hosts own their submissions.
-    bool const wait = execution != FrameExecution::Queued;
-    do {
-        static_cast<void>(graphics_.begin());
-        try {
-            record_frame(camera, requested, selection, overlay, false, execution);
-        } catch (...) {
-            graphics_.cancel_recording();
-            throw;
-        }
-        graphics_.submit(wait);
-        collect_diagnostics();
-    } while (execution == FrameExecution::Wait && last_plan_.executes(Stage::Reference) && history_.path_phase() != 0U);
+    bool const wait = execution == FrameExecution::Wait;
+    static_cast<void>(graphics_.begin());
+    try {
+        record_frame(camera, requested, selection, overlay, false);
+    } catch (...) {
+        graphics_.cancel_recording();
+        throw;
+    }
+    graphics_.submit(wait);
+    collect_diagnostics();
 }
 
 void Renderer::record(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
                       std::span<OverlayTriangle const> overlay) {
-    record_frame(camera, requested, selection, overlay, interactive_world_, FrameExecution::Queued);
+    record_frame(camera, requested, selection, overlay, interactive_world_);
 }
-void Renderer::record_for_display(Camera const& camera, FrameOptions const& requested, std::function<void()> const& next_submission,
-                                  Bounds const* selection, std::span<OverlayTriangle const> overlay) {
-    auto const phase = [&] { record_frame(camera, requested, selection, overlay, interactive_world_, FrameExecution::Queued, true); };
-    phase();
-    while (last_plan_.effective.path_complete_updates && last_plan_.executes(Stage::Reference) && path_phase() != 0U) {
-        auto const previous_phase = path_phase();
-        next_submission();
-        phase();
-        if (path_phase() != 0U && path_phase() <= previous_phase)
-            throw std::runtime_error("Path sampling restarted during a complete display update.");
-    }
-}
-
 void Renderer::record_frame(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
-                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution, bool for_display) {
+                            std::span<OverlayTriangle const> overlay, bool allow_sky_reuse) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
     auto const begin_ticks = diagnostics::now();
     auto const begin_ns = graphics::diagnostics_nanoseconds();
@@ -1786,13 +1710,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto        projection = camera.projection(static_cast<float>(targets_.display_width_) / static_cast<float>(targets_.display_height_));
     auto const  camera_view = camera.view();
     collect_diagnostics();
-    PathPhase phase;
+    unsigned samples = 0;
     if (plan.pass(Stage::Reference).required) {
         XMFLOAT4X4 stable_view_projection{};
         XMStoreFloat4x4(&stable_view_projection, camera_view * projection);
         history_.begin_path(stable_view_projection, camera, options, plan.path_uses_surface());
-        phase = history_.schedule_path(options, diagnostic_state_->path_timing, execution, scene_.light_count());
-        plan.set_reference_cached(phase.samples == 0U, phase.refines_preview());
+        samples =
+            std::min(static_cast<unsigned>(options.reference_samples_per_frame), path_sample_limit(options) - history_.path_samples());
+        plan.set_reference_cached(samples == 0U);
     }
     bool const temporal = plan.executes(Stage::Reconstruction);
     if (plan.executes(Stage::Upscaling)) {
@@ -1883,7 +1808,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto const write_proposal = options.reproject_light_proposals && plan.path_uses_surface() && scene_.has_ray_geometry() &&
                                 !plan.complex_path_transport && !plan.thin_path_transport && !scene_.has_nontriangles() &&
                                 scene_.light_count() > 8U && scene_.light_count() <= 128U && scene_.instance_count() <= 127U &&
-                                history_.path_samples() == 0U && phase.samples == 1U && phase.count == 1U;
+                                history_.path_samples() == 0U && samples == 1U;
     // A row ID is meaningful only in the same immutable scene publication.
     // Any intervening render, edit, light reorder or surface reset loses it.
     auto const read_proposal =
@@ -1900,7 +1825,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           (scene_.has_ray_geometry() ? 1U : 0U) | (mesh_lights << 1U) | (grids ? 0x80000000U : 0U) |
                               (scene_.has_ray_geometry() ? static_cast<unsigned>(options.direct_light_sampling) << 26U : 0U) |
                               (write_proposal ? 0x10000000U : 0U) | (read_proposal ? 0x20000000U : 0U) | (spectra ? 0x40000000U : 0U),
-                          phase.samples};
+                          samples};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, static_cast<float>(options.ray_ao_sample_mask), 0.0F};
     frame.previous_view_projection = history_.previous_view();
     plan.previous_surface_available = plan.has_camera_depth() && previous_surface_valid_;
@@ -1915,11 +1840,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     plan.temporal_history_used = temporal && history_.temporal_valid();
     frame.temporal_controls.x = plan.temporal_history_used ? 1.0F : 0.0F;
     frame.temporal_controls.y = plan.path_uses_surface() ? 1.0F : 0.0F;
-    frame.temporal_controls.z = static_cast<float>(phase.stride);
-    // The shader consumes a row-major anchor, independent of submission order.
-    // Direct tiles already have full-resolution coordinates from the viewport.
-    auto const columns = std::min(targets_.width_, phase.stride);
-    frame.temporal_controls.w = phase.refines_preview() ? static_cast<float>(phase.y * columns + phase.x) : 0.F;
     if (plan.uses_probes) {
         frame.probe_origin_spacing = probes_.origin_spacing();
         auto const& dimensions = probes_.dimensions();
@@ -1973,18 +1893,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->recording_id = graphics_.recording_snapshot().recording_id;
     plan.geometry_sources = geometry_sources_;
     recorded->path_sample_begin = history_.path_samples();
-    recorded->path_samples_generated = phase.completed_samples();
+    recorded->path_samples_generated = samples;
     recorded->temporal_history_frames = temporal ? history_.temporal_frames() + 1U : 0U;
-    recorded->path_samples_total = history_.path_samples() + phase.completed_samples();
-    recorded->path_phase = phase.index;
-    recorded->path_phase_count = phase.count;
-    recorded->display_batch = for_display && options.path_complete_updates && phase.count > 1U;
-    recorded->path_bounce_budget = phase.bounce_budget;
-    recorded->path_controller_slots = phase.controller_slots;
-    recorded->path_light_slots = phase.light_slots;
-    recorded->path_work_per_ray = phase.work_per_path;
-    recorded->path_timing_generation = phase.timing_generation;
-    recorded->path_timing_frame = phase.timing_frame;
+    recorded->path_samples_total = history_.path_samples() + samples;
     recorded->integrator = plan.integrates_paths() ? plan.path_integrator() : "none";
     bool const reflection_pass = plan.executes(Stage::Reflections) && scene::traces_specular(options.specular_indirect);
     auto const counter_stage = plan.ray_counter_stage();
@@ -2335,17 +2246,13 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                                                              graphics::MemorySubsystem::Diagnostics);
             details->path_readback = slot.path_readback;
         }
-        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase, wave, mesh_lights != 0U,
+        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), samples, wave, mesh_lights != 0U,
                              *pipelines_.path_dispatch_.Get(), details ? details->path_readback.Get() : nullptr);
         transition_guides(false);
         if (counters)
             counters->resolve(list);
     }
-    if (begin_stage(Stage::PathResolve)) {
-        history_.resolve_path_phase(list, *pipelines_.path_phase_pipeline_.Get());
-    }
-    // Never present a partially written tile batch over the last complete image.
-    bool const publish_batch = phase.completed_samples() != 0U;
+    bool const publish_batch = samples != 0U;
     if (begin_stage(Stage::Denoise)) {
         history_.record_denoise(list, *pipelines_.path_denoise_pipeline_.Get(), publish_batch);
     }
@@ -2436,7 +2343,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     if (plan.executes(Stage::Probes)) {
         probes_.finish_update();
     }
-    history_.finish_frame(frame.view_projection, options, phase, temporal);
+    history_.finish_frame(frame.view_projection, options, samples, temporal);
     proposal_scene_revision_ = write_proposal ? scene_revision_ : 0;
     reflection_history_ = reflection_key;
     reflection_cursor_ = next_reflection_slot(plan.indirect);
@@ -2456,7 +2363,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                           .lighting_point_draws = lighting_draws_.geometry.points,
                           .lighting_indirect_draws = lighting_draws_.geometry.indirect,
                           .lighting_fullscreen_draws = lighting_draws_.fullscreen_resolves,
-                          .pixel_samples = phase.pixel_samples(),
+                          .pixel_samples = std::uint64_t{targets_.width_} * targets_.height_ * samples,
                           .submission_counters = bool(copies),
                           .submissions = submissions};
     ++page_frame_;

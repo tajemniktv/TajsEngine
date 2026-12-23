@@ -403,13 +403,12 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     out << std::format("\"contributions\": {{\"requested\": {},\n                           \"effective\": {}}},\n         ",
                        json_contributions(plan.requested), plan.available() ? json_contributions(plan.effective) : "null");
     if (auto const& sample = report.route_sample) {
-        out << std::format(
-            "\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
-            "\"path_phase\": {}, \"path_phase_count\": {}, \"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
-            "\"terrain_chunks\": {}, \"terrain_triangles\": {}, ",
-            sample->frame_id, sample->submission_id, sample->settings_identity, sample->path_phase, sample->path_phase_count,
-            sample->adapter_luid_low, sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
-            sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
+        out << std::format("\"route_sample\": {{\"frame_id\": {}, \"submission_id\": {}, \"settings_identity\": \"{}\", "
+                           "\"adapter_luid\": [{}, {}], \"draw_wait_ms\": {}, \"cpu_record_ms\": {}, \"gpu_ms\": {}, "
+                           "\"terrain_chunks\": {}, \"terrain_triangles\": {}, ",
+                           sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
+                           sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
+                           sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
         out << std::format(R"("pixel_samples": {}, "ray_instrumented": {}, "ray_queries": {}, )", sample->pixel_samples,
                            sample->ray_instrumented, sample->ray_queries ? std::to_string(*sample->ray_queries) : "null");
         auto const& updates = sample->geometry_updates;
@@ -513,7 +512,6 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         "         \"wave_culling\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
         "         \"exposure_ev\": {}, \"eye_adaptation\": {}, \"requested_path_samples_per_frame\": {}, \"path_samples_per_frame\": {},\n"
-        "         \"path_phase_target_ms\": {{\"requested\": {}, \"effective\": {}}},\n"
         "         \"path_denoising\": {}, \"mesh_light_sampling\": {}, \"spectral_absorption\": {}, \"direct_light_sampling\": \"{}\",\n"
         "         \"requested_direct_light_sampling\": \"{}\", \"direct_sampling_fallback\": {}, \"path_integrator\": {},\n"
         "         \"camera\": {{\"entity\": {}, \"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
@@ -547,8 +545,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
         samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
         samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev, plan.effective.eye_adaptation,
         samples ? std::format("{}", report.requested_path_samples_per_frame.value_or(plan.requested.reference_samples_per_frame)) : "null",
-        plan.effective.reference_samples_per_frame, report.requested_phase_target_ms.value_or(plan.requested.path_phase_target_ms),
-        plan.effective.path_phase_target_ms, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
+        plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), plan.effective.mesh_light_sampling,
         plan.effective.spectral_absorption,
         scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.effective.direct_light_sampling)),
         scene::direct_light_sampling_names.at(static_cast<unsigned>(plan.requested.direct_light_sampling)),

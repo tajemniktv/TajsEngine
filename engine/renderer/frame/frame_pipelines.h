@@ -231,7 +231,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
         overlay_pipeline_, occlusion_pipeline_, reflections_pipeline_, sky_pipeline_, transmittance_pipeline_,
         multiple_scattering_pipeline_, sky_radiance_pipeline_, sky_filter_pipeline_, temporal_pipeline_, probe_pipeline_,
-        composition_pipeline_, path_denoise_pipeline_, path_phase_pipeline_, software_primary_pipeline_, primary_material_pipeline_,
+        composition_pipeline_, path_denoise_pipeline_, software_primary_pipeline_, primary_material_pipeline_,
         blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
     Pipeline                                material_resolve_, resolved_lighting_, compact_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;

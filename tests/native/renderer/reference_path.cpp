@@ -118,7 +118,6 @@ void verify_direct(renderer::Renderer& viewer) {
     frame.specular_indirect = scene::SpecularIndirect::Off;
     frame.technique = renderer::Technique::Off;
     frame.reference_denoise = frame.temporal_antialiasing = frame.eye_adaptation = frame.frame_generation = true;
-    frame.path_phase_target_ms = 1;
     frame.secondary.entries = 4096;
     frame.exposure_ev = -3;
     EXPECT_TRUE(capture().pixels == baseline.pixels);

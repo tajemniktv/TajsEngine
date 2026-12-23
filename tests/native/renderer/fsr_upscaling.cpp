@@ -138,7 +138,7 @@ void verify(graphics::Device& device, std::filesystem::path const& shaders) {
                     view.draw(world.camera, frame);
                     auto const& plan = view.frame_plan();
                     auto const  reason = output != renderer::Output::Lighting ? renderer::FrameFallback::NativeOutput
-                                         : path                               ? renderer::FrameFallback::ProgressiveUpscaling
+                                         : path                               ? renderer::FrameFallback::PathUpscaling
                                          : projection == scene::CameraProjection::Perspective
                                              ? renderer::FrameFallback::None
                                              : renderer::FrameFallback::OrthographicUpscaling;
@@ -209,17 +209,13 @@ TEST(RendererFsrUpscalingGpu, RasterPathPresentationFallback) {
                 view.camera_moved();
             }
 
-            // Queued executes exactly one interleaved phase. A blocking draw
-            // would drain the entire sample and hide the presentation gap.
             view.draw(eye, frame, renderer::FrameExecution::Queued);
             device.wait_idle();
             view.collect_diagnostics();
             auto const first = view.latest_completed_frame();
             ASSERT_TRUE(first);
-            ASSERT_EQ(first->path_phase, 0U);
-            ASSERT_GT(first->path_phase_count, 1U);
-            ASSERT_EQ(first->path_samples_total, 0U);
-            ASSERT_LT(first->workload.pixel_samples, width * height);
+            ASSERT_EQ(first->path_samples_total, 1U);
+            ASSERT_EQ(first->workload.pixel_samples, width * height);
             auto const& plan = first->plan;
             ASSERT_TRUE(plan.path_uses_surface());
             ASSERT_FALSE(plan.executes(renderer::Stage::Upscaling));
@@ -228,20 +224,17 @@ TEST(RendererFsrUpscalingGpu, RasterPathPresentationFallback) {
             EXPECT_FALSE(view.frame_generation_inputs());
             EXPECT_EQ(view.upscaling_status().effective_quality, 0U);
             if (quality) {
-                EXPECT_EQ(plan.reconstruction.fallback, renderer::FrameFallback::ProgressiveUpscaling);
+                EXPECT_EQ(plan.reconstruction.fallback, renderer::FrameFallback::PathUpscaling);
                 EXPECT_FALSE(view.upscaling_status().unavailable_reason.empty());
             }
 
-            auto const preview = view.capture();
             auto const early = view.capture_linear(renderer::Output::MotionVectors);
             ASSERT_EQ(early.pixels.size(), 4U * width * height);
             EXPECT_EQ(early.pixels[center + 3], pose ? 1.F : 0.F);
             float const initial_motion = early.pixels[center] * width;
             EXPECT_NEAR(initial_motion, pose ? 3.F : 0.F, .01F);
 
-            view.draw(eye, frame);
-            auto const submissions = view.diagnostics_history(first->frame_id - 1);
-            ASSERT_EQ(submissions.size(), first->path_phase_count);
+            auto const    submissions = view.diagnostics_history(first->frame_id - 1);
             std::uint64_t traced = 0;
             double        gpu_ms = 0;
             bool          measured = true;
@@ -252,35 +245,17 @@ TEST(RendererFsrUpscalingGpu, RasterPathPresentationFallback) {
             }
             ASSERT_EQ(traced, width * height);
             ASSERT_EQ(view.path_samples(), 1U);
-            auto const complete = view.capture();
-            ASSERT_EQ(preview.size(), 4U * width * height);
-            ASSERT_EQ(complete.size(), preview.size());
-            double   preview_error = 0;
-            unsigned changed = 0;
-            for (std::size_t p = 0; p < complete.size(); p += 4) {
-                unsigned error = 0;
-                for (unsigned channel = 0; channel < 3; ++channel)
-                    error += static_cast<unsigned>(std::abs(int(complete[p + channel]) - int(preview[p + channel])));
-                preview_error += error;
-                changed += error != 0;
-            }
-            EXPECT_GT(changed, 0U);
             auto const final_motion = view.capture_linear(renderer::Output::MotionVectors);
             ASSERT_EQ(final_motion.pixels.size(), early.pixels.size());
             float const last_motion = final_motion.pixels[center] * width;
-            // Each raster surface submission advances its own previous pose.
-            // By completion the pan is gone. Using this late guide to reproject
-            // the prior complete path image would silently lose three pixels.
-            EXPECT_NEAR(last_motion, 0.F, .01F);
+            EXPECT_NEAR(last_motion, initial_motion, .01F);
             auto const color = view.capture_linear();
             ASSERT_EQ(color.pixels.size(), 4U * width * height);
             if (!quality)
                 native[pose] = color.pixels;
             EXPECT_TRUE(native[pose] == color.pixels);
             auto const memory = device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::Reconstruction);
-            std::cout << "Raster path FSR requested=" << quality << " effective=0 pose=" << pose
-                      << " first-phase pixels=" << first->workload.pixel_samples << "/" << traced << " phases=" << submissions.size()
-                      << " preview changed pixels=" << changed << " preview RGB8 MAE=" << preview_error / (3. * width * height)
+            std::cout << "Raster path FSR requested=" << quality << " effective=0 pose=" << pose << " pixels=" << traced
                       << " complete native exact=" << (native[pose] == color.pixels) << " first/last motion px=" << initial_motion << "/"
                       << last_motion << " reconstruction bytes=" << memory.allocated_bytes << " reference GPU ms=";
             if (measured)

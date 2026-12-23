@@ -176,21 +176,10 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     EXPECT_EQ(value(L"Cached ray dependents"), L"Path Reference");
     renderer::FrameOptions transport;
     transport.path_transport = true;
-    transport.path_complete_updates = true;
-    transport.path_budget.submission_slots = 8192;
-    transport.path_budget.minimum_slots = 16384;
-    transport.path_phase_target_ms = 4;
-    frame->path_phase_count = 2;
-    frame->path_controller_slots = 8192;
-    frame->path_light_slots = frame->path_bounce_budget = 4096;
     frame->plan = renderer::make_frame_plan(transport, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
     workspace.bind_diagnostics(diagnostics);
     EXPECT_FALSE(value(L"Path Transport").empty());
     EXPECT_TRUE(value(L"Path Reference").empty());
-    EXPECT_EQ(value(L"Budget applied"), L"4096 slots · light weighting");
-    EXPECT_EQ(value(L"Adaptive floor"), L"16384 requested · 8192 effective · 8192 controller slots · submission limit");
-    EXPECT_FALSE(value(L"GPU timing scope").empty());
-    frame->path_phase_count = frame->path_controller_slots = frame->path_light_slots = frame->path_bounce_budget = 0;
     auto const integration = static_cast<unsigned>(renderer::Stage::Reference);
     frame->stage_shaders[integration] = "PathGenerate-compressed8.dxil";
     frame->path_kernels = {"PathAdvance-compressed8.dxil"};
@@ -476,7 +465,7 @@ TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
     auto completed = std::make_shared<renderer::CompletedRenderFrame>();
     completed->plan.output_producer.effective = renderer::FrameProvider::SurfaceLighting;
     completed->plan.primary.fallback = renderer::FrameFallback::VisibilityBudget;
-    completed->plan.reconstruction.fallback = renderer::FrameFallback::ProgressiveUpscaling;
+    completed->plan.reconstruction.fallback = renderer::FrameFallback::PathUpscaling;
     completed->frame_id = 7359;
     core::enable_log_history();
     auto const initial = core::read_log_history(0);
@@ -623,29 +612,18 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     workspace.set_completed_frame(nullptr);
     EXPECT_EQ(find("viewport.metrics"), nullptr);
 
-    // Partial previews have no completed samples. Later phases refine
-    // the next batch without changing the displayed sample count.
     renderer::FrameOptions path;
     path.path_transport = true;
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, path, preferences, true);
     auto preview = std::make_shared<renderer::CompletedRenderFrame>(*completed);
     preview->plan = renderer::make_frame_plan(path, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
-    preview->path_phase_count = 64;
-    preview->path_phase = 3;
     workspace.set_completed_frame(preview);
     ASSERT_NE(find("viewport.samples"), nullptr);
-    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · Preview 4/64");
-    auto tiles = std::make_shared<renderer::CompletedRenderFrame>(*preview);
-    tiles->plan.effective.path_progressive_preview = false;
-    tiles->record_begin_ns += 125'000'000;
-    workspace.set_completed_frame(tiles);
-    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · Tiles 4/64");
     auto next = std::make_shared<renderer::CompletedRenderFrame>(*preview);
     next->record_begin_ns += 250'000'000;
     next->path_samples_total = 5;
-    next->path_phase = 20;
     workspace.set_completed_frame(next);
-    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · 5 spp · Next 21/64");
+    EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · 5 spp");
 }
 
 TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {
@@ -915,7 +893,7 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
     settings->values.reconstruction_method = scene::ReconstructionMethod::Fsr;
     settings->values.frame_generation = true;
     show();
-    check("fallback", L"Path phases lack complete per-frame radiance");
+    check("fallback", L"Path transport lacks temporal reconstruction inputs");
     check("limits", L"No map updates");
     EXPECT_EQ(settings->values.ray_traversal, scene::RayTraversalMethod::Compressed8);
 }

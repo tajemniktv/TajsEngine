@@ -66,7 +66,7 @@ ViewportSample match_profile(ProfileResult const& result, std::deque<ProfileFram
     ViewportSample matched;
     for (auto const& frame : frames) {
         if (!frame || !view || frame->context.view_id != view || frame->gpu.frequency != result.frequency ||
-            frame->submission_gpu_ms().value_or(0) <= 0)
+            frame->scene_gpu_ms().value_or(0) <= 0)
             continue;
         for (auto const& interval : result.intervals) {
             if (interval.begin > frame->gpu.ticks.front() || interval.end < frame->gpu.ticks.back())
@@ -182,14 +182,14 @@ void ViewportProfile::poll(std::shared_ptr<ViewportGpa> const& gpa) {
                     finish(gpa->status());
                 return;
             }
-            if (match == frames_.end() || reading->view_id != view_ || reading->recording_id != id || !(*match)->submission_gpu_ms()) {
+            if (match == frames_.end() || reading->view_id != view_ || reading->recording_id != id || !(*match)->scene_gpu_ms()) {
                 finish("Counter recording did not match a completed viewport");
                 return;
             }
             latest = {.frame = *match, .provider = "GPUPerfAPI", .metrics = {}};
             latest.metrics[reading->counter] = {reading->value, reading->unit};
             if (reading->counter == "LocalVidMemBytes") {
-                auto const ms = latest.frame->submission_gpu_ms().value_or(0);
+                auto const ms = latest.frame->scene_gpu_ms().value_or(0);
                 if (ms > 0)
                     latest.metrics["Local bandwidth estimate"] = {reading->value / (ms * 1.e6), "GB/s"};
             }

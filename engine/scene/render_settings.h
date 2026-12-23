@@ -75,15 +75,12 @@ struct RenderSettings {
     static constexpr float    max_reflection_range = 100;
     static constexpr float    min_shadow_filter_scale = 0.25F;
     static constexpr float    max_shadow_filter_scale = 4;
-    static constexpr unsigned max_path_slots = 128U * 1024U;
-    static constexpr unsigned min_path_slots = 4096U;
-    static constexpr unsigned max_path_scattering_slots = 256U;
     static constexpr unsigned default_path_samples = 32;
     static constexpr unsigned default_path_bounces = 3;
     static constexpr unsigned max_path_samples = 1U << 20;
     static constexpr unsigned max_path_seed = (1U << 24) - 1;
     static constexpr unsigned max_path_bounces = 64;
-    static constexpr float    min_path_samples_per_frame = 0.01F;
+    static constexpr unsigned min_path_samples_per_frame = 1;
     static constexpr unsigned max_path_samples_per_frame = 32;
     // Both path techniques share the same integration and accumulation limits.
     static constexpr unsigned default_reference_samples = default_path_samples;
@@ -177,19 +174,8 @@ struct RenderSettings {
     float                  path_scale = 1.F;
     bool                   path_restart_at_target = false;
     unsigned               path_max_bounces = default_path_bounces;
-    float                  path_samples_per_frame = 1;
-    bool                   path_complete_updates = true;
-    unsigned               path_submission_slots = max_path_slots;
-    unsigned               path_scattering_slots = max_path_scattering_slots;
-    unsigned               path_light_weight = 1;
-    unsigned               path_minimum_slots = min_path_slots;
-    float                  path_dead_band = .1F;
-    float                  path_shrink_limit = .5F;
-    float                  path_growth_limit = 2.F;
-    bool                   path_progressive_preview = true;
+    unsigned               path_samples_per_frame = 1;
     bool                   path_wavefront = true;
-    bool                   path_adaptive_budget = false;
-    float                  path_phase_target_ms = 4;
     bool                   path_denoise = false;
     bool                   mesh_light_sampling = false;
     bool                   spectral_absorption = false;
@@ -199,8 +185,6 @@ struct RenderSettings {
     unsigned               reference_seed = 0;
     unsigned               reference_max_bounces = default_reference_bounces;
     unsigned               reference_samples_per_frame = 1;
-    bool                   reference_complete_updates = true;
-    bool                   reference_progressive_preview = true;
     bool                   reference_wavefront = true;
     bool                   reference_continuous = false;
     bool                   reference_mesh_light_sampling = false;

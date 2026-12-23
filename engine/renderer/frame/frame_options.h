@@ -12,9 +12,7 @@
 #include <string>
 
 namespace tajs::renderer {
-// Wait completes a full path batch. WaitSingle measures exactly one
-// viewport update, even if sampling spans multiple submissions.
-enum class FrameExecution { Wait, Queued, WaitSingle };
+enum class FrameExecution { Wait, Queued };
 // Native experiment. Only the diagnostic variant snapshots the first command list.
 using scene::DepthPrediction;
 
@@ -110,7 +108,6 @@ enum class Stage : unsigned {
     Reflections,
     Materials,
     Reference,
-    PathResolve,
     Denoise,
     Composition,
     ViewLayers,
@@ -148,7 +145,6 @@ inline constexpr std::array stages{
     StageInfo{"reflections", L"Reflections"},
     StageInfo{"materials", L"Material preview"},
     StageInfo{"reference", L"Path reference"},
-    StageInfo{"path_resolve", L"Path phase resolve"},
     StageInfo{"denoise", L"Path denoising"},
     StageInfo{"composition", L"HDR composition"},
     StageInfo{"view_layers", L"View layers"},
@@ -192,17 +188,6 @@ struct SecondaryHitOptions {
     bool     reduce_normals = false;
     [[nodiscard]] bool active() const { return entries != 0 || measure || reduce_normals; }
     bool operator==(SecondaryHitOptions const&) const = default;
-};
-
-struct PathBudget {
-    unsigned submission_slots = scene::RenderSettings::max_path_slots;
-    unsigned scattering_slots = scene::RenderSettings::max_path_scattering_slots;
-    unsigned light_weight = 1;
-    unsigned minimum_slots = scene::RenderSettings::min_path_slots;
-    float    dead_band = .1F;
-    float    shrink_limit = .5F;
-    float    growth_limit = 2.F;
-    bool operator==(PathBudget const&) const = default;
 };
 
 struct FrameOptions {
@@ -261,11 +246,7 @@ struct FrameOptions {
     bool                                 path_restart_at_target = false;
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
     float                                reference_samples_per_frame = 1;
-    PathBudget                           path_budget{};
-    bool                                 path_complete_updates = false;
-    bool                                 path_progressive_preview = true;
     bool                                 path_wavefront = true;
-    float                                path_phase_target_ms = 0;
     bool                                 reference_denoise = false;
     bool                                 mesh_light_sampling = false;
     bool                                 spectral_absorption = false;

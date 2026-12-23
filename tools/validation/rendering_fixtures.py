@@ -233,7 +233,7 @@ def run_fixture(name, args):
                 if attempt == "replay":
                     settings = {key: "false" for key in CONTRIBUTION_SWITCHES}
                     settings.update(shadows_enabled="false", diffuse_indirect="probes", specular_indirect="ray_traced",
-                                    direct_light_sampling="reservoir_reuse", path_denoise="true", path_adaptive_budget="true",
+                                    direct_light_sampling="reservoir_reuse", path_denoise="true",
                                     reconstruction_enabled="true", reconstruction_method="fsr", eye_adaptation="true")
                     edits = [arg for key, value in settings.items() for arg in ("--set-render-setting", key, value)]
                     run("interactive_settings", "--project", project, *edits)

@@ -26,7 +26,7 @@ struct FrameAvailability {
     bool directional_shadow_cached = false;
     bool local_shadows_cached = false;
     bool probes_cached = false;
-    // Reuse the validated accumulation on a settled frame or a fractional sampling interval.
+    // Reuse the validated accumulation on a settled frame.
     bool                    reference_cached = false;
     bool                    probe_grid_valid = true;
     bool                    probe_atlas_supported = true;
@@ -107,15 +107,14 @@ enum class FrameProduct : std::uint64_t {
     SpecularResponse = 1ULL << 32,
     ReceiverLights = 1ULL << 33,
     Sky = 1ULL << 34,
-    PathPhase = 1ULL << 35,
-    SkyRadiance = 1ULL << 36,
-    OpaqueSurfaceId = 1ULL << 37,
-    PreviousDepthPyramid = 1ULL << 38,
-    PredictedDepth = 1ULL << 39,
-    PresentationLayers = 1ULL << 40,
-    ReflectionSource = 1ULL << 41,
-    LocalShadowMask = 1ULL << 42,
-    EvaluatedMaterial = 1ULL << 43,
+    SkyRadiance = 1ULL << 35,
+    OpaqueSurfaceId = 1ULL << 36,
+    PreviousDepthPyramid = 1ULL << 37,
+    PredictedDepth = 1ULL << 38,
+    PresentationLayers = 1ULL << 39,
+    ReflectionSource = 1ULL << 40,
+    LocalShadowMask = 1ULL << 41,
+    EvaluatedMaterial = 1ULL << 42,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -172,7 +171,7 @@ enum class FrameFallback {
     ProbeAtlasUnavailable,
     UpscalerUnavailable,
     OrthographicUpscaling,
-    ProgressiveUpscaling,
+    PathUpscaling,
     IneligibleOcclusion,
     TriangleVisibilityRequired,
     TriangleMeshRequired,
@@ -324,7 +323,7 @@ struct FramePlan {
     [[nodiscard]] FrameProduct checked_writes() const;
     void disable_depth_prediction();
     void set_probes_cached(bool cached);
-    void set_reference_cached(bool cached, bool phased = false);
+    void set_reference_cached(bool cached);
 };
 
 // The recorder visits each stage boundary once, in the same order used by

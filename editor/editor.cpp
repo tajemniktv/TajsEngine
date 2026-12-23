@@ -879,11 +879,6 @@ private:
         bool availability_changed = false;
         for (auto const& completed : renderer::completed_diagnostics_history(completion_cursor_)) {
             completion_cursor_ = std::max(completion_cursor_, completed->completion_sequence);
-            if (completed->display_batch && completed->path_phase + 1U < completed->path_phase_count) {
-                // A counter recording can belong to the first list of the batch.
-                gpu_->diagnostics.view()->profile.observe(completed);
-                continue;
-            }
             gpu_->diagnostics.consume(completed);
             auto const* view = views_.find(completed->context.view_id);
             if (view && view->document.kind == DocumentKind::Scene) {
@@ -1721,18 +1716,7 @@ private:
                 if (work.render && gpu_->gpa->requested(view))
                     sampled = gpu_->gpa->begin(view, gpu_->device.recording_snapshot().recording_id, gpu_->device.native(), *commands);
                 try {
-                    level.record(work, [&] {
-                        // A hardware counter sample belongs to one command list.
-                        if (sampled)
-                            gpu_->gpa->end_sample();
-                        gpu_->device.submit(false);
-                        if (sampled) {
-                            gpu_->gpa->submitted(gpu_->device.last_submission_snapshot());
-                            sampled = false;
-                        }
-                        commands = &gpu_->device.begin();
-                        gpu_->device.retain_recording_owner(level.target);
-                    });
+                    level.record(work);
                 } catch (graphics::GpuResourceOutOfMemory const& error) {
                     // A required attachment may first be allocated here, after
                     // World publication. Discard this recording only. The host

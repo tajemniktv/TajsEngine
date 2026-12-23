@@ -139,7 +139,6 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
                 ASSERT_EQ(completed->plan.effective.ray_build, frame.ray_build);
                 ASSERT_EQ(completed->plan.effective.visible_background, frame.visible_background);
                 ASSERT_EQ(completed->plan.effective.environment_lighting, frame.environment_lighting);
-                ASSERT_EQ(completed->path_phase + 1U, completed->path_phase_count);
                 ASSERT_EQ(completed->path_samples_total, 1U);
                 ASSERT_EQ(completed->ray_counters.instrumented, counters);
                 if (counters) {

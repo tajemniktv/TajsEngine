@@ -143,16 +143,12 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
         case Group::Lighting:
             break;
         case Group::PathReference:
-            if (key == "reference_progressive_preview" && s.reference_complete_updates)
-                return "Turn off Present complete samples to display partial progress.";
             if (key == "reference_mesh_light_sampling" && s.reference_max_bounces < 2)
                 return "Requires at least two reference bounces.";
             break;
         case Group::PathTransport:
             if (!path)
                 return "Requires path lighting.";
-            if (key == "path_progressive_preview" && s.path_complete_updates)
-                return "Turn off Present complete samples to display partial progress.";
             if (key == "mesh_light_sampling" && final.effective.reference_bounces < 2)
                 return "Requires at least two bounces.";
             if ((key == "path_sample_limit" || key == "path_restart_at_target") && s.path_continuous)

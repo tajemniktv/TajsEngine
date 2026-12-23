@@ -15,7 +15,6 @@ using test::require;
 using Mode = scene::DirectLightSampling;
 using enum scene::DirectLightSampling;
 constexpr unsigned side = 48, frames = 4, max_batch = 32, reference_spp = 256;
-static_assert(side * side * max_batch < renderer::PathSchedule::bounce_slots);
 
 struct RestoreDiagnostics {
     graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
@@ -98,23 +97,23 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
         frame.reference_samples_per_frame = static_cast<float>(batch);
         auto const before = viewer.last_recorded_frame_id();
         viewer.draw(initial.camera, frame);
-        auto phases = viewer.diagnostics_history(before);
-        test::require_path_batch(phases, start, batch);
-        EXPECT_EQ(phases.back()->frame_id, viewer.last_recorded_frame_id());
-        for (auto const& phase : phases) {
-            EXPECT_EQ(phase->plan.effective.direct_light_sampling, mode);
-            EXPECT_EQ(phase->ray_counters.instrumented, options.ray_counters);
+        auto submissions = viewer.diagnostics_history(before);
+        test::require_path_batch(submissions, start, batch);
+        EXPECT_EQ(submissions.back()->frame_id, viewer.last_recorded_frame_id());
+        for (auto const& submission : submissions) {
+            EXPECT_EQ(submission->plan.effective.direct_light_sampling, mode);
+            EXPECT_EQ(submission->ray_counters.instrumented, options.ray_counters);
         }
         require(!HasFailure(), "Invalid direct-light batch.");
-        return phases;
+        return submissions;
     };
     // Bound the complete renderer interval, including proposal history reads,
     // resampling, final visibility, accumulation and preview. Exclude CPU waits
     // and the independent capture, publication and counter replay submissions.
-    auto const elapsed = [](auto const& phases) {
+    auto const elapsed = [](auto const& submissions) {
         double result = 0;
-        for (auto const& phase : phases) {
-            result += test::frame_cost(*phase).total_ms;
+        for (auto const& submission : submissions) {
+            result += test::frame_cost(*submission).total_ms;
         }
         return result;
     };
@@ -209,8 +208,8 @@ TEST(RendererDirectLightHardware, MatchedGpuBudget) {
             auto&    measured = results[m][state];
             unsigned samples = 0;
             for (auto const batch : measured.batches) {
-                for (auto const& phase : draw(mode, samples, batch)) {
-                    auto const& counters = phase->ray_counters;
+                for (auto const& submission : draw(mode, samples, batch)) {
+                    auto const& counters = submission->ray_counters;
                     ASSERT_EQ(counters.status, diagnostics::Status::Valid);
                     measured.candidates += counters.values[15];
                     measured.proposals += counters.values[16];

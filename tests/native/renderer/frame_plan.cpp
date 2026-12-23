@@ -3,7 +3,6 @@
 #include "engine/renderer/frame/capture_refinement.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/settings_report.h"
-#include "engine/renderer/reconstruction/path_schedule.h"
 #include "engine/renderer/visibility/indirect_draws.h"
 
 #include <algorithm>
@@ -327,14 +326,13 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
         "reconstruction_enabled":false, "reconstruction_method":"fsr", "fsr_quality":"performance",
         "fsr_sharpening_enabled":false, "fsr_sharpness":0.75, "geometry_detail":"high",
         "mesh_page_budget_kib":4096, "static_mesh_lod_error_pixels":0.5, "material_mip_upload_kib":500,
-        "ray_instance_rebuild_percent":25, "path_phase_target_ms":9
+        "ray_instance_rebuild_percent":25
     })");
     auto const stored = scene::encode_render_settings(settings);
     settings = scene::decode_render_settings(stored);
     auto const inactive = [&](std::string_view key) { return tajs::renderer::ProjectRenderPlan(settings).inactive_reason(key); };
-    for (auto key :
-         {"shadow_method", "diffuse_indirect", "probe_radius_m", "specular_indirect", "reflection_range_m", "reconstruction_method",
-          "fsr_quality", "fsr_sharpness", "geometry_detail", "ray_instance_rebuild_percent", "path_phase_target_ms"}) {
+    for (auto key : {"shadow_method", "diffuse_indirect", "probe_radius_m", "specular_indirect", "reflection_range_m",
+                     "reconstruction_method", "fsr_quality", "fsr_sharpness", "geometry_detail", "ray_instance_rebuild_percent"}) {
         SCOPED_TRACE(key);
         EXPECT_FALSE(inactive(key).empty());
     }
@@ -342,7 +340,6 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     EXPECT_FALSE(tajs::renderer::ProjectRenderPlan(settings).publication.ray_scene);
     EXPECT_FALSE(frame_needs_ray_scene(request));
     EXPECT_EQ(request.ray_build.instance_rebuild_percent, 0U);
-    EXPECT_EQ(request.path_phase_target_ms, 0.F);
     EXPECT_EQ(request.material_mip_upload_kib, 0U);
     FrameAvailability ready{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true};
     auto const        off = make_frame_plan(request, ready);
@@ -375,9 +372,7 @@ TEST(RendererFramePlan, DormantChoicesSurviveRoundTripWithoutRequestingWork) {
     EXPECT_EQ(custom.effective.static_mesh_lod_error_pixels, 0.5F);
     EXPECT_EQ(custom.effective.mesh_page_budget_kib, 4096U);
     settings.lighting_transport = scene::LightingTransport::Path;
-    settings.path_adaptive_budget = true;
     auto const path = make_frame_plan(frame_options(settings), ready);
-    EXPECT_EQ(path.effective.path_phase_target_ms, 9.F);
     EXPECT_EQ(path.effective.technique, Technique::RayTraced);
     EXPECT_EQ(path.requested.technique, Technique::RayTraced);
     EXPECT_FALSE(path.pass(Stage::Shadow).required);
@@ -443,7 +438,6 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     tajs::test::visibility_buffer.apply(frame);
     frame.indirect_debug = IndirectDebug::DiffuseWeights;
     frame.shadow_receiver.emplace();
-    frame.path_phase_target_ms = 9;
     frame.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
     frame.reproject_light_proposals = frame.reference_denoise = frame.temporal_antialiasing = true;
     frame.frame_generation = frame.eye_adaptation = true;
@@ -460,7 +454,6 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     EXPECT_EQ(plan.output_product, Product::ReferenceRadiance);
     EXPECT_EQ(plan.transport.paths, transport_terms(FrameOptions{}));
     EXPECT_EQ(plan.effective.direct_light_sampling, scene::DirectLightSampling::Exhaustive);
-    EXPECT_EQ(plan.effective.path_phase_target_ms, 0);
     EXPECT_FALSE(plan.effective.shadow_receiver);
     EXPECT_FALSE(plan.effective.secondary.active());
     auto const reasons = plan.fallback_reasons();
@@ -552,13 +545,12 @@ TEST(RendererFramePlan, RejectConflictingMissingAndStaleProducts) {
     EXPECT_THROW(static_cast<void>(plan.checked_writes()), std::logic_error);
     frame.output = Output::PathReference;
     plan = make_frame_plan(frame, world);
-    plan.set_reference_cached(false, true);
+    plan.set_reference_cached(false);
     verify_dependencies(plan);
-    EXPECT_TRUE(includes(plan.checked_writes(), Product::PathPhase | Product::ReferenceRadiance));
+    EXPECT_TRUE(includes(plan.checked_writes(), Product::ReferenceRadiance));
     plan.set_reference_cached(true);
     verify_dependencies(plan);
     EXPECT_FALSE(includes(plan.checked_writes(), Product::ReferenceRadiance));
-    EXPECT_FALSE(plan.pass(Stage::PathResolve).required);
     plan.set_reference_cached(false);
     verify_dependencies(plan);
     EXPECT_TRUE(includes(plan.checked_writes(), Product::ReferenceRadiance));
@@ -759,9 +751,9 @@ void verify_reference_override() {
     budget.reference_bounces = 64;
     budget.reference_samples_per_frame = 32.F;
     auto const limited = make_frame_plan(budget, available);
-    require(limited.requested.reference_samples_per_frame == 32.F && limited.effective.reference_samples_per_frame == 4.F &&
+    require(limited.requested.reference_samples_per_frame == 32.F && limited.effective.reference_samples_per_frame == 32.F &&
                 limited.effective.reference_bounces == 64 && path_sample_limit(limited.effective) == 20000,
-            "The path workload cap must limit batch size independently of bounce depth and accumulation target.");
+            "Bounce depth must not reduce the requested samples per frame.");
     budget.reference_bounces = 8;
     require(make_frame_plan(budget, available).effective.reference_samples_per_frame == 32.F,
             "A shallow path must admit the maximum authored batch rate.");
@@ -777,8 +769,8 @@ void verify_reference_override() {
     budget.reference_samples_per_frame = 0.25F;
     auto const continuous = make_frame_plan(budget, available);
     require(path_sample_limit(continuous.effective) == tajs::scene::RenderSettings::max_path_samples &&
-                continuous.effective.reference_samples_per_frame == 0.25F,
-            "Continuous mode must preserve the fractional rate and stop before sample counts approach precision or overflow limits.");
+                continuous.effective.reference_samples_per_frame == 1.F,
+            "Continuous mode must use at least one full sample and stop before sample counts approach precision or overflow limits.");
     requested.output = Output::Lighting;
     auto const normal = make_frame_plan(requested, available);
     verify_dependencies(normal);
@@ -926,7 +918,7 @@ void verify_upscaling() {
             "Orthographic depth must not be silently treated as perspective depth by FSR.");
     options.path_transport = true;
     plan = make_frame_plan(options, available);
-    require(plan.reconstruction.fallback == FrameFallback::ProgressiveUpscaling && !plan.executes(Stage::Upscaling),
+    require(plan.reconstruction.fallback == FrameFallback::PathUpscaling && !plan.executes(Stage::Upscaling),
             "Progressive reference accumulation must retain its original sample estimator.");
     verify_dependencies(plan);
     options.path_transport = false;
@@ -946,7 +938,7 @@ void verify_upscaling() {
                     available.perspective_camera = perspective;
                     plan = make_frame_plan(options, available);
                     auto const reason = output != Output::Lighting ? FrameFallback::NativeOutput
-                                        : path                     ? FrameFallback::ProgressiveUpscaling
+                                        : path                     ? FrameFallback::PathUpscaling
                                         : perspective              ? FrameFallback::None
                                                                    : FrameFallback::OrthographicUpscaling;
                     require(plan.reconstruction.fallback == reason && plan.generation_fallback == reason &&
@@ -1937,24 +1929,12 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     path.path_transport = true;
     path.reference_denoise = true;
     path.fsr_quality = 2;
-    path.path_phase_target_ms = 0.01F;
     path.frame_generation = true;
     path.direct_light_sampling = scene::DirectLightSampling::ReservoirReuse;
     path.reproject_light_proposals = true;
     auto const interactive = make_frame_plan(path, ready);
-    EXPECT_EQ(interactive.reconstruction.fallback, FrameFallback::ProgressiveUpscaling);
-    EXPECT_EQ(interactive.generation_fallback, FrameFallback::ProgressiveUpscaling);
-    EXPECT_EQ(interactive.effective.path_phase_target_ms, 0.1F);
-    auto limited = path;
-    limited.reference_bounces = 64;
-    limited.reference_samples_per_frame = 32;
-    limited.path_budget.submission_slots = 4096;
-    limited.path_budget.minimum_slots = 8192;
-    limited.path_budget.scattering_slots = 1;
-    auto const applied = make_frame_plan(limited, ready).effective;
-    EXPECT_EQ(applied.path_budget.minimum_slots, 4096U);
-    EXPECT_EQ(applied.path_budget.scattering_slots, 64U);
-    EXPECT_EQ(applied.reference_samples_per_frame, 1.F);
+    EXPECT_EQ(interactive.reconstruction.fallback, FrameFallback::PathUpscaling);
+    EXPECT_EQ(interactive.generation_fallback, FrameFallback::PathUpscaling);
     EXPECT_TRUE(interactive.effective.reproject_light_proposals);
     EXPECT_EQ(interactive.effective.reference_samples, 512U);
     EXPECT_EQ(interactive.effective.reference_bounces, 6U);
@@ -1963,7 +1943,6 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     verify_dependencies(reference);
     EXPECT_EQ(reference.effective.reference_samples, 128U);
     EXPECT_EQ(reference.effective.reference_bounces, 8U);
-    EXPECT_EQ(reference.effective.path_phase_target_ms, 0.F);
     EXPECT_FALSE(reference.effective.reference_denoise);
     EXPECT_FALSE(reference.effective.reproject_light_proposals);
     EXPECT_EQ(reference.effective.static_mesh_lod_error_pixels, 0.F);
@@ -2194,42 +2173,6 @@ TEST(RendererFramePlan, SettingsDescribeStoredButInactiveEffects) {
 
 TEST(RendererFramePlan, ReferenceOverride) { verify_reference_override(); }
 
-TEST(RendererFramePlan, InterleavedPathBatches) {
-    for (auto const [width, height] :
-         {std::pair{1180U, 604U}, std::pair{1U, 16383U}, std::pair{12289U, 3U}, std::pair{307U, 237U}, std::pair{19U, 13U}}) {
-        FrameOptions options;
-        options.reference_bounces = 64;
-        options.reference_samples = 4;
-        options.reference_samples_per_frame = 4.F;
-        PathSchedule               schedule;
-        std::vector<unsigned char> visits(width * height);
-        std::uint64_t              total = 0;
-        do {
-            auto const phase = schedule.next(width, height, options);
-            ASSERT_EQ(schedule.samples(), 0U);
-            ASSERT_EQ(phase.index, schedule.phase());
-            ASSERT_EQ(phase.samples, 4U);
-            ASSERT_GT(phase.pixel_samples(), 0U);
-            ASSERT_LE(phase.pixel_samples() * options.reference_bounces, PathSchedule::bounce_slots);
-            ASSERT_LT(phase.index, phase.count);
-            for (unsigned y = 0; y < phase.height; ++y) {
-                for (unsigned x = 0; x < phase.width; ++x) {
-                    auto const column = phase.x + phase.stride * x;
-                    auto const row = phase.y + phase.stride * y;
-                    if (column >= width || row >= height || ++visits[row * width + column] != 1U) {
-                        FAIL() << "Invalid or duplicate full-resolution pixel at " << column << "," << row;
-                    }
-                }
-            }
-            total += phase.pixel_samples();
-            schedule.finish(phase);
-        } while (schedule.phase() != 0U);
-        EXPECT_EQ(total, std::uint64_t{width} * height * 4U);
-        EXPECT_EQ(schedule.samples(), 4U);
-        EXPECT_EQ(schedule.next(width, height, options).samples, 0U);
-    }
-}
-
 TEST(RendererFramePlan, ReceiverListsAndWorldSamplingStayIndependent) {
     FrameOptions frame;
     tajs::test::visibility_buffer.apply(frame);
@@ -2340,110 +2283,6 @@ TEST(RendererFramePlan, SecondaryHitOptionsAreOptionalAndIsolated) {
     EXPECT_EQ(plan.effective.secondary.entries, 65536U);
     ready.ray_scene = RaySceneStatus::Unavailable;
     EXPECT_FALSE(make_frame_plan(frame, ready).effective.secondary.active());
-}
-
-TEST(RendererFramePlan, FractionalInteractiveRateBoundsEveryCameraCut) {
-    FrameOptions options;
-    options.output = Output::Lighting;
-    options.path_transport = true;
-    options.reference_bounces = 2;
-    options.reference_samples_per_frame = .125F;
-    PathSchedule schedule;
-    for (unsigned cut = 0; cut < 12; ++cut) {
-        schedule.reset();
-        auto const first = schedule.next(160, 90, options);
-        ASSERT_EQ(first.index, 0U);
-        ASSERT_EQ(first.count, 9U);
-        ASSERT_EQ(first.pixel_samples(), 1620U);
-        schedule.finish(first);
-    }
-    std::uint64_t total = 1620;
-    for (unsigned index = 1; index < 9; ++index) {
-        auto const next = schedule.next(160, 90, options);
-        ASSERT_EQ(next.index, index);
-        ASSERT_LE(next.pixel_samples(), 1800U);
-        total += next.pixel_samples();
-        schedule.finish(next);
-    }
-    EXPECT_EQ(total, 14400U);
-    EXPECT_EQ(schedule.samples(), 1U);
-    schedule.reset();
-    options.output = Output::PathReference;
-    EXPECT_EQ(schedule.next(160, 90, options).pixel_samples(), 1620U);
-    schedule.reset();
-    EXPECT_EQ(schedule.next(160, 90, options, {}, FrameExecution::Wait).pixel_samples(), 14400U);
-}
-
-TEST(RendererFramePlan, InteractiveCameraReservoirBoundsLaterLightLoops) {
-    for (float target : {0.F, 4.F}) {
-        FrameOptions options;
-        options.path_transport = true;
-        options.direct_light_sampling = tajs::scene::DirectLightSampling::ReservoirReuse;
-        options.reference_bounces = 4;
-        options.reference_samples_per_frame = 2;
-        options.reference_samples = 2;
-        options.path_phase_target_ms = target;
-        PathSchedule  schedule;
-        std::uint64_t total = 0;
-        for (unsigned i = 0; i < 512 && !schedule.samples(); ++i) {
-            auto const phase = schedule.next(320, 180, options, {}, FrameExecution::Wait, 31);
-            EXPECT_EQ(phase.index, i);
-            ASSERT_LE(phase.pixel_samples() * (1U + 3U * 31U), PathSchedule::bounce_slots);
-            total += phase.pixel_samples();
-            schedule.finish(phase);
-        }
-        EXPECT_EQ(total, 320U * 180U * 2U);
-        EXPECT_EQ(schedule.samples(), 2U);
-        options.light_selection = AnalyticLightSelection::WorldAllHits;
-        schedule.reset();
-        EXPECT_EQ(schedule.next(320, 180, options, {}, FrameExecution::Wait, 31).bounce_budget, PathSchedule::bounce_slots);
-    }
-}
-
-TEST(RendererFramePlan, ReferenceBoundsExhaustiveLightWorkFromFirstPhase) {
-    FrameOptions options;
-    options.output = Output::PathReference;
-    options.reference_bounces = 4;
-    options.reference_samples_per_frame = .01F;
-    PathSchedule  schedule;
-    std::uint64_t total = 0;
-    for (unsigned i = 0; i < 2000 && !schedule.samples(); ++i) {
-        auto const phase = schedule.next(1106, 604, options, {}, FrameExecution::Queued, 32);
-        ASSERT_EQ(phase.index, i);
-        ASSERT_GT(phase.pixel_samples(), 0U);
-        ASSERT_LE(phase.pixel_samples() * 4 * 32, PathSchedule::bounce_slots);
-        total += phase.pixel_samples();
-        schedule.finish(phase);
-    }
-    EXPECT_EQ(total, 1106U * 604U);
-    EXPECT_EQ(schedule.samples(), 1U);
-}
-
-TEST(RendererFramePlan, FractionalCreditAndTargetChangeDuringRefinement) {
-    FrameOptions options;
-    options.path_transport = true;
-    options.reference_bounces = 4;
-    options.reference_samples = 3;
-    options.reference_samples_per_frame = .25F;
-    PathSchedule schedule;
-    for (unsigned i = 0; i < 8; ++i) {
-        auto const phase = schedule.next(200, 172, options);
-        ASSERT_EQ(phase.samples, 1U);
-        ASSERT_EQ(phase.count, 4U);
-        schedule.finish(phase);
-        EXPECT_EQ(schedule.samples(), (i + 1U) / 4U);
-    }
-    options.reference_samples_per_frame = 4.F;
-    options.reference_samples = 6;
-    auto const initial = schedule.next(200, 172, options);
-    ASSERT_EQ(initial.samples, 4U);
-    schedule.finish(initial);
-    ASSERT_EQ(schedule.phase(), 1U);
-    options.reference_samples = 3;
-    auto const clamped = schedule.next(200, 172, options);
-    EXPECT_EQ(clamped.index, 0U);
-    EXPECT_EQ(clamped.samples, 1U);
-    EXPECT_EQ(schedule.samples(), 2U);
 }
 
 TEST(RendererFramePlan, PrimaryModes) { verify_primary_modes(); }
@@ -2597,12 +2436,11 @@ TEST(RendererFramePlan, SaturatedReferenceDropsSkyWorkUntilSamplingResumes) {
         verify_dependencies(plan);
         EXPECT_FALSE(plan.pass(Stage::Atmosphere).required);
         EXPECT_FALSE(includes(plan.published, Product::SkyRadiance));
-        plan.set_reference_cached(false, true);
+        plan.set_reference_cached(false);
         verify_dependencies(plan);
         EXPECT_TRUE(plan.pass(Stage::Atmosphere).required);
         EXPECT_EQ(plan.executes(Stage::Atmosphere), !cached_sky);
         EXPECT_EQ(includes(plan.published, Product::SkyRadiance), cached_sky);
-        EXPECT_TRUE(plan.executes(Stage::PathResolve));
         plan.set_reference_cached(true);
         verify_dependencies(plan);
         EXPECT_FALSE(plan.pass(Stage::Atmosphere).required);

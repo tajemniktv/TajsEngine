@@ -185,13 +185,7 @@ void check_render() {
     scene::edit_render_setting(settings, "path_fixed_lod", "true");
     scene::edit_render_setting(settings, "path_mesh_error_m", "0.025");
     scene::edit_render_setting(settings, "path_restart_at_target", "true");
-    scene::edit_render_setting(settings, "path_samples_per_frame", "0.25");
-    scene::edit_render_setting(settings, "path_adaptive_budget", "true");
-    scene::edit_render_setting(settings, "path_phase_target_ms", "4.5");
-    scene::edit_render_setting(settings, "path_submission_slots", "16384");
-    scene::edit_render_setting(settings, "path_complete_updates", "false");
-    scene::edit_render_setting(settings, "path_light_weight", "3");
-    scene::edit_render_setting(settings, "path_dead_band", "0.25");
+    scene::edit_render_setting(settings, "path_samples_per_frame", "2");
     scene::edit_render_setting(settings, "path_denoise", "true");
     scene::edit_render_setting(settings, "path_continuous", "true");
     scene::edit_render_setting(settings, "probe_updates_per_frame", "17");
@@ -208,13 +202,8 @@ void check_render() {
            "Opt-in path estimators must survive project serialization.");
     expect(frame.technique == renderer::Technique::Filtered && frame.paged_local_shadows,
            "Filtered maps must preserve shadow paging across a settings round trip.");
-    EXPECT_FALSE(frame.path_complete_updates);
-    EXPECT_EQ(frame.path_budget.submission_slots, 16384U);
-    EXPECT_EQ(frame.path_budget.light_weight, 3U);
-    EXPECT_EQ(frame.path_budget.dead_band, .25F);
-    expect(frame.path_phase_target_ms == 4.5F, "Interactive GPU time target was lost on reopening.");
     expect(frame.path_transport && frame.software_primary() && frame.path_seed == 10101 && frame.path_mesh_error_m == .025F &&
-               frame.reference_samples == 20000 && frame.reference_bounces == 24 && frame.reference_samples_per_frame == 0.25F &&
+               frame.reference_samples == 20000 && frame.reference_bounces == 24 && frame.reference_samples_per_frame == 2.F &&
                frame.reference_denoise && frame.continuous_reference && frame.probe_updates_per_frame == 17,
            "The renderer must receive the concrete path and probe controls.");
 
@@ -325,15 +314,6 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
         std::pair{"path_mesh_error_m", "-1"},
         std::pair{"path_sample_limit", "1048577"},
         std::pair{"path_sample_limit", "4294967296"},
-        std::pair{"path_phase_target_ms", "-0.1"},
-        std::pair{"path_phase_target_ms", "50.1"},
-        std::pair{"path_submission_slots", "131073"},
-        std::pair{"path_minimum_slots", "4095"},
-        std::pair{"path_scattering_slots", "257"},
-        std::pair{"path_shrink_limit", "0.49"},
-        std::pair{"path_growth_limit", "2.1"},
-        std::pair{"path_dead_band", "-0.1"},
-        std::pair{"path_light_weight", "0"},
         std::pair{"path_samples_per_frame", "0"},
         std::pair{"path_samples_per_frame", "-0.25"},
         std::pair{"path_samples_per_frame", "0.001"},
@@ -357,7 +337,7 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
                        "Native settings must reject incompatible types, unknown keys and unsupported methods.");
     }
     expect(scene::decode_render_settings(R"({"path_samples_per_frame":16})").path_samples_per_frame == 16.F,
-           "Current-schema projects written before fractional rates must keep their integer cadence.");
+           "A whole sample rate must round-trip without loss.");
 }
 
 void check_project_schema(std::filesystem::path const& root) {
@@ -466,10 +446,8 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     settings.path_continuous = false;
     settings.path_sample_limit = 5;
     settings.path_max_bounces = 2;
-    settings.path_samples_per_frame = .25F;
-    ASSERT_TRUE(scene::edit_render_setting(settings, "path_progressive_preview", "false"));
+    settings.path_samples_per_frame = 2.F;
     ASSERT_TRUE(scene::edit_render_setting(settings, "path_wavefront", "false"));
-    settings.path_adaptive_budget = true;
     settings.path_denoise = true;
     settings.path_scale = .5F;
     settings.path_width = 160;
@@ -490,7 +468,6 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     EXPECT_TRUE(renderer::ProjectRenderPlan(restored).inactive_reason("reference_sample_limit").empty());
     auto frame = renderer::frame_options(restored);
     renderer::select_frame_output(frame, renderer::Output::PathReference);
-    EXPECT_TRUE(frame.path_progressive_preview);
     EXPECT_TRUE(frame.path_wavefront);
     EXPECT_EQ(frame.reference_samples, 27U);
     EXPECT_EQ(frame.path_seed, 42U);
@@ -500,7 +477,6 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     EXPECT_TRUE(frame.mesh_light_sampling);
     EXPECT_FALSE(frame.reference_denoise);
     EXPECT_FALSE(frame.path_restart_at_target);
-    EXPECT_EQ(frame.path_phase_target_ms, 0.F);
     EXPECT_EQ(frame.path_scale, 1.F);
     EXPECT_EQ(frame.path_width, 0U);
     EXPECT_EQ(frame.path_height, 0U);
@@ -508,14 +484,12 @@ TEST(SettingsTypedScopes, PathReferenceSamplingPersistsAndRestoresInteractiveSam
     EXPECT_EQ(frame.reference_samples, 5U);
     EXPECT_EQ(frame.path_seed, 17U);
     EXPECT_EQ(frame.reference_bounces, 2U);
-    EXPECT_EQ(frame.reference_samples_per_frame, .25F);
+    EXPECT_EQ(frame.reference_samples_per_frame, 2.F);
     EXPECT_FALSE(frame.continuous_reference);
     EXPECT_FALSE(frame.mesh_light_sampling);
     EXPECT_TRUE(frame.reference_denoise);
     EXPECT_TRUE(frame.path_restart_at_target);
-    EXPECT_FALSE(frame.path_progressive_preview);
     EXPECT_FALSE(frame.path_wavefront);
-    EXPECT_EQ(frame.path_phase_target_ms, settings.path_phase_target_ms);
     EXPECT_EQ(frame.path_scale, .5F);
     EXPECT_EQ(frame.path_width, 160U);
     EXPECT_EQ(frame.path_height, 90U);

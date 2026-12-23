@@ -89,7 +89,7 @@
     "path_scale": 1.0,
     "path_seed": 0,
     "path_width": 0,
-    "path_samples_per_frame": 1.0,
+    "path_samples_per_frame": 1,
     "primary_visibility": "raster",
     "reference_continuous": false,
     "reference_max_bounces": 3,

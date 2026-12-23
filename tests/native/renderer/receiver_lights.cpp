@@ -18,7 +18,6 @@ using test::require;
 using Trial = AnalyticLightSelection;
 
 constexpr unsigned width = 64, height = 40, batch = 8, frames = 16;
-static_assert(width * height * batch * 3U < PathSchedule::bounce_slots);
 
 using test::mixed::two_rooms;
 
@@ -182,11 +181,11 @@ TrialRun sample_lights(Renderer& view, scene::Camera const& camera, Settings con
     for (unsigned i = 0; i < batches; ++i) {
         auto const before = view.last_recorded_frame_id();
         view.draw(camera, frame);
-        auto const phases = view.diagnostics_history(before);
-        test::require_path_batch(phases, i * batch, batch);
-        require(phases.back()->frame_id == view.last_recorded_frame_id(), "Missing final all-hit light phase.");
+        auto const submissions = view.diagnostics_history(before);
+        test::require_path_batch(submissions, i * batch, batch);
+        require(submissions.back()->frame_id == view.last_recorded_frame_id(), "Missing final all-hit light submission.");
         double batch_cost = 0;
-        for (auto const& completed : phases) {
+        for (auto const& completed : submissions) {
             require(
                 completed->plan.available() && !completed->plan.path_uses_surface() && completed->plan.effective.light_selection == trial &&
                     completed->plan.effective.direct_light_sampling == frame.direct_light_sampling &&
@@ -304,7 +303,6 @@ TEST(RendererDirectLightHardware, AllHitProposalsUseReceiverSpaceAndFreshVisibil
     EXPECT_EQ(displayed->plan.direct_sampling_fallback, FrameFallback::ReferenceSampling);
     EXPECT_EQ(displayed->path_sample_begin, 0U);
     EXPECT_EQ(displayed->path_samples_generated, batch);
-    EXPECT_EQ(displayed->path_phase + 1U, displayed->path_phase_count);
     auto const prefix = view.capture_linear(Output::PathReference);
     EXPECT_EQ(sample_lights(view, world.camera, settings, Trial::None, 3, false, 1).raw, prefix.pixels);
 

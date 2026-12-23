@@ -53,7 +53,6 @@ string(JOIN "|" long_tests
     "RendererIndirectRouteGpu[.]IndirectProvidersAndCoverage"
     "RendererLightingFrameHardware[.](Exterior|FusionComparison|Interior|ReferenceLighting)"
     "RendererOutdoorSkyGpu[.]MatchedRasterAndSoftwarePath"
-    "RendererPathReconstructionGpu[.]InteractivePhaseTargets"
     "RendererPbrtTransportGpu[.]Contracts"
     "RendererRayLayoutHardware[.]GodotBallControl"
     "RendererScatteringTransportGpu[.]Contracts"

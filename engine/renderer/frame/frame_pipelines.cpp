@@ -846,8 +846,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.pixel = path_denoise_ps;
     create_pipeline(desc, path_denoise_pipeline_, "Create path display denoising pipeline");
     desc.RTVFormats[0] = reference_format;
-    desc.pixel = assets / "ResolvePathPhase.dxil";
-    create_pipeline(desc, path_phase_pipeline_, "Create path phase resolve pipeline");
     auto const path_stage = [&](Pipeline& destination, char const* entry) {
         desc.pixel = material_shader(std::string(entry) + "-compressed8.dxil");
         create_pipeline(desc, destination, "Create wavefront path pipeline");
@@ -1149,7 +1147,6 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     }
     bool const instrument = ray_counters && plan.ray_counter_stage() != Stage::Count;
     if (plan.pass(Stage::Reference).required) {
-        add(path_phase_pipeline_);
         if (wavefront(plan, instrument)) {
             add(wave_.generate);
             add(wave_.advance);

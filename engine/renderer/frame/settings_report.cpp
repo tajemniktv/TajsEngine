@@ -88,8 +88,8 @@ std::string_view fallback_id(FrameFallback fallback) {
             return "orthographic_upscaling";
         case FrameFallback::IneligibleOcclusion:
             return "ineligible_occlusion";
-        case FrameFallback::ProgressiveUpscaling:
-            return "progressive_upscaling";
+        case FrameFallback::PathUpscaling:
+            return "path_upscaling";
         case FrameFallback::NativeOutput:
             return "native_output";
         case FrameFallback::PresentationUnavailable:
@@ -416,17 +416,6 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
                   {"fsr_sharpness", frame.fsr_sharpness},
                   {"frame_generation", frame.frame_generation},
                   {"path_wavefront", frame.path_wavefront},
-                  {"path_progressive_preview", frame.path_progressive_preview},
-                  {"path_complete_updates", frame.path_complete_updates},
-                  {"path_submission_slots", frame.path_budget.submission_slots},
-                  {"path_scattering_slots", frame.path_budget.scattering_slots},
-                  {"path_light_weight", frame.path_budget.light_weight},
-                  {"path_minimum_slots", frame.path_budget.minimum_slots},
-                  {"path_dead_band", frame.path_budget.dead_band},
-                  {"path_shrink_limit", frame.path_budget.shrink_limit},
-                  {"path_growth_limit", frame.path_budget.growth_limit},
-                  {"path_adaptive_budget", frame.path_phase_target_ms > 0},
-                  {"path_phase_target_ms", frame.path_phase_target_ms},
                   {"geometry_detail", scene::render_quality_names.at(static_cast<unsigned>(frame.geometry_detail))},
                   {"shadow_updates", scene::render_quality_names.at(static_cast<unsigned>(frame.shadow_updates))},
                   {"indirect_work", scene::render_quality_names.at(static_cast<unsigned>(frame.indirect_work))},
@@ -442,9 +431,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
             settings[reference].swap(settings[interactive]);
     };
     sampling("path_sample_limit", "reference_sample_limit");
-    sampling("path_complete_updates", "reference_complete_updates");
     sampling("path_wavefront", "reference_wavefront");
-    sampling("path_progressive_preview", "reference_progressive_preview");
     sampling("path_continuous", "reference_continuous");
     sampling("path_seed", "reference_seed");
     sampling("path_max_bounces", "reference_max_bounces");
@@ -492,16 +479,9 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
         if (resolved->visibility.effective != FrameProvider::FilteredShadows &&
             resolved->visibility.effective != FrameProvider::ContactHardeningShadows)
             settings["shadow_filter_scale"] = nullptr;
-        if (frame.path_complete_updates)
-            settings[frame.output == Output::PathReference ? "reference_progressive_preview" : "path_progressive_preview"] = nullptr;
-        if (!frame.path_phase_target_ms)
-            for (auto key : {"path_minimum_slots", "path_dead_band", "path_shrink_limit", "path_growth_limit"})
-                settings[key] = nullptr;
         if (!paths)
-            for (auto key : {"path_sample_limit", "path_continuous", "path_max_bounces", "path_samples_per_frame", "path_phase_target_ms",
-                             "path_wavefront", "path_progressive_preview", "direct_light_sampling", "path_complete_updates",
-                             "path_submission_slots", "path_scattering_slots", "path_light_weight", "path_minimum_slots", "path_dead_band",
-                             "path_shrink_limit", "path_growth_limit"})
+            for (auto key : {"path_sample_limit", "path_continuous", "path_max_bounces", "path_samples_per_frame", "path_wavefront",
+                             "direct_light_sampling"})
                 settings[key] = nullptr;
     }
     return settings;

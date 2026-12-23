@@ -285,12 +285,9 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
         if (visible && !compositor)
             compositor.emplace(device, assets);
         auto const record_and_submit = [&] {
-            auto* commands = &device.begin();
+            auto& commands = device.begin();
             try {
-                renderer.record_for_display(camera, options, [&] {
-                    device.submit(false);
-                    commands = &device.begin();
-                });
+                renderer.record(camera, options);
                 auto const preview = renderer.preview_texture();
                 if (!preview.resource || preview.width != width || preview.height != height) {
                     throw std::runtime_error("The rendered play frame does not match the presentation surface.");
@@ -301,7 +298,7 @@ std::uint64_t run_play_window(runtime::PlayPreview& play, std::filesystem::path 
                     static_assert((renderer::PreviewTexture::state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) != 0);
                     ui::ImageBinding const image{1, preview.resource, renderer::PreviewTexture::format};
                     auto const             destination = device.begin_back_buffer(*surface);
-                    compositor->record(*commands, destination, width, height, dpi, frame.hud, std::span(&image, 1));
+                    compositor->record(commands, destination, width, height, dpi, frame.hud, std::span(&image, 1));
                     device.end_back_buffer();
                 } else {
                     device.copy_to_back_buffer(*surface, *preview.resource);

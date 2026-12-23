@@ -2043,8 +2043,9 @@ mesh-light kernels keep pending Compressed8 child masks in 4 KiB of group-shared
 memory. Each thread owns a column with all 16 stack entries. Both persistent
 rays and transient interactions use stable IDs in separate buffer ranges.
 An 8×8 accumulation pass combines samples in order. Each view retains
-storage sized to the largest phase until resize, up to 64 MiB for path state
-plus about 66 KiB for queues, counters and arguments before allocation
+storage for up to 524,288 paths at a time. Full-width dispatches reuse it
+within the same command list. This costs up to 256 MiB for path state
+plus about 258 KiB for queues, counters and arguments before allocation
 overhead. Sparse packets and material traffic can cost more than fused compute.
 
 Binary traversal, optical and thin materials, participating media, all-hit
@@ -2186,7 +2187,7 @@ not need, or an unused attachment of a shared output layout.
 
 The Scene publishes evaluated inputs. The planner owns dependencies and
 provider admission. Each pass owns its declared outputs. The recorder
-finalizes reuse and phase decisions, then target allocation checks the
+finalizes reuse decisions, then target allocation checks the
 resulting order for missing inputs, duplicate producers and invalid cache
 claims. A cache hit keeps the original producer and omits that pass's reads.
 Only compatible completed or queue-ordered products can satisfy a read.
@@ -2200,7 +2201,7 @@ and display read the plan's selected output product.
 | Surface | One primary provider supplies the guides. Visibility resolve reads the winning triangles without replaying compacted geometry. Native points and lines still need their own coverage. |
 | Direct lighting | Shadow owners supply visibility. Unshadowed lighting uses unit visibility without a texture. A visibility diagnostic can request the constant image explicitly. A visible sky initializes the HDR target. With the background hidden, surface lighting initializes it to black before shading. |
 | Indirect lighting | Lighting supplies eligible receiver responses together with base radiance. Composition consumes the active estimates and replaces their covered shares. The immutable opaque result seeds ordered view layers, which publish final color and picking IDs. |
-| Transport | The initial phased batch supplies preview anchors to the resolver. Single draws and subsequent tiles write directly to path history. Denoising and presentation never write into the raw accumulation. |
+| Transport | Each update writes the full image directly to path history. Denoising and presentation never write into the raw accumulation. |
 | Display | Reconstruction owns its resolved color. FSR can produce presentation guides during upscaling or in a separate native-resolution recording. Metering reads the selected color. Preview produces display color and, when needed, separate scene and overlay images. |
 
 A product describes a value, independent of texture identity or pass count.
@@ -2676,15 +2677,15 @@ A diagnostic variant can reproject a proposal index for an opaque raster
 first hit in vacuum. It checks the previous surface and depth, motion and
 scene revision. Only a complete single-sample frame can contribute. It
 never imports previous radiance, visibility or weights. This experiment
-stays off in projects, continuous multi-phase work and fixed references.
+stays off in projects, continuous accumulation and fixed references.
 
 The [CPU caustic diagnostic](DEVELOPMENT.md#capture-and-compare) exports
 a biased photon estimate separately from the rendered image. Its output
 does not participate in direct lighting or path accumulation.
 
 A finite target counts accumulated samples per pixel. The sampling rate
-controls how many samples each pixel receives per rendered frame. Fractional
-rates begin with a preview and skip transport until the next sample is due.
+controls how many samples each pixel receives per rendered frame. The final
+frame takes only the remaining samples.
 Raster-assisted paths share one jittered first hit per batch, so raising the
 batch size can reduce silhouette coverage at the same accumulated sample count.
 Independent software camera rays sample each path separately.
@@ -2714,10 +2715,8 @@ must still reject disocclusion and incompatible histories for its own view.
 
 FSR upscaling and frame generation inputs are independent. Both require
 perspective composable lighting. Native-resolution presentation can supply
-generation inputs without an upscaler. An interactive path phase can publish
-only a subset of the pixels, or no fresh samples at all. Its private alpha
-can hold light proposal data. Neither a complete current frame nor a reactive
-mask can be inferred from that image. Path transport, raw reference and
+generation inputs without an upscaler. Path history can contain multiple samples and its private alpha can hold
+light proposals. It supplies no reactive mask. Path transport, raw reference and
 diagnostics bypass both presentation stages.
 
 Optional eye adaptation meters resolved Final lighting before overlays.
@@ -2770,58 +2769,15 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 | Nested GPU timestamps per renderer frame slot | A written query prefix resolves on the recording list. Its submission must retire successfully and each child must lie within its stage. | Allocate on demand, retain through retirement and release on slot reuse with detail disabled. Store only values in completed history. Detailed frames are excluded from adaptive path timing feedback. |
 | Completion diagnostics per view and process | Terminal submission records with explicit status and frame identity | Evict oldest records at capacity. Only successful matching measurements may feed scheduling decisions. |
 
-#### Progressive updates
+#### Full-frame path updates
 
 Visible composable views keep rendering after temporal and probe convergence.
-Large path batches span multiple queue submissions. Each phase traces a distinct
-subset of the full pixel grid under a bounded work budget. Equal work
-counts can have different GPU costs. Pixel coordinates,
-random streams and primary surfaces stay at the full view resolution.
-The editor and Play window default to **Present complete samples**.
-They submit all phases of a batch before composing the window once.
-A fractional rate starts with one complete sample and pays the deficit
-over subsequent display updates. Large batches can block interaction
-while command lists are recycled. Viewport cadence counts completed batches. Scene GPU time sums their
-measured scene intervals and is unavailable if any timestamp is missing.
-Detailed stage intervals and hardware counters describe individual submissions.
-With complete samples off, the host displays each phase.
-With Progressive preview enabled, the first phase fills a coarse preview
-across the view. The first batch refines blocks from coarse to fine.
-Each preview anchor supplies a shrinking area without replacing previously
-traced pixels. With preview disabled, the
-first batch displays full-detail tiles on black as they complete. Switching
-modes during that batch restarts its coverage. Path Transport and Path
-Reference store independent choices. Subsequent batches trace
-contiguous tiles directly into the next history image. Presentation and
-denoising use the last complete radiance while these tiles are in flight.
-Accumulation, proposal history and linear capture advance only after a
-complete batch. A camera or scene change discards partial work.
-In partial display mode, for interactive path lighting and Path Reference
-below one sample per pixel, each phase also fits the requested fraction of
-the view rounded up to whole pixels, even after camera cuts. Square grids
-can undershoot the target. At 160×90, one eighth uses nine phases with at
-most 1,620 pixel samples each. Path Reference and exhaustive interactive
-lighting divide the bounce budget by the analytic light count. Camera-only
-reservoirs budget one selection at the first hit and all lights at later
-hits. All-hit sampling budgets one selection per bounce. Each phase still
-traces at least one pixel. A positive phase target in
-milliseconds lets Final path lighting adapt the next batch from the newest
-completed measurement for that view and history generation. The scheduler
-keeps the active grid fixed and adjusts the next batch within bounded
-limits. Disabling adaptation selects fixed work. In either mode, one
-submission has at most 131,072 nominal bounce slots before adjustment
-for lights, with a minimum of one pixel. The adaptive controller uses
-path integration and preview resolve timings from valid ordinary frames.
-By default it ignores changes within a 0.9 to 1.1 target-to-measured ratio
-and limits a budget change to a factor of two, within 4,096 to 131,072
-slots before light adjustment. Path Transport can narrow these bounds
-and change the tolerance. Implementation settings can reduce the submission
-ceiling, increase the estimated cost of exhaustive lights and lower the
-256 scattering slots per pixel. The latter reduces the rate below the
-32 SPP maximum when necessary, preserving at least one full path of up
-to 64 bounces. Path
-Reference and captures always use fixed work. Synchronous draws finish the
-batch before returning.
+TajsPT integrates every pixel at the configured render resolution in one
+scene recording per update. It traces 1–32 whole samples per pixel, limited
+by the remaining accumulation target. Depth is independent (1–64 bounces).
+The editor and Play window submit this work with the rest of the frame.
+Large workloads can stall interaction. No timing controller reduces work.
+Across frames the view retains accumulated radiance until invalidated.
 
 Finite path views stop at their sample budget until an edit or camera change
 requires another frame. UI-only redraws reuse the completed image and do not

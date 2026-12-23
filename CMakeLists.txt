@@ -393,7 +393,6 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ray_traced_ref
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ray_traced_reflections.slang" RayTracedReflectionsCounters fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/temporal_resolve.slang" TemporalResolve fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-denoise.slang" DenoisePath fragment)
-tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-phase.slang" ResolvePathPhase fragment)
 foreach(kernel IN ITEMS PathGenerate PathAdvance PathTraverse PathShade PathShadow PathMeshLight PathContinue PathAccumulate)
     tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" ${kernel} compute COMPRESSED8)
 endforeach()

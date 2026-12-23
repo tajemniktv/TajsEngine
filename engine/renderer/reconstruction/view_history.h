@@ -1,7 +1,7 @@
 #pragma once
+#include "engine/renderer/frame/frame_options.h"
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
-#include "engine/renderer/reconstruction/path_schedule.h"
 #include "engine/renderer/reconstruction/projection_jitter.h"
 #include "engine/scene/document.h"
 
@@ -24,21 +24,16 @@ public:
                                      FrameOptions const& options);
     void begin_path(DirectX::XMFLOAT4X4 const& view_projection, scene::Camera const& camera, FrameOptions const& options,
                     bool raster_primary = false);
-    [[nodiscard]] PathPhase schedule_path(FrameOptions const& options, PathPhaseTiming timing = {},
-                                          FrameExecution execution = FrameExecution::Queued, std::size_t light_count = 1);
     DirectX::XMMATRIX jitter_path_projection(DirectX::XMMATRIX const& projection, bool accumulate) const;
-    void finish_frame(DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options, PathPhase const& phase, bool temporal);
-    [[nodiscard]] unsigned path_samples() const { return path_.samples(); }
-    [[nodiscard]] unsigned path_phase() const { return path_.phase(); }
+    void finish_frame(DirectX::XMFLOAT4X4 const& view_projection, FrameOptions const& options, unsigned samples, bool temporal);
+    [[nodiscard]] unsigned path_samples() const { return path_samples_; }
     [[nodiscard]] bool temporal_pending() const { return temporal_settle_ != 0; }
     [[nodiscard]] unsigned temporal_frames() const { return temporal_frames_; }
     [[nodiscard]] bool temporal_valid() const { return temporal_frames_ != 0; }
     [[nodiscard]] DirectX::XMFLOAT4X4 const& previous_view() const { return temporal_previous_view_; }
 
     void record_path(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
-                     PathPhase const& phase, PathWave const* wave, bool mesh_lights, ID3D12CommandSignature& dispatch,
-                     ID3D12Resource* readback);
-    void resolve_path_phase(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
+                     unsigned samples, PathWave const* wave, bool mesh_lights, ID3D12CommandSignature& dispatch, ID3D12Resource* readback);
     [[nodiscard]] unsigned previous_temporal_surface_srv() const;
     void record_temporal(ID3D12GraphicsCommandList& list, ID3D12PipelineState& pipeline) const;
     void prepare_denoise();
@@ -75,14 +70,13 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_history_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_denoise_;
     DirectX::XMFLOAT4X4                                   path_view_{};
-    Microsoft::WRL::ComPtr<ID3D12Resource>                path_phase_target_;
-    PathSchedule                                          path_;
+    unsigned                                              path_samples_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource>                work_, queues_, arguments_;
     unsigned                                              capacity_ = 0;
-    void record_wave(ID3D12GraphicsCommandList& list, PathPhase const& phase, PathWave const& wave, bool mesh_lights,
+    void record_wave(ID3D12GraphicsCommandList& list, unsigned rows, unsigned samples, PathWave const& wave, bool mesh_lights,
                      ID3D12CommandSignature& dispatch, ID3D12Resource* readback);
     // The slot survives a camera move so a validated proposal can still
-    // read metadata. Only path_.samples() authorizes radiance accumulation.
+    // read metadata. Only path_samples_ authorizes radiance accumulation.
     unsigned                   path_write_slot_ = 0;
     bool                       path_reprojection_ = false;
     unsigned                   path_previous_samples_ = 0;

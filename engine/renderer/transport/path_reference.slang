@@ -608,8 +608,13 @@ void PathAdvance()
     dispatch_args.Store3(0u, uint3(groups, 1u, 1u));
     if (measure_paths != 0u)
     {
-        queues.Store4(bounce_address(), uint4(groups, 0u, 0u, 0u));
-        queues.Store4(bounce_address() + 16u, uint4(0u));
+        if (path_origin.y == 0u)
+        {
+            queues.Store4(bounce_address(), uint4(groups, 0u, 0u, 0u));
+            queues.Store4(bounce_address() + 16u, uint4(0u));
+        }
+        else
+            queues.Store(bounce_address(), queues.Load(bounce_address()) + groups);
     }
 }
 
@@ -619,10 +624,7 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool, 
     const uint sample_count = clamp(path_options.w, 1u, path_max_samples_per_frame);
     uint width, height;
     pass_input.GetDimensions(width, height);
-    const uint stride = uint(temporal_controls.z);
-    const uint phase = uint(temporal_controls.w);
-    const uint columns = min(width, stride);
-    const uint2 pixel = position * stride + uint2(phase % columns, phase / columns);
+    const uint2 pixel = position;
     // Derive primary rays from full-resolution pixel centers for both paths.
     // A compact viewport must not change jitter, raster hits or random streams.
     const float2 pixel_uv = (float2(pixel) + 0.5) / float2(width, height);
@@ -828,13 +830,8 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
     if (primary && temporal_controls.y != 0.0)
     {
         const uint2 position = path_origin + uint2(id % path_extent.x, (id / path_extent.x) % path_extent.y);
-        uint width, height;
-        pass_input.GetDimensions(width, height);
-        const uint stride = uint(temporal_controls.z);
-        const uint phase = uint(temporal_controls.w);
-        const uint columns = min(width, stride);
         PrimarySurface surface;
-        found = load_primary(int2(position * stride + uint2(phase % columns, phase / columns)), surface);
+        found = load_primary(int2(position), surface);
         hit = surface.hit;
         hit.distance = dot(hit.position - work.origin, work.direction);
         if (found)

@@ -59,7 +59,6 @@ struct RouteSample {
     std::uint64_t                                                                            frame_id;
     std::uint64_t                                                                            submission_id;
     std::uint64_t                                                                            settings_identity;
-    unsigned                                                                                 path_phase, path_phase_count;
     std::uint32_t                                                                            adapter_luid_low, adapter_luid_high;
     double                                                                                   draw_wait_ms;
     double                                                                                   cpu_record_ms;
@@ -81,7 +80,6 @@ struct FrameReport {
     std::optional<unsigned>                       samples_per_pixel;
     std::optional<unsigned>                       path_sample_begin{};
     std::optional<float>                          requested_path_samples_per_frame{};
-    std::optional<float>                          requested_phase_target_ms{};
     std::filesystem::path                         display;
     std::filesystem::path                         linear{};
     std::filesystem::path                         entity_ids{};

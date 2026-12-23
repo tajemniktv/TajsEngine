@@ -48,7 +48,6 @@ constexpr std::array products{
     FrameProductInfo{Product::SpecularResponse, "specular_response"},
     FrameProductInfo{Product::ReceiverLights, "receiver_lights", "light_readback"},
     FrameProductInfo{Product::Sky, "sky"},
-    FrameProductInfo{Product::PathPhase, "path_phase"},
     FrameProductInfo{Product::SkyRadiance, "sky_radiance"},
     FrameProductInfo{Product::OpaqueSurfaceId, "opaque_surface_id"},
     FrameProductInfo{Product::PreviousDepthPyramid, "previous_depth_pyramid"},
@@ -518,12 +517,6 @@ void project_sampling(FrameOptions& frame, scene::RenderSettings const& settings
     frame.continuous_reference = reference ? settings.reference_continuous : settings.path_continuous;
     frame.mesh_light_sampling = reference ? settings.reference_mesh_light_sampling : settings.mesh_light_sampling;
     frame.path_wavefront = reference ? settings.reference_wavefront : settings.path_wavefront;
-    frame.path_complete_updates = reference ? settings.reference_complete_updates : settings.path_complete_updates;
-    frame.path_budget = {settings.path_submission_slots, settings.path_scattering_slots, settings.path_light_weight,
-                         settings.path_minimum_slots,    settings.path_dead_band,        settings.path_shrink_limit,
-                         settings.path_growth_limit};
-    frame.path_progressive_preview = reference ? settings.reference_progressive_preview : settings.path_progressive_preview;
-    frame.path_phase_target_ms = !reference && settings.path_adaptive_budget ? settings.path_phase_target_ms : 0.F;
     frame.path_restart_at_target = !reference && settings.path_restart_at_target;
     frame.reference_denoise = !reference && settings.path_denoise;
     frame.path_width = reference ? 0U : settings.path_width;
@@ -620,7 +613,7 @@ FrameFallback reconstruction_constraint(FrameOptions const& requested, bool pers
         return FrameFallback::NativeOutput;
     }
     if (frame_uses_path_transport(requested)) {
-        return FrameFallback::ProgressiveUpscaling;
+        return FrameFallback::PathUpscaling;
     }
     return perspective ? FrameFallback::None : FrameFallback::OrthographicUpscaling;
 }
@@ -758,11 +751,6 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     plan.transport = frame_uses_path_transport(requested) ? TransportPlan{.paths = terms} : TransportPlan{.surface = terms};
     plan.effective.path_transport = plan.integrates_paths();
     plan.effective.reference_denoise = plan.integrates_paths() && requested.reference_denoise;
-    auto const target = requested.path_phase_target_ms;
-    plan.effective.path_phase_target_ms =
-        plan.integrates_paths() && requested.output == Output::Lighting && std::isfinite(target) && target > 0
-            ? std::clamp(target, 0.1F, 50.F)
-            : 0.F;
     plan.effective.terrain_cell_proxies = requested.terrain_cell_proxies && !plan.integrates_paths();
     plan.effective.spectral_absorption = plan.integrates_paths() && requested.participating_media && requested.spectral_absorption;
     plan.effective.direct_light_sampling =
@@ -776,23 +764,11 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     if (plan.integrates_paths()) {
         using Limits = scene::RenderSettings;
         plan.effective.path_seed = std::min(requested.path_seed, Limits::max_path_seed);
-        // Bound requested scattering work per pixel in a single submission. Actual
-        // work still depends on scene complexity, transport and resolution.
-        auto& budget = plan.effective.path_budget;
-        budget.submission_slots = std::clamp(budget.submission_slots, Limits::min_path_slots, Limits::max_path_slots);
-        budget.minimum_slots = std::clamp(budget.minimum_slots, Limits::min_path_slots, budget.submission_slots);
-        budget.light_weight = std::clamp(budget.light_weight, 1U, 16U);
-        budget.dead_band = std::isfinite(budget.dead_band) ? std::clamp(budget.dead_band, 0.F, .5F) : .1F;
-        budget.shrink_limit = std::isfinite(budget.shrink_limit) ? std::clamp(budget.shrink_limit, .5F, 1.F) : .5F;
-        budget.growth_limit = std::isfinite(budget.growth_limit) ? std::clamp(budget.growth_limit, 1.F, 2.F) : 2.F;
         auto& effective = plan.effective;
         effective.reference_samples = std::clamp(requested.reference_samples, 1U, Limits::max_path_samples);
         effective.reference_bounces = std::clamp(requested.reference_bounces, 1U, Limits::max_path_bounces);
-        budget.scattering_slots = std::clamp(budget.scattering_slots, effective.reference_bounces, Limits::max_path_scattering_slots);
-        auto const maximum_rate =
-            static_cast<float>(std::min(Limits::max_path_samples_per_frame, budget.scattering_slots / effective.reference_bounces));
         auto const rate = std::isfinite(requested.reference_samples_per_frame) ? requested.reference_samples_per_frame : 1.F;
-        effective.reference_samples_per_frame = std::clamp(rate, Limits::min_path_samples_per_frame, maximum_rate);
+        effective.reference_samples_per_frame = std::clamp(std::floor(rate), 1.F, float(Limits::max_path_samples_per_frame));
     }
     plan.complex_path_transport =
         plan.integrates_paths() && (availability.has_medium_interfaces || availability.has_complex_path_transport);
@@ -1251,10 +1227,10 @@ FrameProduct FramePlan::checked_writes() const {
             (!integrates_paths() || output_product != Product::ReferenceRadiance || effective.contribution_mask() ||
              effective.direct_light_sampling != scene::DirectLightSampling::Exhaustive ||
              effective.light_selection != AnalyticLightSelection::None || effective.secondary.active() ||
-             effective.reproject_light_proposals || effective.path_phase_target_ms != 0 || effective.fsr_quality ||
-             effective.frame_generation || effective.reference_denoise || effective.temporal_antialiasing || effective.eye_adaptation ||
-             effective.indirect_debug != IndirectDebug::None || effective.shadow_receiver || pass(Stage::Denoise).required ||
-             pass(Stage::Reconstruction).required || pass(Stage::Upscaling).required))
+             effective.reproject_light_proposals || effective.fsr_quality || effective.frame_generation || effective.reference_denoise ||
+             effective.temporal_antialiasing || effective.eye_adaptation || effective.indirect_debug != IndirectDebug::None ||
+             effective.shadow_receiver || pass(Stage::Denoise).required || pass(Stage::Reconstruction).required ||
+             pass(Stage::Upscaling).required))
             throw std::logic_error("Path Reference requires complete, native, unfiltered progressive radiance.");
     }
     // The target allocator needs this union anyway. Check the final recording
@@ -1321,7 +1297,7 @@ void FramePlan::set_probes_cached(bool const cached) {
         schedule_atmosphere(*this);
 }
 
-void FramePlan::set_reference_cached(bool const cached, bool const phased) {
+void FramePlan::set_reference_cached(bool const cached) {
     auto& reference = passes[static_cast<unsigned>(Stage::Reference)];
     if (!reference.required)
         return;
@@ -1330,11 +1306,6 @@ void FramePlan::set_reference_cached(bool const cached, bool const phased) {
     resolve_cache(*this, Stage::Reference);
     if (includes(reference.reads, Product::SkyRadiance))
         schedule_atmosphere(*this);
-    bool const resolve = phased && reference.execute;
-    reference.writes = resolve ? Product::PathPhase : Product::ReferenceRadiance;
-    passes[static_cast<unsigned>(Stage::PathResolve)] = {};
-    if (resolve)
-        schedule(*this, Stage::PathResolve, Product::PathPhase, Product::ReferenceRadiance);
 }
 
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
@@ -1513,8 +1484,8 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
             return L"FSR requires a perspective camera";
         case FrameFallback::IneligibleOcclusion:
             return L"Ambient occlusion applies only to environment diffuse lighting";
-        case FrameFallback::ProgressiveUpscaling:
-            return L"Path phases lack complete per-frame radiance and reactive coverage for temporal reconstruction and frame generation";
+        case FrameFallback::PathUpscaling:
+            return L"Path transport lacks temporal reconstruction inputs and reactive coverage for frame generation";
         case FrameFallback::NativeOutput:
             return L"Reference and diagnostic outputs bypass temporal reconstruction and frame generation";
         case FrameFallback::PresentationUnavailable:

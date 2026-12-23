@@ -231,8 +231,6 @@ def summarize(captures, poses, warmups, technique):
         validate_stage_timings(frame["stages"])
         path = frame.get("transport", {}).get("effective") == "path"
         stage = "reference" if path else "lighting"
-        if path and not 0 <= sample["path_phase"] < sample["path_phase_count"]:
-            raise ValueError(f"Invalid interactive path phase at frame {index}.")
         product = frame["stages"].get(stage, {})
         cached_warmup = path and index < warmups and product.get("cached")
         if (type(sample["frame_id"]) is not int or sample["frame_id"] <= previous_frame
@@ -292,8 +290,6 @@ def summarize(captures, poses, warmups, technique):
             "cpu_record_ms": distribution([samples[i]["cpu_record_ms"] for i in selected]),
             "draw_wait_ms": distribution([samples[i]["draw_wait_ms"] for i in selected]),
         }
-    result["path_phase_counts"] = sorted({frame["route_sample"]["path_phase_count"] for frame in frames
-                                         if frame.get("transport", {}).get("effective") == "path"})
     result["adapter_luid"] = samples[0]["adapter_luid"]
     result["provider_changes"] = [{"frame": i, "providers": frame["providers"]}
                                   for i, frame in enumerate(frames)
@@ -716,7 +712,7 @@ def main():
                 or args.instrumentation not in ("timing", "rays")):
             parser.error("--path-sweep needs Cornell, at least 16 reference SPP, timing or rays, and no other comparison.")
         authored = dict(args.setting or [])
-        controls = dict(lighting_transport="path", path_continuous="true", path_adaptive_budget="false",
+        controls = dict(lighting_transport="path", path_continuous="true",
                         reference_max_bounces=authored.get("path_max_bounces", "3"),
                         reference_mesh_light_sampling=authored.get("mesh_light_sampling", "false"),
                         path_width="0", path_height="0", path_denoise="false", path_fixed_lod="false",

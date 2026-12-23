@@ -258,8 +258,7 @@ void history(graphics::Device& device) {
     static_cast<void>(begin());
     require(!state.temporal_valid(), "Changing film reflection must invalidate TAA history before reconstruction.");
     state.begin_path(matrix, camera, {.reference_bounces = 1});
-    state.finish_frame(matrix, frame,
-                       state.schedule_path({.reference_samples = 2, .reference_bounces = 1, .reference_samples_per_frame = 2}), false);
+    state.finish_frame(matrix, frame, 2U, false);
     state.begin_path(matrix, camera, {.reference_bounces = 1});
     require(state.path_samples() == 2, "A stable reflected camera must retain path accumulation.");
     camera.reflected_y = false;

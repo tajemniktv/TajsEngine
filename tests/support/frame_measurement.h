@@ -38,24 +38,16 @@ struct FrameCost {
     return cost;
 }
 
-inline void require_path_batch(std::span<std::shared_ptr<renderer::CompletedRenderFrame const> const> phases, unsigned sample_begin,
+inline void require_path_batch(std::span<std::shared_ptr<renderer::CompletedRenderFrame const> const> frames, unsigned sample_begin,
                                unsigned samples) {
-    require(!phases.empty(), "Missing completed path batch.");
-    auto const& last = *phases.back();
-    require(phases.size() == last.path_phase_count, "Missing submissions in the path batch.");
-    std::uint64_t pixel_samples = 0;
-    for (std::size_t i = 0; i < phases.size(); ++i) {
-        auto const&    phase = *phases[i];
-        unsigned const generated = i + 1 == phases.size() ? samples : 0U;
-        require(phase.status == diagnostics::Status::Valid && phase.plan.executes(renderer::Stage::Reference) && phase.path_phase == i &&
-                    phase.path_phase_count == phases.size() && phase.path_sample_begin == sample_begin &&
-                    phase.path_samples_generated == generated && phase.path_samples_total == sample_begin + generated &&
-                    phase.render_width == last.render_width && phase.render_height == last.render_height,
-                "Invalid phase in the completed path batch.");
-        pixel_samples += phase.workload.pixel_samples;
-    }
-    require(pixel_samples == std::uint64_t{last.render_width} * last.render_height * samples,
-            "The completed path batch did not cover the expected pixel samples.");
+    require(frames.size() == 1U, "Each path update must use one scene submission.");
+    auto const& frame = *frames.front();
+    require(frame.status == diagnostics::Status::Valid && frame.plan.executes(renderer::Stage::Reference) &&
+                frame.path_sample_begin == sample_begin && frame.path_samples_generated == samples &&
+                frame.path_samples_total == sample_begin + samples,
+            "Invalid completed path sample range.");
+    require(frame.workload.pixel_samples == std::uint64_t{frame.render_width} * frame.render_height * samples,
+            "The completed path frame did not cover the expected pixel samples.");
 }
 
 [[nodiscard]] inline double percentile(std::span<double const> values, double fraction) {

@@ -24,7 +24,7 @@ if(render_absent STREQUAL "NOTFOUND")
 endif()
 engine(--project "${project}" --set-render-setting ao_intensity 1.5 --set-render-setting ao_enabled false
        --set-render-setting ao_radius_m "250 cm" --set-render-setting path_sample_limit 20000
-       --set-render-setting path_samples_per_frame 0.25
+       --set-render-setting path_samples_per_frame 2
        --set-render-setting reference_samples_per_frame 2 --set-render-setting reference_continuous true)
 catalog_read("${project}" project_json)
 string(JSON settings_schema GET "${project_json}" schema_version)
@@ -35,7 +35,7 @@ endif()
 engine(--open "${project}" --list-render-settings)
 if(NOT result MATCHES "ao_intensity\t1.5\t2.4\ttrue" OR NOT result MATCHES "ao_radius_m\t2.5\t1.15\ttrue" OR
    NOT result MATCHES "ao_enabled\tfalse\ttrue\ttrue" OR NOT result MATCHES "path_max_bounces\t3\t3\tfalse" OR
-   NOT result MATCHES "path_sample_limit\t20000\t32\ttrue" OR NOT result MATCHES "path_samples_per_frame\t0.25\t1\ttrue")
+   NOT result MATCHES "path_sample_limit\t20000\t32\ttrue" OR NOT result MATCHES "path_samples_per_frame\t2\t1\ttrue")
     message(FATAL_ERROR "Concrete project values, shipped defaults and reset visibility were listed incorrectly.")
 endif()
 engine(--project "${project}" --reset-render-setting ao_enabled)

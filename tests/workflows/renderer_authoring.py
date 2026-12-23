@@ -97,9 +97,9 @@ configure(lighting_transport="path", path_sample_limit=5, path_samples_per_frame
           path_continuous=False, path_denoise=False, ao_enabled=False,
           diffuse_indirect="environment", reconstruction_enabled=False)
 snapshots = execute("path-controls-and-reuse", [
-    "wait-for\tviewport.samples\tlabel\t5 spp",
+    "wait-for\tviewport.samples\tlabel\tPath Transport · 5 spp",
     "assert-state\tpath_samples\teq\t5",
-    "assert\tviewport.samples\tlabel\t5 spp",
+    "assert\tviewport.samples\tlabel\tPath Transport · 5 spp",
     *popup_reuse("Path Lighting"),
     perform(f"outliner.entity.{entities[0]['id']}"),
     perform(f"outliner.entity.{entities[1]['id']}"),
@@ -113,15 +113,15 @@ snapshots = execute("path-controls-and-reuse", [
     "assert\tproject.render.path_samples_per_frame.value\tvalue\t2",
     "assert\tproject.render.path_denoise.value\tvalue\tOff",
     "assert\tproject.render.path_continuous.value\tvalue\tOff",
-    perform("project.render.path_samples_per_frame.value", "set-value", "0.25"),
+    perform("project.render.path_samples_per_frame.value", "set-value", "3"),
     perform("project.render.path_max_bounces.value", "set-value", "24"),
     perform("project.render.path_sample_limit.value", "set-value", "7"),
     perform("project.render.path_denoise.value"),
     *menu_command(101),
     perform("document.tab.1"),
-    "wait-for\tviewport.samples\tlabel\t7 spp",
+    "wait-for\tviewport.samples\tlabel\tPath Transport · 7 spp",
     "assert-state\tpath_samples\teq\t7",
-    "assert\tviewport.samples\tlabel\t7 spp",
+    "assert\tviewport.samples\tlabel\tPath Transport · 7 spp",
     *path_settings(),
     perform("project.render.path_continuous.value"),
     perform("document.tab.1"),
@@ -141,9 +141,9 @@ snapshots = execute("path-controls-and-reuse", [
     "assert-state\tpath_samples\teq\t7",
     *popup_reuse("Stopped continuous path"),
     perform("command.608"), perform("output.12"),
-    "wait-for\tviewport.samples\tlabel\t3 spp",
+    "wait-for\tviewport.samples\tlabel\tPath Reference · 3 spp",
     "assert-state\tpath_samples\teq\t3",
-    "assert\tviewport.samples\tlabel\t3 spp",
+    "assert\tviewport.samples\tlabel\tPath Reference · 3 spp",
     *popup_reuse("Independent Path Reference", current_output=12),
     *menu_command(646), perform("project.settings.group.13"),
     "assert\tproject.render.reference_sample_limit.value\tvalue\t3",
@@ -160,16 +160,16 @@ for label in ["Path Lighting", "Stopped continuous path", "Independent Path Refe
 saved = json.loads(fixture_io.read(project))["render_settings"]
 assert saved["reference_sample_limit"] == 4 and saved["reference_seed"] == 42, saved
 assert saved["lighting_transport"] == "path" and saved["path_sample_limit"] == 7, saved
-assert saved["path_samples_per_frame"] == 0.25 and saved["path_max_bounces"] == 24, saved
+assert saved["path_samples_per_frame"] == 3 and saved["path_max_bounces"] == 24, saved
 assert saved["path_denoise"] and saved["path_continuous"] is False, saved
 print("PASS path controls: both modes expose sample progress; finite and continuous budgets work; settings save; settled popups and selection reuse the scene.", flush=True)
 
 execute("reopen-path-settings", [
-    "wait-for\tviewport.samples\tlabel\t7 spp",
+    "wait-for\tviewport.samples\tlabel\tPath Transport · 7 spp",
     "assert-state\tpath_samples\teq\t7",
     *path_settings(),
     "assert\tproject.render.path_sample_limit.value\tvalue\t7",
-    "assert\tproject.render.path_samples_per_frame.value\tvalue\t0.25",
+    "assert\tproject.render.path_samples_per_frame.value\tvalue\t3",
     "assert\tproject.render.path_max_bounces.value\tvalue\t24",
     "assert\tproject.render.path_denoise.value\tvalue\tOn",
     "assert\tproject.render.path_continuous.value\tvalue\tOff",
@@ -177,10 +177,10 @@ execute("reopen-path-settings", [
 print("PASS reopen: persisted sampling, denoising and continuous-mode settings remain editable.", flush=True)
 
 configure(lighting_transport="path", reconstruction_enabled=True, reconstruction_method="fsr", frame_generation=True,
-          path_sample_limit=4, path_samples_per_frame=0.5, path_max_bounces=1)
+          path_sample_limit=4, path_samples_per_frame=1, path_max_bounces=1)
 execute("path-fsr-bypass", [
-    "wait-for\tviewport.samples\tlabel\t4 spp",
-    "assert\tviewport.fallback\tlabel\tPath phases lack complete per-frame radiance and reactive coverage for temporal reconstruction and frame generation",
+    "wait-for\tviewport.samples\tlabel\tPath Transport · 4 spp",
+    "assert\tviewport.fallback\tlabel\tPath transport lacks temporal reconstruction inputs and reactive coverage for frame generation",
     "assert-state\tframe_generation_active\teq\t0",
 ])
 configure(lighting_transport="composable", frame_generation=False, path_continuous=False, diffuse_indirect="probes", probe_updates_per_frame=64,
@@ -211,7 +211,7 @@ print("PASS refinement: bounded probe updates and temporal phases complete, then
 configure(lighting_transport="composable", reconstruction_enabled=False, shadow_method="shadow_maps", shadow_filter="filtered",
           diffuse_indirect="probes", ray_traversal="compressed8", path_sample_limit=3, path_max_bounces=2,
           static_mesh_lod_enabled=True, static_mesh_lod_error_pixels=0.25, mesh_paging_enabled=True, mesh_page_budget_kib=128,
-          shadow_update_budget=7, probe_updates_per_frame=32, path_adaptive_budget=True, path_phase_target_ms=4,
+          shadow_update_budget=7, probe_updates_per_frame=32,
           specular_indirect_enabled=True, specular_indirect="ray_traced", reflection_range_m=42)
 quality = [*menu_command(646), perform("project.settings.group.12")]
 controls = ["geometry_detail", "shadow_updates", "indirect_work"]
@@ -299,7 +299,6 @@ else:
     raise AssertionError("A disabled specular contribution produced an image")
 raw = capture_settings("quality-raw", "--path-samples", "3")
 assert raw["samples_per_pixel"] == 3 and raw["reference_bounces"] == saved["reference_max_bounces"], raw
-assert raw["path_phase_target_ms"] == {"requested": 0, "effective": 0}, raw
 assert not any(raw["work_limits"][key] for key in
                ("lod_error_px", "page_kib", "shadow_views_per_frame", "probe_updates_per_frame")), raw
 execute("quality-reset", [

@@ -2152,8 +2152,7 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         s.fallback = std::move(messages);
         s.request(true);
     }
-    // Keep the text stable between refreshes, including during path phase
-    // changes. The diagnostics recorder still receives every raw completion.
+    // Keep the text stable between refreshes. The diagnostics recorder still receives every raw completion.
     auto const&             prior = s.completed_frame;
     constexpr std::uint64_t refresh_ns = 200'000'000;
     bool const continuous = prior && completed && prior->renderer_id == completed->renderer_id &&
@@ -2165,7 +2164,6 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                             prior->plan.available() == completed->plan.available();
     if (continuous && completed->record_begin_ns - prior->record_begin_ns < refresh_ns &&
         prior->plan.integrates_paths() == completed->plan.integrates_paths() &&
-        prior->plan.effective.path_progressive_preview == completed->plan.effective.path_progressive_preview &&
         (!completed->plan.integrates_paths() || completed->path_samples_total < renderer::path_sample_limit(completed->plan.effective)) &&
         (prior->viewport_seconds || !completed->viewport_seconds) && (prior->scene_gpu_ms() || !completed->scene_gpu_ms())) {
         return;
@@ -2181,13 +2179,6 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
         if (plan.available() && plan.integrates_paths()) {
             auto const mode = plan.effective.output == renderer::Output::PathReference ? L"Path Reference" : L"Path Transport";
             sample_progress = std::format(L"{} · {} spp", mode, s.completed_frame->path_samples_total);
-            if (s.completed_frame->path_phase_count > 1U && s.completed_frame->path_samples_generated == 0U) {
-                if (!s.completed_frame->path_samples_total)
-                    sample_progress = std::format(L"{} · {}", mode, plan.effective.path_progressive_preview ? L"Preview" : L"Tiles");
-                else
-                    sample_progress += L" · Next";
-                sample_progress += std::format(L" {}/{}", s.completed_frame->path_phase + 1U, s.completed_frame->path_phase_count);
-            }
         }
         if (plan.available()) {
             if (auto const ms = s.completed_frame->scene_gpu_ms()) {

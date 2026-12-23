@@ -464,23 +464,14 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   Only the analyzed lighting, AO, reflection, local mask and path variants
   have estimates. The register ceiling is an upper bound on occupancy.
 
-  **Present complete samples** in Path Transport and Path Reference
-  controls when the editor and Play window display a batch. Disable it
-  to compare Progressive preview with full-detail tiles. Under Implementation,
-  adjust Path slots per submission, Scattering slots per pixel and
-  Exhaustive light cost. Enable Adaptive path budget in Path Transport
-  to tune the phase target, floor, timing tolerance and budget multipliers.
-  Check Budget applied in GPU diagnostics. A phase target controls the
-  next batch's phase size and does not cap total display time.
-
   For the private Bistro Exterior benchmark set `TAJS_DEMAND_SCENE` to
   the absolute Scene path. Run `RendererGeometryScaleGpu.DISABLED_LabPathCosts`
   and `DISABLED_LabFusedPathCosts` in the same suite separately with
   `--gtest_also_run_disabled_tests`. The two tests check the selected
   schedule, time complete 320×180 samples and replay with counters.
-  Use `DISABLED_LabPathSchedule` and `DISABLED_LabFusedPathSchedule`
-  for 1080p previews and full-detail tiles. Compare the same FOV, primary,
-  mesh sampling, phase target and sample number across runs.
+  Use `DISABLED_LabPathFullFrame` and `DISABLED_LabFusedPathFullFrame`
+  for 1080p full-frame timing. Compare the same FOV, primary,
+  mesh sampling and sample number across runs.
 
   For a presented RGP Cache trace,
   `python tools/profiling/rgp_cache.py profile.rgp --frame 32` summarizes
@@ -637,7 +628,7 @@ values so saving a disabled method no longer destroys its selection.
 | Diffuse `coordinated` or `screen_then_probes` | Select `probes` for world coverage or `screen_space` for visible surfaces. |
 | Specular `hybrid` or `screen_then_rays` | Select `ray_traced` for world hits or `screen_space` for visible surfaces. Each method owns its lobe independently. |
 | Zero LOD error, mesh page budget or mip upload budget | Use `static_mesh_lod_enabled`, `mesh_paging_enabled` or `mip_streaming_enabled`. |
-| Zero path phase target, FSR sharpness or instance rebuild threshold | Use `path_adaptive_budget`, `fsr_sharpening_enabled` or `ray_instance_rebuild_enabled`. |
+| Zero FSR sharpness or instance rebuild threshold | Use `fsr_sharpening_enabled` or `ray_instance_rebuild_enabled`. |
 
 Choose positive values for retained limits and strengths. Zero shadow and
 indirect work limits still mean unlimited work. All previously supported
@@ -692,9 +683,9 @@ for separate experiments. Run timings without validation or concurrent GPU work.
 | Filter | Workload |
 | --- | --- |
 | `RendererGeometryScaleGpu.DISABLED_LabDetailRoute` | Five alternating pairs of 1,000 queued draws per provider at 1920×1080. Compare exact and pressured camera cuts. Report unmet detail alongside draw and GPU tails. |
-| `RendererGeometryScaleGpu.DISABLED_LabPassCosts` | Set `TAJS_DEMAND_SCENE` to an absolute native Scene path. Compare screen AO, ray AO at two radii and four-bounce, one-sample software-primary Path Transport and Path Reference at 320×180. Uses a bounds camera at 60° and 20° vertical FOV with reset history. Sums all phases of each complete path sample. Reports 12 measured frames per mode after three warmups, then checks a separate counter replay against linear output. |
-| `RendererGeometryScaleGpu.DISABLED_LabPathSchedule` | Use BistroExterior via `TAJS_DEMAND_SCENE`. Compare progressive preview, full-detail tiles and a 5 ms adaptive target at 1920×1080 with four bounces. Reports summed scene, integration and resolve times plus peak path phase cost for three samples per view. Covers software primary with and without explicit mesh light sampling, and raster primary with it enabled. Checks pixel totals and exact final radiance. Also measures complete display batches with fixed and adaptive scheduling from recording through GPU completion, excluding window composition and presentation. |
-| `RendererGeometryScaleGpu.DISABLED_LabPathCosts` | Use BistroExterior via `TAJS_DEMAND_SCENE` and the same two views. Compare Path Transport with software and raster primary visibility at one, two and four bounces, plus four-bounce Path Reference. Check identical work and linear output for the two-bounce software sample in one versus four submissions. The software4-next row times the second sample separately. The software7 and software7-mesh rows exercise repeated roulette decisions with and without mesh proposals. Compare each row to its matching schedule counterpart. Use `--test-artifacts` with a directory to keep the 64-phase preview at steps 1, 4, 16 and 64. Raster primary changes jitter. Depth one still includes material and direct lighting work. |
+| `RendererGeometryScaleGpu.DISABLED_LabPassCosts` | Set `TAJS_DEMAND_SCENE` to an absolute native Scene path. Compare screen AO, ray AO at two radii and four-bounce, one-sample software-primary Path Transport and Path Reference at 320×180. Uses a bounds camera at 60° and 20° vertical FOV with reset history. Reports 12 measured frames per mode after three warmups, then checks a separate counter replay against linear output. |
+| `RendererGeometryScaleGpu.DISABLED_LabPathFullFrame` | Use BistroExterior via `TAJS_DEMAND_SCENE`. Measure three full frames at 1920×1080 with four bounces. Check one scene submission, total pixel samples and the active kernel family for software and raster primary. |
+| `RendererGeometryScaleGpu.DISABLED_LabPathCosts` | Use BistroExterior via `TAJS_DEMAND_SCENE` and the same two views. Compare Path Transport with software and raster primary visibility at one, two and four bounces, plus four-bounce Path Reference. Check linear output and work against the counter replay. The software4-next row times the second sample separately. The software7 and software7-mesh rows exercise repeated roulette decisions with and without mesh proposals. Compare each row to its matching schedule counterpart. Raster primary changes jitter. Depth one still includes material and direct lighting work. |
 | `RendererGeometryScaleGpu.DISABLED_LabRayAO` | Use the BistroExterior Scene via `TAJS_DEMAND_SCENE` and the same 20° camera. Measures the isolated 0.25 m AO pass with strength 1. Compares fixed direction subsets, TLAS builders and indexed storage. Compares static cycles and a CPU spatial filter against the 12-ray mask. Disabling blended and masked alpha can change visibility and is a workload control only. |
 | `RendererGeometryScaleGpu.DISABLED_LabIndexedMaterials` | Run on AlphaBlendModeTest, CompareAlphaCoverage and CarConcept with their native materials. Compare raster memory before enabling rays, entity IDs, linear images, separate ray counters and GPU pass timings for expanded and indexed streams. |
 | `RendererGeometryScaleGpu.DISABLED_LabIndexedReplacement` | Compare expanded and indexed ray payloads, check mapped and ray shadow images, then replace a mesh while holding the prior submission. Uses neutral materials and up to 1.5 million unique triangles. Set `$env:TAJS_GEOMETRY_FULL = "1"` in a fresh shell to request all eligible meshes with a device headroom check. |
@@ -1189,8 +1180,7 @@ Use `--route lab-chess --frames 60 --warmups 12` for the close-range
 chessboard sweep with terrain in the same scene.
 For interactive path transport use `--interactive-publication` and
 `--setting lighting_transport path`. Each pose measures one viewport
-update. The route reports its path phase and phase count. The endpoint
-finishes its first sample outside the timed interval for image readback.
+update with one or more complete samples per pixel.
 
 To isolate static mesh republication in Hidden Alley, run the two commands
 sequentially on the same adapter. The second keeps the authored paging
@@ -1202,7 +1192,7 @@ small path grid isolates
 changes in publication cost. Do not compare it to native display throughput.
 
 ```powershell
-$motion = @("benchmark","motion","--preset","development","--route","hidden-alley","--interactive-publication","--instrumentation","timing","--size","640x360","--warmups","12","--frames","256","--setting","lighting_transport","path","--setting","gpu_geometry","false","--setting","static_mesh_lod_error_pixels","0.5","--setting","mesh_paging_enabled","true","--setting","path_width","160","--setting","path_height","90","--setting","path_max_bounces","2","--setting","path_seed","42","--setting","path_samples_per_frame","0.125")
+$motion = @("benchmark","motion","--preset","development","--route","hidden-alley","--interactive-publication","--instrumentation","timing","--size","640x360","--warmups","12","--frames","256","--setting","lighting_transport","path","--setting","gpu_geometry","false","--setting","static_mesh_lod_error_pixels","0.5","--setting","mesh_paging_enabled","true","--setting","path_width","160","--setting","path_height","90","--setting","path_max_bounces","2","--setting","path_seed","42","--setting","path_samples_per_frame","1")
 python tools/tajs.py @motion
 python tools/tajs.py @motion --setting path_fixed_lod true --setting path_mesh_error_m 0.001 --limits tests/fixtures/rendering/hidden-alley-path-limits.json --compare "path/to/first/motion.json"
 ```

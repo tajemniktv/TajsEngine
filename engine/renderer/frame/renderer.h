@@ -26,7 +26,6 @@
 
 #include <array>
 #include <atomic>
-#include <functional>
 #include <span>
 
 namespace tajs::renderer {
@@ -121,10 +120,6 @@ public:
     // Scene publication and resizes take place between lists.
     void record(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection = nullptr,
                 std::span<OverlayTriangle const> overlay = {});
-    // The host submits intermediate lists without presenting, then starts
-    // a fresh list. The last list remains open for HUD and presentation.
-    void record_for_display(scene::Camera const& camera, FrameOptions const& requested, std::function<void()> const& next_submission,
-                            scene::Bounds const* selection = nullptr, std::span<OverlayTriangle const> overlay = {});
     // Rebuild the display preview's post-tonemap overlays from the last recorded scene products.
     void record_preview_overlay(scene::Bounds const* selection, std::span<OverlayTriangle const> overlay = {});
     // Read-only display-encoded UNORM image. Sample in this list after record, or in a later list on
@@ -170,7 +165,6 @@ public:
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     [[nodiscard]] unsigned sky_lighting_age() const { return atmosphere_.lighting_age(); }
     unsigned path_samples() const { return interrupted_->load() ? 0U : history_.path_samples(); }
-    unsigned path_phase() const { return interrupted_->load() ? 0U : history_.path_phase(); }
     scene::RayGeometryMode ray_geometry_mode() const { return scene_.ray_geometry_mode(); }
     bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
     UpscalingStatus const& upscaling_status() const { return fsr_.status(); }
@@ -225,7 +219,7 @@ private:
     void draw_lighting(ID3D12GraphicsCommandList& list, FramePlan const& plan, D3D12_GPU_VIRTUAL_ADDRESS constants,
                        DiagnosticBuffer const* receiver);
     void record_frame(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection,
-                      std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution, bool for_display = false);
+                      std::span<OverlayTriangle const> overlay, bool allow_sky_reuse);
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& centered_inverse_projection) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, FramePlan const& plan, bool instrument,
                           bool secondary) const;
