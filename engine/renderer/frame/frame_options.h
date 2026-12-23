@@ -194,6 +194,17 @@ struct SecondaryHitOptions {
     bool operator==(SecondaryHitOptions const&) const = default;
 };
 
+struct PathBudget {
+    unsigned submission_slots = scene::RenderSettings::max_path_slots;
+    unsigned scattering_slots = scene::RenderSettings::max_path_scattering_slots;
+    unsigned light_weight = 1;
+    unsigned minimum_slots = scene::RenderSettings::min_path_slots;
+    float    dead_band = .1F;
+    float    shrink_limit = .5F;
+    float    growth_limit = 2.F;
+    bool operator==(PathBudget const&) const = default;
+};
+
 struct FrameOptions {
     Technique               technique = Technique::Hard;
     Output                  output = Output::Lighting;
@@ -250,6 +261,8 @@ struct FrameOptions {
     bool                                 path_restart_at_target = false;
     unsigned                             reference_bounces = scene::RenderSettings::default_path_bounces;
     float                                reference_samples_per_frame = 1;
+    PathBudget                           path_budget{};
+    bool                                 path_complete_updates = false;
     bool                                 path_progressive_preview = true;
     bool                                 path_wavefront = true;
     float                                path_phase_target_ms = 0;

@@ -26,6 +26,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <span>
 
 namespace tajs::renderer {
@@ -120,6 +121,10 @@ public:
     // Scene publication and resizes take place between lists.
     void record(scene::Camera const& camera, FrameOptions const& requested, scene::Bounds const* selection = nullptr,
                 std::span<OverlayTriangle const> overlay = {});
+    // The host submits intermediate lists without presenting, then starts
+    // a fresh list. The last list remains open for HUD and presentation.
+    void record_for_display(scene::Camera const& camera, FrameOptions const& requested, std::function<void()> const& next_submission,
+                            scene::Bounds const* selection = nullptr, std::span<OverlayTriangle const> overlay = {});
     // Rebuild the display preview's post-tonemap overlays from the last recorded scene products.
     void record_preview_overlay(scene::Bounds const* selection, std::span<OverlayTriangle const> overlay = {});
     // Read-only display-encoded UNORM image. Sample in this list after record, or in a later list on

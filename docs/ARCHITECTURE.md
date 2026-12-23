@@ -2777,6 +2777,12 @@ Large path batches span multiple queue submissions. Each phase traces a distinct
 subset of the full pixel grid under a bounded work budget. Equal work
 counts can have different GPU costs. Pixel coordinates,
 random streams and primary surfaces stay at the full view resolution.
+The editor and Play window default to **Present complete samples**.
+They submit all phases of a batch before composing the window once.
+A fractional rate starts with one complete sample and pays the deficit
+over subsequent display updates. Large batches can block interaction
+while command lists are recycled. GPU timings describe one submission.
+With complete samples off, the host displays each phase.
 With Progressive preview enabled, the first phase fills a coarse preview
 across the view. The first batch refines blocks from coarse to fine.
 Each preview anchor supplies a shrinking area without replacing previously
@@ -2788,7 +2794,7 @@ contiguous tiles directly into the next history image. Presentation and
 denoising use the last complete radiance while these tiles are in flight.
 Accumulation, proposal history and linear capture advance only after a
 complete batch. A camera or scene change discards partial work.
-Interactive hosts submit one phase per update. For interactive path lighting and Path Reference
+In partial display mode, for interactive path lighting and Path Reference
 below one sample per pixel, each phase also fits the requested fraction of
 the view rounded up to whole pixels, even after camera cuts. Square grids
 can undershoot the target. At 160×90, one eighth uses nine phases with at
@@ -2804,9 +2810,14 @@ limits. Disabling adaptation selects fixed work. In either mode, one
 submission has at most 131,072 nominal bounce slots before adjustment
 for lights, with a minimum of one pixel. The adaptive controller uses
 path integration and preview resolve timings from valid ordinary frames.
-It ignores changes within a 0.9 to 1.1 target-to-measured ratio and
-limits a budget change to a
-factor of two, within 4,096 to 131,072 slots before light adjustment. Path
+By default it ignores changes within a 0.9 to 1.1 target-to-measured ratio
+and limits a budget change to a factor of two, within 4,096 to 131,072
+slots before light adjustment. Path Transport can narrow these bounds
+and change the tolerance. Implementation settings can reduce the submission
+ceiling, increase the estimated cost of exhaustive lights and lower the
+256 scattering slots per pixel. The latter reduces the rate below the
+32 SPP maximum when necessary, preserving at least one full path of up
+to 64 bounces. Path
 Reference and captures always use fixed work. Synchronous draws finish the
 batch before returning.
 

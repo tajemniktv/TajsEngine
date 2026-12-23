@@ -274,6 +274,36 @@ TEST(RendererPathBudget, MissingDuplicateAndPreCutTimingsDoNotDriveTheBudget) {
     EXPECT_EQ(cut.timing_frame, 0U);
     EXPECT_EQ(cut.bounce_budget, PathSchedule::bounce_slots);
     EXPECT_EQ(schedule.samples(), 1U);
+    options.path_budget.submission_slots = 16384;
+    options.path_budget.minimum_slots = 8192;
+    options.path_budget.dead_band = .25F;
+    options.path_budget.shrink_limit = .75F;
+    options.path_budget.growth_limit = 1.25F;
+    auto const tuned = step(slow);
+    EXPECT_EQ(tuned.bounce_budget, 16384U);
+    auto const next = tuned.timing_generation;
+    EXPECT_EQ(step({next, 1, 4096, 2.5}).bounce_budget, 16384U);
+    EXPECT_EQ(step({next, 2, 4096, 20.}).bounce_budget, 12288U);
+    EXPECT_EQ(step({next, 3, 4096, 20.}).bounce_budget, 9216U);
+    EXPECT_EQ(step({next, 4, 4096, 20.}).bounce_budget, 8192U);
+    EXPECT_EQ(step({next, 5, 4096, .05}).bounce_budget, 10240U);
+    schedule.reset();
+    options.path_complete_updates = true;
+    options.path_transport = true;
+    options.reference_samples_per_frame = .25F;
+    options.path_budget.light_weight = 2;
+    unsigned pixels = 0;
+    for (unsigned i = 0; i < 32 && !schedule.samples(); ++i) {
+        auto const phase = schedule.next(129, 97, options, {}, renderer::FrameExecution::Queued, 4);
+        EXPECT_EQ(phase.bounce_budget, 2048U);
+        pixels += phase.pixel_samples();
+        schedule.finish(phase);
+    }
+    EXPECT_EQ(pixels, 129U * 97U);
+    for (unsigned i = 0; i < 3; ++i)
+        EXPECT_EQ(schedule.next(129, 97, options).samples, 0U);
+    EXPECT_EQ(schedule.next(129, 97, options).samples, 1U);
+    EXPECT_EQ(schedule.samples(), 1U);
 }
 
 TEST(RendererPathBudget, FractionalRatePreservesEveryPixelAcrossBudgetChanges) {

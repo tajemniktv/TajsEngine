@@ -583,10 +583,10 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     }
 }
 
-void LevelViewport::Request::record(ViewportWork const& work) const {
+void LevelViewport::Request::record(ViewportWork const& work, std::function<void()> const& next_submission) const {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport record", diagnostics::Category::Render);
     if (work.render) {
-        target->renderer->record(camera, frame, selection ? &*selection : nullptr, overlay);
+        target->renderer->record_for_display(camera, frame, next_submission, selection ? &*selection : nullptr, overlay);
         target->retry_frame = false;
     } else if (work.refresh_overlay) {
         target->renderer->record_preview_overlay(selection ? &*selection : nullptr, overlay);

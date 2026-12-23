@@ -96,6 +96,7 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     settings.lighting_transport = scene::LightingTransport::Path;
     settings.path_adaptive_budget = false;
     settings.path_samples_per_frame = 1;
+    settings.path_submission_slots = 4096;
     settings.reference_seed = 42;
     settings.reference_sample_limit = 3;
     settings.reference_max_bounces = 2;
@@ -103,7 +104,7 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     editor::SceneDocumentViewState view;
     view.reference_override = true;
     viewport.refresh(*draft, *catalog, view, renderer::frame_options(settings), shaders, resources);
-    SIZE const extent{64, 48};
+    SIZE const extent{129, 97};
     auto       work = viewport.plan(device, extent, false);
     ASSERT_TRUE(work.render);
     auto request = viewport.request(extent, work, viewport.display_camera(view), {}, {});
@@ -113,7 +114,36 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     EXPECT_EQ(request.frame.path_seed, 42U);
     EXPECT_EQ(request.frame.reference_samples, 3U);
     EXPECT_EQ(request.frame.reference_bounces, 2U);
+    ASSERT_TRUE(request.frame.path_complete_updates);
     edit.draw(request.camera, request.frame);
+    auto const expected = edit.capture_linear(request.frame.output);
+    auto       begin = [&] {
+        static_cast<void>(device.begin());
+        device.retain_recording_owner(request.target);
+    };
+    edit.reset_surface_history();
+    request.frame.path_complete_updates = false;
+    begin();
+    request.record(work, [] { ADD_FAILURE(); });
+    device.submit();
+    EXPECT_GT(edit.path_phase(), 0U);
+    EXPECT_EQ(edit.path_samples(), 0U);
+    edit.reset_surface_history();
+    request.frame.path_complete_updates = true;
+    unsigned intermediate = 0;
+    begin();
+    request.record(work, [&] {
+        EXPECT_EQ(edit.path_samples(), 0U);
+        EXPECT_NE(edit.path_phase(), 0U);
+        device.submit(false);
+        ++intermediate;
+        begin();
+    });
+    device.submit();
+    EXPECT_GT(intermediate, 2U);
+    EXPECT_EQ(edit.path_phase(), 0U);
+    ASSERT_EQ(edit.path_samples(), 1U);
+    EXPECT_TRUE(edit.capture_linear(request.frame.output).pixels == expected.pixels);
     edit.draw(request.camera, request.frame);
     ASSERT_EQ(edit.path_samples(), 2U);
     auto const before = edit.capture_linear(request.frame.output);
@@ -131,7 +161,13 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
         EXPECT_EQ(publication.mesh_uploads, 0U);
         EXPECT_NE(play.diagnostics_id(), edit.diagnostics_id());
         EXPECT_EQ(play.path_samples(), 0U);
-        play.draw(world.camera, options);
+        ASSERT_TRUE(options.path_complete_updates);
+        static_cast<void>(device.begin());
+        play.record_for_display(world.camera, options, [&] {
+            device.submit(false);
+            static_cast<void>(device.begin());
+        });
+        device.submit();
         ASSERT_EQ(play.path_samples(), 1U);
         EXPECT_NE(play.preview_texture().resource, edit.preview_texture().resource);
         play.draw(world.camera, options);
@@ -187,7 +223,7 @@ TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
         next.prepare(extent, pending, {});
         ASSERT_TRUE(pending.render);
         ASSERT_NE(device.try_begin_frame(), nullptr);
-        next.record(pending);
+        next.record(pending, [] { ADD_FAILURE(); });
         device.submit(false);
         next.target->submission = device.last_submission();
         EXPECT_FALSE(device.submission_complete(next.target->submission));

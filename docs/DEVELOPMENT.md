@@ -464,6 +464,15 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   Only the analyzed lighting, AO, reflection, local mask and path variants
   have estimates. The register ceiling is an upper bound on occupancy.
 
+  **Present complete samples** in Path Transport and Path Reference
+  controls when the editor and Play window display a batch. Disable it
+  to compare Progressive preview with full-detail tiles. Under Implementation,
+  adjust Path slots per submission, Scattering slots per pixel and
+  Exhaustive light cost. Enable Adaptive path budget in Path Transport
+  to tune the phase target, floor, timing tolerance and budget multipliers.
+  Check Budget applied in GPU diagnostics. A phase target controls the
+  next batch's phase size and does not cap total display time.
+
   For the private Bistro Exterior benchmark set `TAJS_DEMAND_SCENE` to
   the absolute Scene path. Run `RendererGeometryScaleGpu.DISABLED_LabPathCosts`
   and `DISABLED_LabFusedPathCosts` in the same suite separately with
@@ -684,7 +693,7 @@ for separate experiments. Run timings without validation or concurrent GPU work.
 | --- | --- |
 | `RendererGeometryScaleGpu.DISABLED_LabDetailRoute` | Five alternating pairs of 1,000 queued draws per provider at 1920×1080. Compare exact and pressured camera cuts. Report unmet detail alongside draw and GPU tails. |
 | `RendererGeometryScaleGpu.DISABLED_LabPassCosts` | Set `TAJS_DEMAND_SCENE` to an absolute native Scene path. Compare screen AO, ray AO at two radii and four-bounce, one-sample software-primary Path Transport and Path Reference at 320×180. Uses a bounds camera at 60° and 20° vertical FOV with reset history. Sums all phases of each complete path sample. Reports 12 measured frames per mode after three warmups, then checks a separate counter replay against linear output. |
-| `RendererGeometryScaleGpu.DISABLED_LabPathSchedule` | Use BistroExterior via `TAJS_DEMAND_SCENE`. Compare progressive preview, full-detail tiles and a 5 ms adaptive target at 1920×1080 with four bounces. Reports summed scene, integration and resolve times plus peak path phase cost for three samples per view. Covers software primary with and without explicit mesh light sampling, and raster primary with it enabled. Checks pixel totals and exact final radiance. |
+| `RendererGeometryScaleGpu.DISABLED_LabPathSchedule` | Use BistroExterior via `TAJS_DEMAND_SCENE`. Compare progressive preview, full-detail tiles and a 5 ms adaptive target at 1920×1080 with four bounces. Reports summed scene, integration and resolve times plus peak path phase cost for three samples per view. Covers software primary with and without explicit mesh light sampling, and raster primary with it enabled. Checks pixel totals and exact final radiance. Also measures complete display batches with fixed and adaptive scheduling from recording through GPU completion, excluding window composition and presentation. |
 | `RendererGeometryScaleGpu.DISABLED_LabPathCosts` | Use BistroExterior via `TAJS_DEMAND_SCENE` and the same two views. Compare Path Transport with software and raster primary visibility at one, two and four bounces, plus four-bounce Path Reference. Check identical work and linear output for the two-bounce software sample in one versus four submissions. The software4-next row times the second sample separately. The software7 and software7-mesh rows exercise repeated roulette decisions with and without mesh proposals. Compare each row to its matching schedule counterpart. Use `--test-artifacts` with a directory to keep the 64-phase preview at steps 1, 4, 16 and 64. Raster primary changes jitter. Depth one still includes material and direct lighting work. |
 | `RendererGeometryScaleGpu.DISABLED_LabRayAO` | Use the BistroExterior Scene via `TAJS_DEMAND_SCENE` and the same 20° camera. Measures the isolated 0.25 m AO pass with strength 1. Compares fixed direction subsets, TLAS builders and indexed storage. Compares static cycles and a CPU spatial filter against the 12-ray mask. Disabling blended and masked alpha can change visibility and is a workload control only. |
 | `RendererGeometryScaleGpu.DISABLED_LabIndexedMaterials` | Run on AlphaBlendModeTest, CompareAlphaCoverage and CarConcept with their native materials. Compare raster memory before enabling rays, entity IDs, linear images, separate ray counters and GPU pass timings for expanded and indexed streams. |

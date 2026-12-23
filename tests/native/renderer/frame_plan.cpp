@@ -1945,6 +1945,16 @@ TEST(RendererFramePlan, QualityLimitsRespectOverridesAvailabilityAndReference) {
     EXPECT_EQ(interactive.reconstruction.fallback, FrameFallback::ProgressiveUpscaling);
     EXPECT_EQ(interactive.generation_fallback, FrameFallback::ProgressiveUpscaling);
     EXPECT_EQ(interactive.effective.path_phase_target_ms, 0.1F);
+    auto limited = path;
+    limited.reference_bounces = 64;
+    limited.reference_samples_per_frame = 32;
+    limited.path_budget.submission_slots = 4096;
+    limited.path_budget.minimum_slots = 8192;
+    limited.path_budget.scattering_slots = 1;
+    auto const applied = make_frame_plan(limited, ready).effective;
+    EXPECT_EQ(applied.path_budget.minimum_slots, 4096U);
+    EXPECT_EQ(applied.path_budget.scattering_slots, 64U);
+    EXPECT_EQ(applied.reference_samples_per_frame, 1.F);
     EXPECT_TRUE(interactive.effective.reproject_light_proposals);
     EXPECT_EQ(interactive.effective.reference_samples, 512U);
     EXPECT_EQ(interactive.effective.reference_bounces, 6U);

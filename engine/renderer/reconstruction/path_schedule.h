@@ -20,6 +20,7 @@ struct PathPhase {
     unsigned      x = 0, y = 0;
     unsigned      width = 0, height = 0;
     unsigned      bounce_budget = 0;
+    unsigned      controller_slots = 0, light_slots = 0, work_per_path = 0;
     std::uint64_t timing_generation = 0, timing_frame = 0;
 
     [[nodiscard]] bool refines_preview() const { return stride > 1U; }
@@ -37,8 +38,8 @@ class PathSchedule {
 public:
     // The target is advisory. Neither a cheap measurement nor a slow frame
     // may remove the hard work ceiling or reduce progress to zero.
-    static constexpr unsigned bounce_slots = 128U * 1024U;
-    static constexpr unsigned minimum_slots = bounce_slots / 32U;
+    static constexpr unsigned bounce_slots = scene::RenderSettings::max_path_slots;
+    static constexpr unsigned minimum_slots = scene::RenderSettings::min_path_slots;
 
     void reset() {
         samples_ = 0;
@@ -50,9 +51,17 @@ public:
                                  FrameExecution execution = FrameExecution::Queued, std::size_t light_count = 1) {
         // Switching the layout mid-preview invalidates its partial coverage.
         // Completed history and the timing controller remain valid.
-        if (samples_ == 0U && preview_ != options.path_progressive_preview) {
+        bool const complete = options.path_complete_updates && execution == FrameExecution::Queued;
+        if (limits_ != options.path_budget || complete_ != complete) {
+            limits_ = options.path_budget;
+            complete_ = complete;
             cancel_partial();
-            preview_ = options.path_progressive_preview;
+            reset_timing();
+        }
+        bool const preview = !complete && options.path_progressive_preview;
+        if (samples_ == 0U && preview_ != preview) {
+            cancel_partial();
+            preview_ = preview;
         }
         bool const adaptive = options.path_phase_target_ms > 0;
         if (adaptive != adaptive_) {
@@ -89,15 +98,18 @@ public:
             bool const all_hits = !reference && (options.light_selection == AnalyticLightSelection::UniformAllHits ||
                                                  options.light_selection == AnalyticLightSelection::WorldAllHits);
             bool const sampled_primary = !reference && options.direct_light_sampling != scene::DirectLightSampling::Exhaustive;
-            auto const lights = std::clamp<std::size_t>(light_count, 1U, bounce_slots);
+            auto const lights = std::max<std::size_t>(1U, std::min<std::size_t>(light_count, bounce_slots) * limits_.light_weight);
             auto const bounces = options.reference_bounces;
             auto const work = all_hits ? bounces : (sampled_primary ? 1U : lights) + lights * (bounces - 1U);
-            auto const ceiling = static_cast<unsigned>(bounce_slots * bounces / work);
-            phase_budget_ = adaptive ? std::min(budget_, ceiling) : ceiling;
+            work_per_path_ = static_cast<unsigned>(work);
+            light_slots_ = static_cast<unsigned>(limits_.submission_slots * bounces / work);
+            // Keep at least one pixel and all its samples together, even
+            // when a single path costs more than the weighted estimate.
+            phase_budget_ = std::max(batch_ * bounces, std::min(budget_, light_slots_));
             auto pixels = std::max(1U, phase_budget_ / (batch_ * bounces));
             // A camera cut resets credit. Bound the very first interactive
             // preview spatially so repeated cuts cannot bypass a subpixel rate.
-            if (execution != FrameExecution::Wait &&
+            if (!complete && execution != FrameExecution::Wait &&
                 (options.output == Output::PathReference || (options.path_transport && options.output == Output::Lighting)) &&
                 options.reference_samples_per_frame < 1.F) {
                 auto const target = std::ceil(double(width) * height * options.reference_samples_per_frame);
@@ -109,7 +121,7 @@ public:
             // Later tiles can fill more rows without changing the preview grid.
             auto const tile_height = pixels / std::max(1U, extent(width, 0));
             rows_ = samples_ == 0U && preview_ ? std::min(height, stride_) : (height + tile_height - 1U) / tile_height;
-        } else {
+        } else if (!complete) {
             credit_ = std::min(0., credit_ + static_cast<double>(options.reference_samples_per_frame));
         }
         auto const columns = std::min(width, stride_);
@@ -118,6 +130,9 @@ public:
                           .index = phase_,
                           .count = columns * rows,
                           .bounce_budget = phase_budget_,
+                          .controller_slots = budget_,
+                          .light_slots = light_slots_,
+                          .work_per_path = work_per_path_,
                           .timing_generation = adaptive ? generation_ : 0U,
                           .timing_frame = timing_frame_};
         if (samples_ == 0U && preview_) {
@@ -180,7 +195,7 @@ private:
     void reset_timing() {
         ++generation_;
         timing_frame_ = 0;
-        budget_ = bounce_slots;
+        budget_ = limits_.submission_slots;
     }
     void adjust_budget(double target_ms, PathPhaseTiming const& timing) {
         if (timing.generation != generation_ || timing.frame <= timing_frame_ || timing.slots == 0U || !(timing.milliseconds > 0.) ||
@@ -191,12 +206,12 @@ private:
         // edge phases), never from the ceiling. Small timing fluctuations
         // should not switch the interleave pattern back and forth.
         auto const ratio = target_ms / timing.milliseconds;
-        if (ratio >= .9 && ratio <= 1.1)
+        if (ratio >= 1. - limits_.dead_band && ratio <= 1. + limits_.dead_band)
             return;
         auto const goal = static_cast<double>(timing.slots) * ratio;
-        auto const low = std::max(minimum_slots, budget_ / 2U);
-        auto const high = std::min(bounce_slots, budget_ * 2U);
-        budget_ = static_cast<unsigned>(std::clamp(goal, static_cast<double>(low), static_cast<double>(high)));
+        auto const low = std::max<double>(limits_.minimum_slots, std::ceil(double(budget_) * limits_.shrink_limit));
+        auto const high = std::min<double>(limits_.submission_slots, double(budget_) * limits_.growth_limit);
+        budget_ = static_cast<unsigned>(std::clamp(goal, low, high));
     }
     void cancel_partial() {
         phase_ = batch_ = 0U;
@@ -206,6 +221,9 @@ private:
 
     unsigned      samples_ = 0, phase_ = 0, batch_ = 0, stride_ = 1, rows_ = 1;
     double        credit_ = 0;
+    PathBudget    limits_;
+    bool          complete_ = false;
+    unsigned      light_slots_ = 0, work_per_path_ = 0;
     unsigned      budget_ = bounce_slots, phase_budget_ = bounce_slots;
     std::uint64_t generation_ = 0, timing_frame_ = 0;
     bool          adaptive_ = false, preview_ = true;

@@ -7,6 +7,7 @@
 #include "engine/runtime/play_session.h"
 
 #include <atomic>
+#include <functional>
 
 namespace tajs::editor {
 struct ViewportWork {
@@ -108,7 +109,7 @@ public:
         std::vector<renderer::OverlayTriangle>    overlay;
         bool                                      reset = false, moved = false, retry = false;
         void prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context);
-        void record(ViewportWork const& work) const;
+        void record(ViewportWork const& work, std::function<void()> const& next_submission) const;
         [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent);
     };
     Request request(SIZE size, ViewportWork const& work, scene::Camera camera, std::optional<scene::Bounds> selection,

@@ -100,7 +100,8 @@ constexpr std::string_view enable_key(Group group, std::string_view key) {
         return "mip_streaming_enabled";
     if (key == "ray_instance_rebuild_percent")
         return "ray_instance_rebuild_enabled";
-    if (key == "path_phase_target_ms")
+    if (key == "path_phase_target_ms" || key == "path_minimum_slots" || key == "path_dead_band" || key == "path_shrink_limit" ||
+        key == "path_growth_limit")
         return "path_adaptive_budget";
     if (key == "fsr_sharpness")
         return "fsr_sharpening_enabled";
@@ -325,6 +326,9 @@ std::array const schema{
         "reference_wavefront", "Wavefront execution",
         "Queue opaque Compressed8 paths by bounce. Turn off to compare fused compute. Optical transport, all-hit proposals, reservoir reuse and ray counters use fused compute.",
         Group::PathReference),
+    field<&Settings::reference_complete_updates>(
+        "reference_complete_updates", "Present complete samples",
+        "Submit every reference phase before presenting. Turn off to show progress during a sample.", Group::PathReference),
     field<&Settings::reference_progressive_preview>(
         "reference_progressive_preview", "Progressive preview",
         "Refine a coarse image across the view during the first sample. Off shows full-detail tiles as they finish.", Group::PathReference),
@@ -371,6 +375,10 @@ std::array const schema{
         "path_wavefront", "Wavefront execution",
         "Queue opaque Compressed8 paths by bounce. Turn off to compare fused compute. Optical transport, all-hit proposals, reservoir reuse and ray counters use fused compute.",
         Group::PathTransport),
+    field<&Settings::path_complete_updates>(
+        "path_complete_updates", "Present complete samples",
+        "Finish all phases at the selected resolution before presenting. Large views can delay input. Turn off for previews or tiles.",
+        Group::PathTransport),
     field<&Settings::path_progressive_preview>(
         "path_progressive_preview", "Progressive preview",
         "Refine a coarse image across the view during the first sample. Off shows full-detail tiles as they finish.", Group::PathTransport),
@@ -385,6 +393,28 @@ std::array const schema{
     field<&Settings::path_phase_target_ms>("path_phase_target_ms", "Interactive phase target",
                                            "Target GPU time per interactive phase, clamped to at least 0.1 ms.", Group::PathTransport, "ms",
                                            core::SettingRange{0.1, 50}),
+    field<&Settings::path_minimum_slots>(
+        "path_minimum_slots", "Adaptive floor", "Minimum controller budget before light weighting. Limited by the submission budget.",
+        Group::PathTransport, "slots", core::SettingRange{Settings::min_path_slots, Settings::max_path_slots}),
+    field<&Settings::path_dead_band>("path_dead_band", "Timing tolerance",
+                                     "Keep the budget unchanged when target divided by measured GPU time is within this fraction of one.",
+                                     Group::PathTransport, {}, core::SettingRange{0, .5}),
+    field<&Settings::path_shrink_limit>("path_shrink_limit", "Minimum budget multiplier",
+                                        "Smallest fraction of the current budget retained after a slow sample.", Group::PathTransport, "×",
+                                        core::SettingRange{.5, 1}),
+    field<&Settings::path_growth_limit>("path_growth_limit", "Maximum budget multiplier", "Largest budget increase after a fast sample.",
+                                        Group::PathTransport, "×", core::SettingRange{1, 2}),
+    field<&Settings::path_submission_slots>(
+        "path_submission_slots", "Path slots per submission",
+        "Shared by Path Transport and Path Reference. Lower this to split work into smaller GPU submissions.", Group::Implementation,
+        "slots", core::SettingRange{Settings::min_path_slots, Settings::max_path_slots}),
+    field<&Settings::path_scattering_slots>("path_scattering_slots", "Scattering slots per pixel",
+                                            "Limit samples per update times bounce depth. At least one complete path must fit.",
+                                            Group::Implementation, "slots", core::SettingRange{1, Settings::max_path_scattering_slots}),
+    field<&Settings::path_light_weight>(
+        "path_light_weight", "Exhaustive light cost",
+        "Multiply the work charged for each enumerated analytic light. Sampled lighting proposals cost one slot.", Group::Implementation,
+        "×", core::SettingRange{1, 16}),
     field<&Settings::path_denoise>("path_denoise", "Denoising",
                                    "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
     field<&Settings::mesh_light_sampling>(

@@ -99,7 +99,46 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
         std::format(L"Start {} · generated {} · accumulated {}", frame.path_sample_begin, frame.path_samples_generated,
                     frame.path_samples_total));
     if (frame.plan.integrates_paths()) {
-        if (auto const target = frame.plan.effective.path_phase_target_ms; target > 0) {
+        auto const& request = frame.plan.requested;
+        auto const& actual = frame.plan.effective;
+        auto const& configured = request.path_budget;
+        auto const& limits = actual.path_budget;
+        using Settings = scene::RenderSettings;
+        row(rows, L"Path presentation",
+            actual.path_complete_updates ? L"Complete samples"
+                                         : (actual.path_progressive_preview ? L"Progressive preview" : L"Full-detail tiles"));
+        row(rows, L"Path depth",
+            std::format(L"{} requested · {} effective · {} shader limit", request.reference_bounces, actual.reference_bounces,
+                        Settings::max_path_bounces));
+        row(rows, L"Scattering slots / pixel",
+            std::format(L"{} requested · {} effective · {} limit{}", configured.scattering_slots, limits.scattering_slots,
+                        Settings::max_path_scattering_slots,
+                        configured.scattering_slots < actual.reference_bounces ? L" · one path minimum" : L""));
+        row(rows, L"Submission slots",
+            std::format(L"{} requested · {} effective · {} storage limit", configured.submission_slots, limits.submission_slots,
+                        Settings::max_path_slots));
+        if (frame.path_controller_slots) {
+            auto const reason = frame.path_bounce_budget > frame.path_light_slots       ? L"one pixel minimum"
+                                : frame.path_light_slots < frame.path_controller_slots  ? L"light weighting"
+                                : frame.path_controller_slots < limits.submission_slots ? L"GPU timing"
+                                                                                        : L"submission limit";
+            row(rows, L"Budget applied", std::format(L"{} slots · {}", frame.path_bounce_budget, reason));
+            row(rows, L"Light weighting",
+                std::format(L"{}× requested · {}× exhaustive · {} slots/path · {} slot ceiling", configured.light_weight,
+                            limits.light_weight, frame.path_work_per_ray, frame.path_light_slots));
+        }
+        if (auto const target = actual.path_phase_target_ms; target > 0) {
+            row(rows, L"Timing target", std::format(L"{} requested · {} ms effective · 0.1–50 ms", request.path_phase_target_ms, target));
+            row(rows, L"Adaptive floor",
+                std::format(L"{} requested · {} effective · {} controller slots{}", configured.minimum_slots, limits.minimum_slots,
+                            frame.path_controller_slots,
+                            configured.minimum_slots > limits.submission_slots ? L" · submission limit" : L""));
+            row(rows, L"Timing dead band",
+                std::format(L"±{:.1f}% requested · {:.3g}–{:.3g} target / measured", 100.F * configured.dead_band, 1.F - limits.dead_band,
+                            1.F + limits.dead_band));
+            row(rows, L"Budget adjustment",
+                std::format(L"{}–{}× requested · {}–{}× effective", configured.shrink_limit, configured.growth_limit, limits.shrink_limit,
+                            limits.growth_limit));
             row(rows, L"Interactive work",
                 std::format(L"Target {} ms · {} bounce slots · {}", target, frame.path_bounce_budget,
                             frame.path_timing_frame ? std::format(L"timing from frame {}", frame.path_timing_frame)
@@ -108,18 +147,29 @@ void selected_frame_rows(Readouts& rows, renderer::CompletedRenderFrame const& f
             row(rows, L"Interactive work", std::format(L"Fixed · {} bounce slots per submission", frame.path_bounce_budget));
         }
         if (frame.path_phase_count > 1U) {
-            row(rows, frame.plan.executes(renderer::Stage::PathResolve) ? L"Path preview" : L"Path tiles",
+            row(rows,
+                actual.path_complete_updates                        ? L"Sample submissions"
+                : frame.plan.executes(renderer::Stage::PathResolve) ? L"Path preview"
+                                                                    : L"Path tiles",
                 std::format(L"Phase {} of {} · {} pixel samples", frame.path_phase + 1U, frame.path_phase_count,
                             frame.workload.pixel_samples));
+            if (actual.path_complete_updates)
+                row(rows, L"GPU timing scope", L"One submission within the update");
         }
         auto const requested = frame.plan.requested.reference_samples_per_frame;
         auto const effective = frame.plan.effective.reference_samples_per_frame;
         row(rows, L"Accumulation",
             frame.plan.effective.continuous_reference ? L"Continuous"
                                                       : std::format(L"Target {} SPP", frame.plan.effective.reference_samples));
-        row(rows, L"Path sampling rate",
-            requested == effective ? std::format(L"{} SPP/frame", effective)
-                                   : std::format(L"{} requested · {} effective SPP/frame", requested, effective));
+        auto const rate_limit = std::min(Settings::max_path_samples_per_frame, limits.scattering_slots / actual.reference_bounces);
+        auto const rate_reason = requested > rate_limit
+                                     ? (rate_limit < Settings::max_path_samples_per_frame ? L" · scattering limit" : L" · shader limit")
+                                 : effective < 1.F ? L" · fractional credit"
+                                                   : L"";
+        row(rows, L"Path sampling rate", std::format(L"{} requested · {} effective SPP/update{}", requested, effective, rate_reason));
+        row(rows, L"Sampling range",
+            std::format(L"{}–{} SPP/update · {} at current depth", Settings::min_path_samples_per_frame,
+                        Settings::max_path_samples_per_frame, rate_limit));
     }
     row(rows, L"Integrator", wide(frame.integrator));
     row(rows, L"Shader variant", wide(frame.shader_variant()));

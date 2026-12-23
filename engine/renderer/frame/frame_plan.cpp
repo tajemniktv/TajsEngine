@@ -518,6 +518,10 @@ void project_sampling(FrameOptions& frame, scene::RenderSettings const& settings
     frame.continuous_reference = reference ? settings.reference_continuous : settings.path_continuous;
     frame.mesh_light_sampling = reference ? settings.reference_mesh_light_sampling : settings.mesh_light_sampling;
     frame.path_wavefront = reference ? settings.reference_wavefront : settings.path_wavefront;
+    frame.path_complete_updates = reference ? settings.reference_complete_updates : settings.path_complete_updates;
+    frame.path_budget = {settings.path_submission_slots, settings.path_scattering_slots, settings.path_light_weight,
+                         settings.path_minimum_slots,    settings.path_dead_band,        settings.path_shrink_limit,
+                         settings.path_growth_limit};
     frame.path_progressive_preview = reference ? settings.reference_progressive_preview : settings.path_progressive_preview;
     frame.path_phase_target_ms = !reference && settings.path_adaptive_budget ? settings.path_phase_target_ms : 0.F;
     frame.path_restart_at_target = !reference && settings.path_restart_at_target;
@@ -774,12 +778,19 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         plan.effective.path_seed = std::min(requested.path_seed, Limits::max_path_seed);
         // Bound requested scattering work per pixel in a single submission. Actual
         // work still depends on scene complexity, transport and resolution.
-        constexpr unsigned bounce_slots_per_pixel = 256U;
-        auto&              effective = plan.effective;
+        auto& budget = plan.effective.path_budget;
+        budget.submission_slots = std::clamp(budget.submission_slots, Limits::min_path_slots, Limits::max_path_slots);
+        budget.minimum_slots = std::clamp(budget.minimum_slots, Limits::min_path_slots, budget.submission_slots);
+        budget.light_weight = std::clamp(budget.light_weight, 1U, 16U);
+        budget.dead_band = std::isfinite(budget.dead_band) ? std::clamp(budget.dead_band, 0.F, .5F) : .1F;
+        budget.shrink_limit = std::isfinite(budget.shrink_limit) ? std::clamp(budget.shrink_limit, .5F, 1.F) : .5F;
+        budget.growth_limit = std::isfinite(budget.growth_limit) ? std::clamp(budget.growth_limit, 1.F, 2.F) : 2.F;
+        auto& effective = plan.effective;
         effective.reference_samples = std::clamp(requested.reference_samples, 1U, Limits::max_path_samples);
         effective.reference_bounces = std::clamp(requested.reference_bounces, 1U, Limits::max_path_bounces);
+        budget.scattering_slots = std::clamp(budget.scattering_slots, effective.reference_bounces, Limits::max_path_scattering_slots);
         auto const maximum_rate =
-            static_cast<float>(std::min(Limits::max_path_samples_per_frame, bounce_slots_per_pixel / effective.reference_bounces));
+            static_cast<float>(std::min(Limits::max_path_samples_per_frame, budget.scattering_slots / effective.reference_bounces));
         auto const rate = std::isfinite(requested.reference_samples_per_frame) ? requested.reference_samples_per_frame : 1.F;
         effective.reference_samples_per_frame = std::clamp(rate, Limits::min_path_samples_per_frame, maximum_rate);
     }

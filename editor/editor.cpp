@@ -1716,7 +1716,18 @@ private:
                 if (work.render && gpu_->gpa->requested(view))
                     sampled = gpu_->gpa->begin(view, gpu_->device.recording_snapshot().recording_id, gpu_->device.native(), *commands);
                 try {
-                    level.record(work);
+                    level.record(work, [&] {
+                        // A hardware counter sample belongs to one command list.
+                        if (sampled)
+                            gpu_->gpa->end_sample();
+                        gpu_->device.submit(false);
+                        if (sampled) {
+                            gpu_->gpa->submitted(gpu_->device.last_submission_snapshot());
+                            sampled = false;
+                        }
+                        commands = &gpu_->device.begin();
+                        gpu_->device.retain_recording_owner(level.target);
+                    });
                 } catch (graphics::GpuResourceOutOfMemory const& error) {
                     // A required attachment may first be allocated here, after
                     // World publication. Discard this recording only. The host

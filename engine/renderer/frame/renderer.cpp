@@ -342,6 +342,14 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.path_scale);
         mix(o.path_restart_at_target);
         mix(o.reference_samples_per_frame);
+        mix(o.path_complete_updates);
+        mix(o.path_budget.submission_slots);
+        mix(o.path_budget.scattering_slots);
+        mix(o.path_budget.minimum_slots);
+        mix(o.path_budget.light_weight);
+        mix(o.path_budget.dead_band);
+        mix(o.path_budget.shrink_limit);
+        mix(o.path_budget.growth_limit);
         mix(o.path_progressive_preview);
         mix(o.path_wavefront);
         mix(o.path_phase_target_ms);
@@ -1541,8 +1549,7 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
         if (preparation.state == PipelinePreparation::State::Failed)
             throw std::runtime_error(std::string(preparation.detail));
     }
-    // Synchronous callers expect a whole batch. Editor hosts own submissions
-    // and call record() once per update so input can interrupt a long sample.
+    // Synchronous callers expect a whole batch. Presenting hosts own their submissions.
     bool const wait = execution != FrameExecution::Queued;
     do {
         static_cast<void>(graphics_.begin());
@@ -1561,6 +1568,18 @@ void Renderer::record(Camera const& camera, FrameOptions const& requested, Bound
                       std::span<OverlayTriangle const> overlay) {
     record_frame(camera, requested, selection, overlay, interactive_world_, FrameExecution::Queued);
 }
+void Renderer::record_for_display(Camera const& camera, FrameOptions const& requested, std::function<void()> const& next_submission,
+                                  Bounds const* selection, std::span<OverlayTriangle const> overlay) {
+    record(camera, requested, selection, overlay);
+    while (last_plan_.effective.path_complete_updates && last_plan_.executes(Stage::Reference) && path_phase() != 0U) {
+        auto const previous_phase = path_phase();
+        next_submission();
+        record(camera, requested, selection, overlay);
+        if (path_phase() != 0U && path_phase() <= previous_phase)
+            throw std::runtime_error("Path sampling restarted during a complete display update.");
+    }
+}
+
 void Renderer::record_frame(Camera const& camera, FrameOptions const& requested, Bounds const* selection,
                             std::span<OverlayTriangle const> overlay, bool allow_sky_reuse, FrameExecution execution) {
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Record", diagnostics::Category::Render);
@@ -1932,6 +1951,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->path_phase = phase.index;
     recorded->path_phase_count = phase.count;
     recorded->path_bounce_budget = phase.bounce_budget;
+    recorded->path_controller_slots = phase.controller_slots;
+    recorded->path_light_slots = phase.light_slots;
+    recorded->path_work_per_ray = phase.work_per_path;
     recorded->path_timing_generation = phase.timing_generation;
     recorded->path_timing_frame = phase.timing_frame;
     recorded->integrator = plan.integrates_paths() ? plan.path_integrator() : "none";

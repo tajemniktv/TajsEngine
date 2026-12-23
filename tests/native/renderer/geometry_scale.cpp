@@ -468,7 +468,7 @@ void measure_ray_ao(graphics::Device& device, scene::RenderWorldSnapshot& world,
 }
 
 // Scheduling may change phase latency and count, never coverage or the final estimate.
-void measure_path_schedule(Renderer& view, scene::Camera const& eye, FrameOptions frame) {
+void measure_path_schedule(graphics::Device& device, Renderer& view, scene::Camera const& eye, FrameOptions frame) {
     constexpr unsigned width = 1920U, height = 1080U;
     view.resize(width, height);
     std::cout << std::format("primary={} mesh_proposals={}\n", frame.software_primary() ? "software" : "raster", frame.mesh_light_sampling);
@@ -515,6 +515,38 @@ void measure_path_schedule(Renderer& view, scene::Camera const& eye, FrameOption
             control = image.pixels;
         else
             EXPECT_TRUE(image.pixels == control);
+    }
+    // Compare complete batches through the display entry point. Drain only
+    // the final list, excluding readback, window composition and presentation.
+    frame.path_complete_updates = true;
+    for (float target : {0.F, 5.F}) {
+        frame.path_phase_target_ms = target;
+        view.reset_surface_history();
+        for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
+            unsigned   submissions = 1;
+            auto const start = std::chrono::steady_clock::now();
+            static_cast<void>(device.begin());
+            view.record_for_display(eye, frame, [&] {
+                device.submit(false);
+                ++submissions;
+                static_cast<void>(device.begin());
+            });
+            device.submit();
+            auto const elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            ASSERT_EQ(view.path_phase(), 0U);
+            ASSERT_EQ(view.path_samples(), sample + 1U);
+            view.collect_diagnostics();
+            auto const done = view.latest_completed_frame();
+            ASSERT_TRUE(done);
+            ASSERT_EQ(done->path_phase_count, submissions);
+            ASSERT_EQ(done->path_phase + 1U, submissions);
+            EXPECT_FALSE(done->plan.executes(Stage::PathResolve));
+            ASSERT_EQ(!done->path_kernels.empty(), frame.path_wavefront);
+            std::cout << std::format("complete target={} sample={} submissions={} wall_ms={:.3f}", target, sample + 1U, submissions,
+                                     elapsed)
+                      << std::endl;
+        }
+        EXPECT_TRUE(view.capture_linear(frame.output).pixels == control);
     }
 }
 
@@ -614,11 +646,11 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
             for (bool proposals : {false, true}) {
                 auto scheduled = transport;
                 scheduled.mesh_light_sampling = proposals;
-                measure_path_schedule(view, eye, scheduled);
+                measure_path_schedule(device, view, eye, scheduled);
             }
             auto lab_raster = raster;
             lab_raster.mesh_light_sampling = true;
-            measure_path_schedule(view, eye, lab_raster);
+            measure_path_schedule(device, view, eye, lab_raster);
             continue;
         }
         std::vector<float>                           unphased;
