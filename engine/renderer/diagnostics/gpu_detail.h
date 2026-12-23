@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/diagnostics/completed_frame.h"
+#include <cstring>
 #include <functional>
 #include <utility>
 
@@ -11,11 +12,26 @@ class GpuDetails {
 public:
     static constexpr unsigned capacity = 512;
     explicit GpuDetails(std::shared_ptr<graphics::GpuTimestamps> timer) : timer_(std::move(timer)) {}
-    Stage stage = Stage::Count;
+    Stage                                  stage = Stage::Count;
+    Microsoft::WRL::ComPtr<ID3D12Resource> path_readback;
 
     void resolve(ID3D12GraphicsCommandList& list) const { timer_->resolve_prefix(list, count_); }
     void publish(CompletedRenderFrame& frame) {
         frame.details_truncated = truncated_;
+        if (path_readback) {
+            auto const                      count = frame.plan.effective.reference_bounces;
+            D3D12_RANGE const               range{0, sizeof(PathBounceCounters) * count};
+            std::vector<PathBounceCounters> rows(count);
+            void*                           data = nullptr;
+            if (SUCCEEDED(path_readback->Map(0, &range, &data))) {
+                std::memcpy(rows.data(), data, range.End);
+                constexpr D3D12_RANGE no_write{};
+                path_readback->Unmap(0, &no_write);
+                frame.path_bounces = std::move(rows);
+            } else {
+                frame.details_truncated = true;
+            }
+        }
         if (!count_)
             return;
         auto const data = timer_->read_prefix(count_);

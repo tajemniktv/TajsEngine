@@ -183,11 +183,14 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     auto const integration = static_cast<unsigned>(renderer::Stage::Reference);
     frame->stage_shaders[integration] = "PathGenerate-compressed8.dxil";
     frame->path_kernels = {"PathAdvance-compressed8.dxil"};
+    frame->path_bounces = {{2, 45, 10, 1, 2, 1, 0, 31}, {2, 31, 5, 1, 0, 0, 0, 25}, {1, 25, 3, 0, 1, 0, 12, 9}, {1, 9, 1, 0, 0, 0, 0, 0}};
     frame->timings.available[integration] = true;
     frame->timings.milliseconds[integration] = 0.125;
     workspace.bind_diagnostics(diagnostics);
     EXPECT_EQ(value(L"Compute shader"), L"PathGenerate-compressed8.dxil");
     EXPECT_EQ(value(L"Path kernel"), L"PathAdvance-compressed8.dxil");
+    EXPECT_EQ(value(L"Bounce 3"), L"25 active / 32 slots · 9 continued · 12 roulette stops");
+    frame->path_bounces.clear();
     frame->timings.available[integration] = false;
     frame->timings.milliseconds[integration] = 0;
     frame->stage_shaders[integration].clear();

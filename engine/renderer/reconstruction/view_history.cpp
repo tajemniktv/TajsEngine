@@ -227,23 +227,28 @@ void ViewHistory::ensure_path_history() {
 }
 
 void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& phase, PathWave const& wave,
-                              ID3D12CommandSignature& dispatch) {
+                              ID3D12CommandSignature& dispatch, ID3D12Resource* readback) {
     auto const count = phase.pixel_samples();
     if (!count || count > PathSchedule::bounce_slots)
         throw std::logic_error("Invalid wavefront path batch");
-    constexpr auto storage = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    constexpr auto indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-    constexpr auto sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+    constexpr auto     storage = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    constexpr auto     indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+    constexpr auto     sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+    // DXIL structured strides are 76 and 424 bytes. Round the reservations
+    // up to 16 bytes to keep the second root UAV aligned even for one path.
+    constexpr unsigned ray_bytes = 80U;
+    constexpr unsigned interaction_bytes = 432U;
     if (capacity_ < count) {
         auto const buffer = [&](unsigned bytes, wchar_t const* name) {
             return graphics::create_buffer(graphics_.native(), bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, name,
                                            graphics::MemorySubsystem::Reconstruction, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         };
         unsigned const capacity = std::bit_ceil(static_cast<unsigned>(count));
-        // PathWork has a 524-byte DXIL stride including 32-bit bools.
-        auto work = buffer(640U * capacity, L"Path state");
-        auto queues = buffer(8U * (capacity + 1U), L"Path queues");
-        auto arguments = buffer(sizeof(D3D12_DISPATCH_ARGUMENTS), L"Path dispatch");
+        // Separate structured UAV ranges for persistent rays and transient hits.
+        auto       work = buffer((ray_bytes + interaction_bytes) * capacity, L"Path state");
+        auto const packets = (capacity + path_packet_size - 1U) / path_packet_size;
+        auto       queues = buffer(8U + path_counter_bytes + 2U * packets * 8U, L"Path queues");
+        auto       arguments = buffer(sizeof(D3D12_DISPATCH_ARGUMENTS), L"Path dispatch");
         if (capacity_) {
             ID3D12Resource* retired[]{work_.Get(), queues_.Get(), arguments_.Get()};
             graphics_.defer_release(retired);
@@ -259,6 +264,7 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& 
         Device::order_uav(list, queues_.Get(), sync);
     }
     list.SetComputeRootUnorderedAccessView(path_work_root, work_->GetGPUVirtualAddress());
+    list.SetComputeRootUnorderedAccessView(path_interaction_root, work_->GetGPUVirtualAddress() + capacity_ * ray_bytes);
     list.SetComputeRootUnorderedAccessView(path_queue_root, queues_->GetGPUVirtualAddress());
     list.SetComputeRootUnorderedAccessView(path_arguments_root, arguments_->GetGPUVirtualAddress());
     auto const grid = [&](auto const& pipeline, char const* label) {
@@ -266,6 +272,7 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& 
         list.SetPipelineState(pipeline.Get());
         list.Dispatch((phase.width + 7U) / 8U, (phase.height + 7U) / 8U, 1U);
     };
+    list.SetComputeRoot32BitConstant(path_iteration_root, readback ? 1U : 0U, 1U);
     grid(wave.generate, "Path generation");
     for (unsigned bounce = 0; bounce < path_bounces_; ++bounce) {
         list.SetComputeRoot32BitConstant(path_iteration_root, bounce, 0U);
@@ -293,10 +300,15 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, PathPhase const& 
     }
     Device::order_uav(list, work_.Get(), sync);
     grid(wave.accumulate, "Path accumulation");
+    if (readback) {
+        Device::transition(list, *queues_.Get(), storage, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list.CopyBufferRegion(readback, 0U, queues_.Get(), 8U, path_bounces_ * sizeof(PathBounceCounters));
+        Device::transition(list, *queues_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, storage);
+    }
 }
 
 void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& inverse_view, ID3D12PipelineState& pipeline,
-                              PathPhase const& phase, PathWave const* wave, ID3D12CommandSignature& dispatch) {
+                              PathPhase const& phase, PathWave const* wave, ID3D12CommandSignature& dispatch, ID3D12Resource* readback) {
     unsigned const next = path_write_slot_;
     auto&          target = phase.refines_preview() ? *path_phase_target_.Get() : *path_history_[next].Get();
     list.SetComputeRootDescriptorTable(1U, srvs_.gpu(path_color_srv + 1U - next));
@@ -325,7 +337,7 @@ void ViewHistory::record_path(ID3D12GraphicsCommandList& list, XMMATRIX const& i
     }
     Device::transition(list, target, state, write);
     if (wave) {
-        record_wave(list, phase, *wave, dispatch);
+        record_wave(list, phase, *wave, dispatch, readback);
     } else {
         list.SetPipelineState(&pipeline);
         auto const detail = gpu_detail(list, "Path integration dispatch");

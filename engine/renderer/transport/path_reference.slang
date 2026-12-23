@@ -165,8 +165,9 @@ bool path_scatter<let optical_surface : bool, let medium_transport : bool>(RayHi
     return true;
 }
 
-bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout uint random_state)
+bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout uint random_state, out bool roulette)
 {
+    roulette = false;
     throughput *= weight;
     const float strength = pbr_max_component(throughput);
     if (!(strength > 0.0) || !all(isfinite(throughput)))
@@ -179,6 +180,7 @@ bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout ui
         if (path_random(random_state) >= survival)
         {
             ray_counter_add(12u);
+            roulette = true;
             return false;
         }
         throughput /= survival;
@@ -455,7 +457,8 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                 path_set_current_medium(media, medium_count, background, opposite_medium);
             }
         }
-        if (!path_survives(weight, bounce, throughput, random_state))
+        bool roulette;
+        if (!path_survives(weight, bounce, throughput, random_state, roulette))
             break;
         ++bounce;
         primary_leg = false;
@@ -504,15 +507,13 @@ cbuffer PathRegion : register(b2)
     uint2 path_extent;
 };
 
-// A queue entry is a stable path ID, independent of lane and compaction order.
-// One successor at most per input makes the phase sample count a hard capacity.
+// Stable sample IDs address persistent ray state. Keep the much larger,
+// transient surface data out of generation and accumulation.
 struct PathWork
 {
     float3 origin;
     float3 direction;
     float2 range;
-    float3 primary_origin;
-    float3 primary_direction;
     float atmosphere_distance;
     float3 throughput;
     float3 radiance;
@@ -520,30 +521,62 @@ struct PathWork
     uint winner;
     float previous_pdf;
     uint found;
+};
+struct PathInteraction
+{
     RayHit hit;
     RaySurfaceMaterial material;
 };
+RWStructuredBuffer<PathInteraction> interactions : register(u4);
 RWStructuredBuffer<PathWork> paths : register(u1);
 RWByteAddressBuffer queues : register(u2);
 RWByteAddressBuffer dispatch_args : register(u3);
 cbuffer PathIteration : register(b3)
 {
     uint iteration;
+    uint measure_paths;
 };
 
+// Each group owns one block of original samples. Compact empty blocks,
+// preserving the lane assignment of every survivor within its block.
+static const uint packet_size = 32u;
+static const uint bounce_bytes = 32u; // PathBounceCounters
+uint bounce_address() { return 8u + iteration * bounce_bytes; }
+
+void count_paths(uint field, bool predicate)
+{
+    const uint count = WaveActiveCountBits(predicate);
+    if (WaveIsFirstLane() && count != 0u)
+    {
+        uint ignored;
+        queues.InterlockedAdd(bounce_address() + field * 4u, count, ignored);
+    }
+}
+
+uint packet_count()
+{
+    return (path_extent.x * path_extent.y * path_options.w + packet_size - 1u) / packet_size;
+}
 uint queue_slot(uint side, uint index)
 {
-    return 8u + 4u * (side * path_extent.x * path_extent.y * path_options.w + index);
+    return 8u + path_max_bounces * bounce_bytes + 8u * (side * packet_count() + index);
 }
 
 bool work_id(uint lane, out uint id)
 {
-    uint side = iteration & 1u;
     id = 0u;
-    if (lane >= queues.Load(4u * side))
-        return false;
-    id = queues.Load(queue_slot(side, lane));
-    return true;
+    if (iteration == 0u)
+    {
+        if (lane >= path_extent.x * path_extent.y * path_options.w)
+            return false;
+        id = lane;
+        return true;
+    }
+    const uint side = iteration & 1u;
+    uint2 packet = queues.Load2(queue_slot(side, lane / packet_size));
+    uint bit = lane % packet_size;
+    id = packet.x + bit;
+    return (packet.y & (1u << bit)) != 0u;
 }
 
 [numthreads(1,1,1)]
@@ -551,7 +584,13 @@ void PathAdvance()
 {
     uint side = iteration & 1u;
     queues.Store(4u * (1u - side), 0u);
-    dispatch_args.Store3(0u, uint3((queues.Load(4u * side) + 63u) / 64u, 1u, 1u));
+    const uint groups = iteration == 0u ? packet_count() : queues.Load(4u * side);
+    dispatch_args.Store3(0u, uint3(groups, 1u, 1u));
+    if (measure_paths != 0u)
+    {
+        queues.Store4(bounce_address(), uint4(groups, 0u, 0u, 0u));
+        queues.Store4(bounce_address() + 16u, uint4(0u));
+    }
 }
 
 float4 trace_reference<let optical_surface : bool, let medium_transport : bool, let stage : int>(uint2 position, uint id)
@@ -601,8 +640,8 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool, 
         if (stage == 0)
         {
             PathWork work = {};
-            work.origin = work.primary_origin = origin;
-            work.direction = work.primary_direction = direction;
+            work.origin = origin;
+            work.direction = direction;
             work.range = float2(near_distance, far_distance);
             work.atmosphere_distance = -1.0;
             work.throughput = 1.0;
@@ -611,9 +650,6 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool, 
             const uint pixels = path_extent.x * path_extent.y;
             const uint slot = id + pixels * offset;
             paths[slot] = work;
-            queues.Store(queue_slot(0u, slot), slot);
-            if (slot == 0u)
-                queues.Store(0u, pixels * sample_count);
             continue;
         }
         if (stage == 1)
@@ -717,8 +753,9 @@ void TraceReferenceThinCounters(uint3 thread : SV_DispatchThreadID)
 [numthreads(8,8,1)]
 void PathGenerate(uint3 lane : SV_DispatchThreadID)
 {
-    // Allow headroom for DXIL widening bool fields to 32 bits.
-    static_assert(sizeof(PathWork) <= 560, "Check the path storage allocation");
+    static_assert(sizeof(PathWork) <= 80, "Check the path storage allocation");
+    // Reserve room for DXIL widening bool fields to 32 bits.
+    static_assert(sizeof(PathInteraction) <= 448, "Check the surface storage allocation");
     if (all(lane.xy < path_extent))
         trace_reference<false, false, 0>(path_origin + lane.xy, lane.y * path_extent.x + lane.x);
 }
@@ -730,7 +767,7 @@ void PathAccumulate(uint3 lane : SV_DispatchThreadID)
         path_output[path_origin + lane.xy] = trace_reference<false, false, 1>(path_origin + lane.xy, lane.y * path_extent.x + lane.x);
 }
 
-[numthreads(64,1,1)]
+[numthreads(packet_size, 1, 1)]
 void PathTraverse(uint3 lane : SV_DispatchThreadID)
 {
     uint id;
@@ -741,7 +778,8 @@ void PathTraverse(uint3 lane : SV_DispatchThreadID)
     bool found = path_options.z != 0u && ray_nearest(work.origin, work.direction, work.range.x, work.range.y,
             hit, true, work.rng, false, true, false, work.range);
     paths[id].found = found ? 1u : 0u;
-    paths[id].hit = hit;
+    if (found)
+        interactions[id].hit = hit;
 }
 
 uint path_mesh_count()
@@ -753,7 +791,7 @@ uint path_mesh_count()
 #endif
 }
 
-[numthreads(64,1,1)]
+[numthreads(packet_size, 1, 1)]
 void PathShade(uint3 lane : SV_DispatchThreadID)
 {
     uint id;
@@ -761,7 +799,7 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
         return;
     PathWork work = paths[id];
     const bool primary = iteration == 0u;
-    RayHit hit = work.hit;
+    RayHit hit = {};
     RaySurfaceMaterial material = {};
     bool found = work.found != 0u;
     if (primary && temporal_controls.y != 0.0)
@@ -776,11 +814,21 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
         found = load_primary(int2(position * stride + uint2(phase % columns, phase / columns)), surface);
         hit = surface.hit;
         hit.distance = dot(hit.position - work.origin, work.direction);
-        paths[id].hit = hit;
+        if (found)
+            interactions[id].hit = hit;
         material = surface.material;
     }
     else if (found)
+    {
+        hit = interactions[id].hit;
         material = ray_surface_material(hit, -work.direction, false, !primary || surface_emission_enabled());
+    }
+    if (measure_paths != 0u)
+    {
+        count_paths(1u, true);
+        count_paths(2u, !found);
+        count_paths(3u, found && material.pbr.unlit);
+    }
     if (!found)
     {
         if (primary ? visible_background_enabled() : environment_lighting_enabled())
@@ -790,7 +838,7 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
         return;
     }
     if (primary)
-        paths[id].atmosphere_distance = max(0.0, dot(hit.position - work.primary_origin, work.primary_direction));
+        paths[id].atmosphere_distance = max(0.0, dot(hit.position - work.origin, work.direction));
     float emission_weight = 1.0;
     if (work.previous_pdf > 0.0 && any(material.emission > 0.0))
         emission_weight = continuation_emission_weight(path_mesh_count(), hit, work.direction, work.previous_pdf);
@@ -798,7 +846,8 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
     paths[id].found = material.pbr.unlit ? 0u : 1u;
     if (pbr_thin_scatter(material.pbr) == 0.0)
         material.pbr.transmission = 0.0;
-    paths[id].material = material;
+    if (!material.pbr.unlit)
+        interactions[id].material = material;
 }
 
 PathBoundary opaque_boundary(float ior)
@@ -808,50 +857,89 @@ PathBoundary opaque_boundary(float ior)
     return boundary;
 }
 
-[numthreads(64,1,1)]
+[numthreads(packet_size, 1, 1)]
 void PathShadow(uint3 lane : SV_DispatchThreadID)
 {
     uint id;
-    if (!work_id(lane.x, id) || paths[id].found == 0u)
+    if (!work_id(lane.x, id))
         return;
     PathWork work = paths[id];
+    if (work.found == 0u)
+        return;
     PathMedium media[path_medium_capacity] = {};
-    float bias = ray_hit_bias(work.hit, work.material.geometric_normal, work.direction);
+    PathInteraction surface = interactions[id];
+    float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
     uint winner = work.winner;
-    paths[id].radiance = work.radiance + work.throughput * path_direct_lighting<false>(work.hit, work.material,
-            opaque_boundary(work.material.pbr.ior), path_air(), path_air(), media, 0u, path_air(), -work.direction,
+    paths[id].radiance = work.radiance + work.throughput * path_direct_lighting<false>(surface.hit, surface.material,
+            opaque_boundary(surface.material.pbr.ior), path_air(), path_air(), media, 0u, path_air(), -work.direction,
             bias, work.rng, iteration == 0u, winner);
     paths[id].winner = winner;
 }
 
-[numthreads(64,1,1)]
-void PathContinue(uint3 lane : SV_DispatchThreadID)
+bool continue_path(uint id)
 {
-    uint id;
-    if (!work_id(lane.x, id) || paths[id].found == 0u)
-        return;
+    if (paths[id].found == 0u)
+        return false;
     PathWork work = paths[id];
-    float bias = ray_hit_bias(work.hit, work.material.geometric_normal, work.direction);
+    PathInteraction surface = interactions[id];
+    float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
     float3 continuation, weight;
     bool refracts;
-    bool scattered = path_scatter<false, false>(work.hit, work.material, opaque_boundary(work.material.pbr.ior),
+    bool scattered = path_scatter<false, false>(surface.hit, surface.material, opaque_boundary(surface.material.pbr.ior),
             path_air(), -work.direction, bias, iteration == 0u, path_mesh_count(), false,
             work.throughput, work.radiance, work.rng, continuation, weight, refracts, work.previous_pdf);
     paths[id].radiance = work.radiance;
-    if (!scattered || !path_survives(weight, iteration, work.throughput, work.rng))
-        return;
-    const bool changes_side = dot(work.material.geometric_normal, continuation) < 0.0;
-    paths[id].origin = work.hit.position + work.material.geometric_normal * (changes_side ? -bias : bias);
+    bool roulette = false;
+    bool survived = false;
+    if (scattered)
+        survived = path_survives(weight, iteration, work.throughput, work.rng, roulette);
+    if (measure_paths != 0u)
+    {
+        count_paths(4u, !scattered);
+        count_paths(5u, scattered && !survived && !roulette);
+        count_paths(6u, roulette);
+        count_paths(7u, survived);
+    }
+    if (!survived)
+        return false;
+    const bool changes_side = dot(surface.material.geometric_normal, continuation) < 0.0;
+    paths[id].origin = surface.hit.position + surface.material.geometric_normal * (changes_side ? -bias : bias);
     paths[id].direction = continuation;
     paths[id].range = float2(0.0, unbounded_light_distance);
     paths[id].throughput = work.throughput;
     paths[id].rng = work.rng;
     paths[id].previous_pdf = work.previous_pdf;
-    uint side = 1u - (iteration & 1u);
-    uint first = 0u;
-    uint count = WaveActiveCountBits(true);
-    if (WaveIsFirstLane())
-        queues.InterlockedAdd(side * 4u, count, first);
-    uint index = WaveReadLaneFirst(first) + WavePrefixCountBits(true);
-    queues.Store(queue_slot(side, index), id);
+    return true;
+}
+
+groupshared uint survivor_mask;
+
+[numthreads(packet_size, 1, 1)]
+void PathContinue(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
+{
+    uint id;
+    bool alive = false;
+    if (work_id(lane.x, id))
+        alive = continue_path(id);
+
+    // One output packet at most per input, including on devices with
+    // subgroups smaller than 32. No inactive lane touches a path record.
+    uint mask = WaveActiveBitOr(alive ? 1u << local : 0u);
+    if (WaveGetLaneCount() < packet_size)
+    {
+        if (local == 0u)
+            survivor_mask = 0u;
+        GroupMemoryBarrierWithGroupSync();
+        if (WaveIsFirstLane())
+            InterlockedOr(survivor_mask, mask);
+        GroupMemoryBarrierWithGroupSync();
+        mask = survivor_mask;
+    }
+    if (local == 0u && mask != 0u)
+    {
+        const uint side = 1u - (iteration & 1u);
+        uint index;
+        queues.InterlockedAdd(side * 4u, 1u, index);
+        queues.Store2(queue_slot(side, index), uint2(id, mask));
+    }
 }

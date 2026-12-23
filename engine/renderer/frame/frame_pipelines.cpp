@@ -487,12 +487,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     path_parameters[path_region_root].Constants = {.ShaderRegister = 2U, .RegisterSpace = 0U, .Num32BitValues = 4U};
     path_parameters[path_counter_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     path_parameters[path_counter_root].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 3U};
-    for (unsigned slot = path_work_root; slot <= path_arguments_root; ++slot) {
+    for (unsigned slot = path_work_root; slot <= path_interaction_root; ++slot) {
         path_parameters[slot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
         path_parameters[slot].Descriptor = {.ShaderRegister = 1U + slot - path_work_root, .RegisterSpace = 0U};
     }
     path_parameters[path_iteration_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    path_parameters[path_iteration_root].Constants = {.ShaderRegister = 3U, .RegisterSpace = 0U, .Num32BitValues = 1U};
+    path_parameters[path_iteration_root].Constants = {.ShaderRegister = 3U, .RegisterSpace = 0U, .Num32BitValues = 2U};
     D3D12_INDIRECT_ARGUMENT_DESC dispatch{};
     dispatch.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
     D3D12_COMMAND_SIGNATURE_DESC const indirect{sizeof(D3D12_DISPATCH_ARGUMENTS), 1U, &dispatch, 0U};

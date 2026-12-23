@@ -24,6 +24,14 @@ struct GeometryInterval {
     std::uint64_t primitives = 0, vertex_invocations = 0, clip_input = 0, clip_output = 0, pixel_invocations = 0, passing_samples = 0;
 };
 
+// One row per bounce for a single submission. Matches the path queue header.
+struct PathBounceCounters {
+    std::uint32_t packets, active, misses, unlit, rejected, invalid_throughput, roulette, continued;
+};
+static_assert(sizeof(PathBounceCounters) == 32);
+inline constexpr unsigned path_packet_size = 32;
+inline constexpr unsigned path_counter_bytes = sizeof(PathBounceCounters) * scene::RenderSettings::max_path_bounces;
+
 struct GpuDetail {
     Stage       stage = Stage::Count;
     std::string label;
@@ -101,7 +109,8 @@ struct CompletedRenderFrame {
     std::array<std::string, static_cast<unsigned>(Stage::Count)> stage_shaders{};
     // Additional compute kernels submitted after generation. An indirect
     // dispatch can have zero groups. Selection alone says nothing about occupancy.
-    std::vector<std::string> path_kernels;
+    std::vector<std::string>        path_kernels;
+    std::vector<PathBounceCounters> path_bounces;
     [[nodiscard]] std::string_view stage_shader(Stage stage) const {
         if (stage == Stage::Count || !plan.executes(stage))
             return {};

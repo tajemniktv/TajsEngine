@@ -301,7 +301,7 @@ private:
         std::shared_ptr<graphics::GpuTimestamps> timestamps;
         std::shared_ptr<graphics::GpuTimestamps> detail_timestamps;
         std::shared_ptr<RayCounters>             ray_counters;
-        Microsoft::WRL::ComPtr<ID3D12Resource>   constants, preview_constants;
+        Microsoft::WRL::ComPtr<ID3D12Resource>   constants, preview_constants, path_readback;
 
         explicit FrameSlot(graphics::Device& device);
     };

@@ -489,7 +489,8 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                              {stage == renderer::Stage::Reference ? L"Compute shader" : L"Pixel shader", wide(std::string(shader))});
             auto const has_geometry =
                 std::ranges::any_of(frame.geometry_intervals, [stage](auto const& interval) { return interval.stage == stage; });
-            if (!details.roots[index].empty() || !stats.empty() || has_geometry) {
+            bool const has_paths = stage == renderer::Stage::Reference && !frame.path_bounces.empty();
+            if (!details.roots[index].empty() || !stats.empty() || has_geometry || has_paths) {
                 auto const stage_id = std::string("detail.") + renderer::stages[index].key;
                 rows.back().group = stage_id;
                 if (state.collapsed_groups.contains(stage_id))
@@ -497,6 +498,22 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                 for (auto const& [label, value] : stats) {
                     row(rows, label, value);
                     rows.back().indent = 2;
+                }
+                if (has_paths) {
+                    for (unsigned i = 0; i < frame.path_bounces.size(); ++i) {
+                        auto const& b = frame.path_bounces[i];
+                        if (!b.active)
+                            break;
+                        row(rows, std::format(L"Bounce {}", i + 1U),
+                            std::format(L"{} active / {} slots · {} continued · {} roulette stops", b.active,
+                                        b.packets * renderer::path_packet_size, b.continued, b.roulette));
+                        rows.back().indent = 2;
+                        auto const depth = i + 1U == frame.path_bounces.size() ? b.active - b.misses - b.unlit : 0U;
+                        row(rows, L"Other stops",
+                            std::format(L"{} missed · {} unlit · {} rejected · {} zero or invalid · {} depth limit", b.misses, b.unlit,
+                                        b.rejected, b.invalid_throughput, depth));
+                        rows.back().indent = 3;
+                    }
                 }
                 details.append(rows, state, frame, details.roots[index], stage_id, 2U);
                 for (auto const& interval : frame.geometry_intervals) {

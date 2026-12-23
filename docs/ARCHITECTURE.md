@@ -2031,14 +2031,16 @@ a graphics pass.
 
 For opaque Compressed8 transport with independent samples, 8×8 groups
 generate paths with stable pixel and sample IDs. An indirect dispatch reads
-the active count each bounce. Groups of 64 traverse, shade, evaluate direct
+the packet count each bounce. Groups of 32 traverse, shade, evaluate direct
 lighting and shadow visibility, then sample continuation. A raster first
 hit skips the first traversal. Continuation includes the mesh proposal
-query and compacts at most one survivor per input into the other queue.
+query. Each group with survivors queues its base ID and a 32-bit mask,
+keeping neighboring rays together. Empty groups drop out. Both persistent
+rays and transient interactions use stable IDs in separate buffer ranges.
 An 8×8 accumulation pass combines samples in order. Each view retains
-storage sized to the largest phase until resize, up to 81 MiB plus dispatch
-arguments and allocation overhead. Full material records and queue traffic
-can make this slower than fused compute.
+storage sized to the largest phase until resize, up to 64 MiB for path state
+plus about 66 KiB for queues, counters and arguments before allocation
+overhead. Sparse packets and material traffic can cost more than fused compute.
 
 Binary traversal, optical and thin materials, participating media, all-hit
 light proposals, reservoir reuse and instrumented ray counters use fused

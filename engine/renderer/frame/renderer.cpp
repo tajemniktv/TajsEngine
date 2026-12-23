@@ -2275,7 +2275,15 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         };
         list.OMSetRenderTargets(0U, nullptr, FALSE, nullptr);
         transition_guides(true);
-        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase, wave, *pipelines_.path_dispatch_.Get());
+        if (wave && details) {
+            if (!slot.path_readback)
+                slot.path_readback = graphics::create_buffer(graphics_.native(), path_counter_bytes, D3D12_HEAP_TYPE_READBACK,
+                                                             D3D12_RESOURCE_STATE_COPY_DEST, L"Path bounce readback",
+                                                             graphics::MemorySubsystem::Diagnostics);
+            details->path_readback = slot.path_readback;
+        }
+        history_.record_path(list, centered_inverse_projection, *pipeline.Get(), phase, wave, *pipelines_.path_dispatch_.Get(),
+                             details ? details->path_readback.Get() : nullptr);
         transition_guides(false);
         if (counters)
             counters->resolve(list);

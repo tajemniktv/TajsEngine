@@ -452,7 +452,12 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   Path Transport or Path Reference group. Restart sampling and check the
   path stage for `PathGenerate` and the additional kernels. A `TraceReference`
   variant indicates fused execution. Enable detailed GPU timings for the
-  per-dispatch breakdown. Turn off ray counters when timing wavefront.
+  per-dispatch breakdown and per-bounce path counts for the completed
+  submission. Slots count dispatched threads in 32-thread groups. Active
+  counts live paths at entry, independent of hardware wave size. Roulette
+  stops exclude depth limits and rejected scattering. Detailed collection
+  adds counting and readback work. Disable it for baseline timings and
+  turn off ray counters when timing wavefront.
   Only the analyzed lighting, AO, reflection, local mask and path variants
   have estimates. The register ceiling is an upper bound on occupancy.
 

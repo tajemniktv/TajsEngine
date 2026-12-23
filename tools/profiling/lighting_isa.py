@@ -30,7 +30,7 @@ def signature(split, compute=False):
               "SRV(t0,space=2,visibility=SHADER_VISIBILITY_VERTEX)", f"RootConstants(num32BitConstants=1,b2,{pixel})"]
     if compute:
         params = params[:8] + ["DescriptorTable(UAV(u0))", "RootConstants(num32BitConstants=4,b2)", "UAV(u0,space=3)",
-                               "UAV(u1)", "UAV(u2)", "UAV(u3)", "RootConstants(num32BitConstants=1,b3)"]
+                               "UAV(u1)", "UAV(u2)", "UAV(u3)", "UAV(u4)", "RootConstants(num32BitConstants=2,b3)"]
         params[0] = params[0].replace("ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | ", "")
         params = [param.replace("," + pixel, "") for param in params]
         pixel = "visibility=SHADER_VISIBILITY_ALL"

@@ -110,6 +110,8 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
         for (bool counters : {false, true}) {
             auto options = restore.saved;
             options.ray_counters = counters;
+            options.gpu_timestamps = true;
+            options.detailed_gpu = true;
             graphics::configure_graphics_diagnostics(options);
             Renderer viewer(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
             viewer.resize(width, height);
@@ -145,6 +147,19 @@ TEST(RendererEnvironmentDiagnosticsGpu, RayCountersPreserveCompressedPathRadianc
                     ASSERT_GT(completed->workload.pixel_samples, 0U);
                     EXPECT_EQ(completed->ray_counters.values[8], completed->workload.pixel_samples);
                     EXPECT_GT(completed->ray_counters.values[20], 0U);
+                    EXPECT_TRUE(completed->path_bounces.empty());
+                } else {
+                    auto const& rows = completed->path_bounces;
+                    ASSERT_EQ(rows.size(), frame.reference_bounces);
+                    auto const samples = completed->workload.pixel_samples;
+                    EXPECT_EQ(rows.front().active, samples);
+                    EXPECT_EQ(rows.front().packets, (samples + path_packet_size - 1U) / path_packet_size);
+                    for (unsigned i = 1; i < rows.size(); ++i) {
+                        EXPECT_EQ(rows[i].active, rows[i - 1].continued);
+                        EXPECT_LE(rows[i].packets, rows[i - 1].packets);
+                        EXPECT_LE(rows[i].active, rows[i].packets * path_packet_size);
+                    }
+                    EXPECT_EQ(rows.back().continued, 0U);
                 }
                 auto image = viewer.capture_linear(frame.output);
                 ASSERT_EQ(image.pixels.size(), width * height * 4);

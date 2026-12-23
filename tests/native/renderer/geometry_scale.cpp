@@ -693,7 +693,8 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                 auto const isolated = draw(replay);
                 ASSERT_EQ(isolated.front()->stage_shader(stage), "RayAmbientOcclusion-compressed8.dxil");
             }
-            auto const control = view.capture_linear(replay.output);
+            auto const                   control = view.capture_linear(replay.output);
+            std::array<std::uint64_t, 4> queue_work{};
             if (paths) {
                 // A separate replay keeps extra timestamp queries out of the medians.
                 options.detailed_gpu = true;
@@ -703,6 +704,34 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                 double                        integration = 0, accumulation = 0;
                 for (auto const& done : details) {
                     ASSERT_TRUE(done->detailed_gpu && !done->details_truncated);
+                    auto const& rows = done->path_bounces;
+                    ASSERT_EQ(rows.size(), wavefront ? frame.reference_bounces : 0U);
+                    if (wavefront) {
+                        ASSERT_EQ(rows.front().active, done->workload.pixel_samples);
+                        queue_work[0] += rows.front().active;
+                        for (unsigned i = 0; i < rows.size(); ++i) {
+                            auto const& b = rows[i];
+                            EXPECT_LE(b.packets, b.active);
+                            EXPECT_LE(b.active, b.packets * path_packet_size);
+                            EXPECT_GE(b.active, b.misses + b.unlit);
+                            if (i < 2)
+                                EXPECT_EQ(b.roulette, 0U);
+                            if (i + 1U < rows.size()) {
+                                EXPECT_EQ(b.active, b.misses + b.unlit + b.rejected + b.invalid_throughput + b.roulette + b.continued);
+                                EXPECT_EQ(rows[i + 1].active, b.continued);
+                                EXPECT_LE(rows[i + 1].packets, b.packets);
+                            } else {
+                                EXPECT_EQ(b.rejected + b.invalid_throughput + b.roulette + b.continued, 0U);
+                            }
+                            queue_work[1] += b.active;
+                            queue_work[2] += b.continued;
+                            queue_work[3] += b.roulette;
+                            std::cout << std::format(
+                                "bounce={} active={} slots={} misses={} unlit={} rejected={} invalid={} roulette={} continued={}\n", i + 1,
+                                b.active, b.packets * path_packet_size, b.misses, b.unlit, b.rejected, b.invalid_throughput, b.roulette,
+                                b.continued);
+                        }
+                    }
                     unsigned traced = 0, resolved = 0;
                     for (auto const& detail : done->gpu_details) {
                         if (detail.stage != Stage::Reference && detail.stage != Stage::PathResolve)
@@ -724,6 +753,7 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                 std::cout << std::format("detail_replay integration_ms={} accumulation_ms={}\n", integration, accumulation);
                 for (auto const& [label, ms] : kernel_ms)
                     std::cout << std::format("kernel={} ms={:.4f}\n", label, ms);
+                EXPECT_TRUE(view.capture_linear(replay.output).pixels == control.pixels);
                 options.detailed_gpu = false;
             }
             options.ray_counters = true;
@@ -756,6 +786,12 @@ void lab_pass_costs(LabStudy study, bool wavefront = true) {
                 ASSERT_EQ(plan.path_uses_surface(), !frame.software_primary());
                 ASSERT_EQ(plan.effective.reference_bounces, frame.reference_bounces);
                 ASSERT_EQ(counts[8], width * height);
+                if (wavefront) {
+                    EXPECT_EQ(queue_work[0], counts[8]);
+                    EXPECT_EQ(queue_work[1], counts[9]);
+                    EXPECT_EQ(queue_work[2], counts[10]);
+                    EXPECT_EQ(queue_work[3], counts[12]);
+                }
                 if (frame.software_primary() && frame.reference_bounces == 2) {
                     if (frame.reference_samples_per_frame == 1.F) {
                         ASSERT_EQ(counted.size(), 1U);
