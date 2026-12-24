@@ -12,44 +12,43 @@ explains how the current engine works and where it has limits.
 [Development](DEVELOPMENT.md) covers procedures. Tests and measurements establish
 what works for a particular revision and workload.
 
-| Find | Start here |
-| --- | --- |
-| Product priorities and responsibilities | [Direction](#direction) · [System map](#system-map) |
-| What each system needs and supplies | [System dependencies](#system-dependencies) · [Shared services](#shared-services) · [Content](#content-and-authoring) · [World](#world-evaluation) · [Simulation](#simulation-and-other-domains) · [Images](#rendering-dependencies) · [Hosts](#hosts-and-tools) |
-| What can be shared or must change | [Feedback](#feedback-and-ordering) · [Change impact](#change-impact) · [Dependency checks](#dependency-checks) |
-| What a name means | [Vocabulary](#vocabulary) · [Named systems](#named-systems) · [Engine and hosts](#engine-and-hosts) |
-| What the engine builds on | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts) |
+| Find                                              | Start here                                                                                                                                                                                                                                                                                                                     |
+|---------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Product priorities and responsibilities           | [Direction](#direction) · [System map](#system-map)                                                                                                                                                                                                                                                                            |
+| What each system needs and supplies               | [System dependencies](#system-dependencies) · [Shared services](#shared-services) · [Content](#content-and-authoring) · [World](#world-evaluation) · [Simulation](#simulation-and-other-domains) · [Images](#rendering-dependencies) · [Hosts](#hosts-and-tools)                                                               |
+| What can be shared or must change                 | [Feedback](#feedback-and-ordering) · [Change impact](#change-impact) · [Dependency checks](#dependency-checks)                                                                                                                                                                                                                 |
+| What a name means                                 | [Vocabulary](#vocabulary) · [Named systems](#named-systems) · [Engine and hosts](#engine-and-hosts)                                                                                                                                                                                                                            |
+| What the engine builds on                         | [Core primitives](#core-primitives) · [Information model](#information-model) · [Shared contracts](#shared-contracts)                                                                                                                                                                                                          |
 | Which assumptions an implementation must preserve | [Foundations](#fundamental-models-and-contracts) · [Numbers](#arithmetic-and-error) · [Space](#coordinates-numbers-and-physical-meaning) · [Projection and rays](#projection-coverage-and-rays) · [Sampling](#sampling-and-reconstruction) · [Execution](#machine-and-execution-model) · [Physics and light](#physical-models) |
-| What must survive a handoff | [Data and persistence](#data-and-persistence) · [Time and publication](#time-authority-and-change) · [Conformance](#conformance-and-uncertainty) |
-| How work proceeds or fails | [Execution and memory](#execution-and-memory) · [Blocking and progress](#tasks-progress-and-blocking) · [Failure and recovery](#failure-and-recovery) |
-| What survives GPU work | [Graphics](#graphics) · [Shaders](#shaders-and-pipelines) · [Graph](#render-graph-and-transient-storage) · [Retirement](#recording-submission-and-retirement) · [Recovery](#presentation-and-device-recovery) |
-| How changes reach a view | [Asset processing](#incremental-asset-processing) · [TajsECS](#tajsecs) · [Slow readers](#world-publications-and-slow-readers) · [Temporal history](#history-acceptance-and-publication) |
-| How to trace a guarantee | [Architectural references](#architectural-references) · [Canonical geometry](#canonical-geometry) · [Material replacement](#a-material-changes-twice) · [Widget lifetime](#widget-lifetime-and-layout) |
-| How objects stay connected | [Typed references](#typed-references) · [Editing linked instances](#editing-linked-instances) · [World membership](#world-membership) · [Streaming](#streaming) |
-| What happens to an edit | [Projects and assets](#projects-and-assets) · [Asset ownership](#asset-ownership) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds) |
-| Who owns shared data | [Resources and caches](#resources-and-caches) · [Spatial queries](#spatial-queries-and-acceleration) · [Textures and materials](#texture-and-material-ownership) |
-| Why a change reached a reader | [State and versions](#state-and-versions) · [Dependencies and invalidation](#dependencies-and-invalidation) · [Publishing an edit](#publishing-an-edit) |
-| Who runs a project | [Runtime](#runtime) · [Sessions and Worlds](#sessions-and-worlds) · [Component and system lifecycle](#component-and-system-lifecycle) |
-| What runs while editing | [Authoring](#authoring-and-play) · [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
-| Where to run an experiment | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs and reproduction](#runs-and-reproduction) · [Snapshots and captures](#snapshots-and-captures) |
-| How a World loads | [World partition and level streaming](#world-partition-and-level-streaming) · [Asset streaming](#asset-streaming) · [Texture streaming](#texture-streaming) · [Virtual texturing](#streaming-virtual-texturing) |
-| How to build a landscape | [Terrain](#terrain) · [Foliage and scatter](#foliage-and-scatter) · [Grass and wind](#grass-wind-and-coverage) · [Water](#water) |
-| How outdoor light reaches the camera | [Environment](#environment) · [Celestial lights](#time-of-day-and-celestial-lights) · [Sky](#sky-and-incident-illumination) · [Atmosphere](#atmosphere-and-aerial-perspective) · [Fog and clouds](#fog-haze-and-clouds) |
-| What moves or responds | [Effects](#procedural-generation-and-effects) · [Physics](#physics-and-collision) · [Navigation](#navigation) · [Animation](#animation-and-deformation) · [Audio](#audio) · [Input and scripting](#input-behavior-and-scripting) |
-| How to bring in and edit surfaces | [Native import](#native-import-and-reimport) · [Create a material](#creating-a-native-material) · [Shared material contract](#shared-material-contract) · [Textures](#texture-processing) · [Decals](#decals) |
-| How a surface is evaluated | [Properties](#native-properties) · [Sampling](#addressing-and-reconstruction) · [Coverage](#coverage-before-shading) · [Scattering](#scattering-and-transport-boundary) · [Material checks](#material-qualification-and-open-choices) · [Texture checks](#texture-qualification) |
-| How to explain a frame | [Output and debug views](#output-and-debug-views) · [Profiling](#profiling) · [TajsRT](#tajsrt) · [Virtual shadow maps](#virtual-shadow-maps) |
-| How the editor fits together | [TajsUI](#tajsui) · [Editor terminology](#editor-terminology) · [Windows and docking](#windows-and-docking) · [Specialized editors](#specialized-editors) · [Selection and focus](#selection-and-focus) |
-| Who owns time, poses, terrain, audio or behavior | [Simulation and other domains](#simulation-and-other-domains) |
-| Who decides what gets drawn | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport) |
-| How lighting methods cooperate | [TajsLighting](#tajslighting) · [TajsShadows](#tajsshadows) · [TajsGI](#tajsgi) · [Reconstruction and presentation](#reconstruction-and-presentation) |
-| What a change affects | [Settings](#settings-and-effective-behavior) · [Geometry execution](#geometry-execution) · [Invalidation](#what-changes-invalidate) |
-| How to judge a result | [Qualification](#qualification) · [Design checks](#design-checks) |
-| Which choices remain unsettled | [Open and deferred work](#open-and-deferred-work) |
+| What must survive a handoff                       | [Data and persistence](#data-and-persistence) · [Time and publication](#time-authority-and-change) · [Conformance](#conformance-and-uncertainty)                                                                                                                                                                               |
+| How work proceeds or fails                        | [Execution and memory](#execution-and-memory) · [Blocking and progress](#tasks-progress-and-blocking) · [Failure and recovery](#failure-and-recovery)                                                                                                                                                                          |
+| What survives GPU work                            | [Graphics](#graphics) · [Shaders](#shaders-and-pipelines) · [Graph](#render-graph-and-transient-storage) · [Retirement](#recording-submission-and-retirement) · [Recovery](#presentation-and-device-recovery)                                                                                                                  |
+| How changes reach a view                          | [Asset processing](#incremental-asset-processing) · [TajsECS](#tajsecs) · [Slow readers](#world-publications-and-slow-readers) · [Temporal history](#history-acceptance-and-publication)                                                                                                                                       |
+| How to trace a guarantee                          | [Architectural references](#architectural-references) · [Canonical geometry](#canonical-geometry) · [Material replacement](#a-material-changes-twice) · [Widget lifetime](#widget-lifetime-and-layout)                                                                                                                         |
+| How objects stay connected                        | [Typed references](#typed-references) · [Editing linked instances](#editing-linked-instances) · [World membership](#world-membership) · [Streaming](#streaming)                                                                                                                                                                |
+| What happens to an edit                           | [Projects and assets](#projects-and-assets) · [Asset ownership](#asset-ownership) · [Saving and undo](#saving-and-undo) · [Engine Content](#engine-content) · [Scenes and Worlds](#scenes-and-worlds)                                                                                                                          |
+| Who owns shared data                              | [Resources and caches](#resources-and-caches) · [Spatial queries](#spatial-queries-and-acceleration) · [Textures and materials](#texture-and-material-ownership)                                                                                                                                                               |
+| Why a change reached a reader                     | [State and versions](#state-and-versions) · [Dependencies and invalidation](#dependencies-and-invalidation) · [Publishing an edit](#publishing-an-edit)                                                                                                                                                                        |
+| Who runs a project                                | [Runtime](#runtime) · [Sessions and Worlds](#sessions-and-worlds) · [Component and system lifecycle](#component-and-system-lifecycle)                                                                                                                                                                                          |
+| What runs while editing                           | [Authoring](#authoring-and-play) · [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor)                                                                                                                                                                                                   |
+| Where to run an experiment                        | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs and reproduction](#runs-and-reproduction) · [Snapshots and captures](#snapshots-and-captures)                                                                                        |
+| How a World loads                                 | [World partition and level streaming](#world-partition-and-level-streaming) · [Asset streaming](#asset-streaming) · [Texture streaming](#texture-streaming) · [Virtual texturing](#streaming-virtual-texturing)                                                                                                                |
+| How to build a landscape                          | [Terrain](#terrain) · [Foliage and scatter](#foliage-and-scatter) · [Grass and wind](#grass-wind-and-coverage) · [Water](#water)                                                                                                                                                                                               |
+| How outdoor light reaches the camera              | [Environment](#environment) · [Celestial lights](#time-of-day-and-celestial-lights) · [Sky](#sky-and-incident-illumination) · [Atmosphere](#atmosphere-and-aerial-perspective) · [Fog and clouds](#fog-haze-and-clouds)                                                                                                        |
+| What moves or responds                            | [Effects](#procedural-generation-and-effects) · [Physics](#physics-and-collision) · [Navigation](#navigation) · [Animation](#animation-and-deformation) · [Audio](#audio) · [Input and scripting](#input-behavior-and-scripting)                                                                                               |
+| How to bring in and edit surfaces                 | [Native import](#native-import-and-reimport) · [Create a material](#creating-a-native-material) · [Shared material contract](#shared-material-contract) · [Textures](#texture-processing) · [Decals](#decals)                                                                                                                  |
+| How a surface is evaluated                        | [Properties](#native-properties) · [Sampling](#addressing-and-reconstruction) · [Coverage](#coverage-before-shading) · [Scattering](#scattering-and-transport-boundary) · [Material checks](#material-qualification-and-open-choices) · [Texture checks](#texture-qualification)                                               |
+| How to explain a frame                            | [Output and debug views](#output-and-debug-views) · [Profiling](#profiling) · [TajsRT](#tajsrt) · [Virtual shadow maps](#virtual-shadow-maps)                                                                                                                                                                                  |
+| How the editor fits together                      | [TajsUI](#tajsui) · [Editor terminology](#editor-terminology) · [Windows and docking](#windows-and-docking) · [Specialized editors](#specialized-editors) · [Selection and focus](#selection-and-focus)                                                                                                                        |
+| Who owns time, poses, terrain, audio or behavior  | [Simulation and other domains](#simulation-and-other-domains)                                                                                                                                                                                                                                                                  |
+| Who decides what gets drawn                       | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport)                                                                                                                                                                                                |
+| How lighting methods cooperate                    | [TajsLighting](#tajslighting) · [TajsShadows](#tajsshadows) · [TajsGI](#tajsgi) · [Reconstruction and presentation](#reconstruction-and-presentation)                                                                                                                                                                          |
+| What a change affects                             | [Settings](#settings-and-effective-behavior) · [Geometry execution](#geometry-execution) · [Invalidation](#what-changes-invalidate)                                                                                                                                                                                            |
+| How to judge a result                             | [Qualification](#qualification) · [Design checks](#design-checks)                                                                                                                                                                                                                                                              |
+| Which choices remain unsettled                    | [Open and deferred work](#open-and-deferred-work)                                                                                                                                                                                                                                                                              |
 
 A **contract** is a required guarantee. A **direction** names a destination
-whose implementation can evolve. **Open** identifies a choice still to make.
-**Research** identifies a hypothesis worth testing. A design decision says
+whose implementation can evolve. **Open** identifies a choice still to make. **Research** identifies a hypothesis worth testing. A design decision says
 nothing by itself about availability, correctness or suitability as a default.
 
 When sources disagree, use this page for intent and check current behavior
@@ -58,6 +57,8 @@ research notes, experiments in TajsGodot and closed issues are context.
 Changing an existing guarantee calls for an explicit design decision.
 
 ## Direction
+
+Taj's Engine is not strictly a 3D or game engine. It's a combination of multiple systems and subsystems. It's like a living organism, that grows and adapts, while trying to achieve homeostasis.
 
 - **Make worlds easy to author.** Create a project, import or make assets,
   assemble a Scene, edit a linked source in context, undo, save, reopen and
@@ -78,8 +79,7 @@ Changing an existing guarantee calls for an explicit design decision.
   version of the world. Share definitions first, computation when the question
   matches and storage when interpretation and lifetime permit it.
 - **Keep the target concrete.** Design for Windows 11 x64, C++23, Direct3D 12
-  with the Agility SDK, Slang, a Ryzen 7 5800X (Zen 3) and an 8 GB RX 5700 XT
-  (RDNA1). Use capability checks. The baseline must work without dedicated ray
+  with the Agility SDK, Slang, a Ryzen 7 5800X (Zen 3) and an 8 GB RX 5700 XT (RDNA1). Use capability checks. The baseline must work without dedicated ray
   hardware or mesh shaders. Other devices, APIs and engines can inform research.
   They carry no general compatibility promise.
 - **Keep native data evolvable.** Native formats may break. Preserve project
@@ -94,57 +94,57 @@ Follow [system dependencies](#system-dependencies) across branches to find
 the inputs to a feature or the readers affected by a change.
 
 - **Foundations**
-  - [Models and guarantees](#fundamental-models-and-contracts)
-  - [Arithmetic](#arithmetic-and-error), [coordinates](#coordinates-numbers-and-physical-meaning) and [sampling](#sampling-and-reconstruction)
-  - [Machine and execution model](#machine-and-execution-model)
-  - [Physical models](#physical-models)
-  - [Identity, references and state](#information-model)
-  - [Time, ownership and change](#time-authority-and-change)
-  - [Core primitives](#core-primitives)
+    - [Models and guarantees](#fundamental-models-and-contracts)
+    - [Arithmetic](#arithmetic-and-error), [coordinates](#coordinates-numbers-and-physical-meaning) and [sampling](#sampling-and-reconstruction)
+    - [Machine and execution model](#machine-and-execution-model)
+    - [Physical models](#physical-models)
+    - [Identity, references and state](#information-model)
+    - [Time, ownership and change](#time-authority-and-change)
+    - [Core primitives](#core-primitives)
 - **Shared infrastructure**
-  - Platform, [execution and memory](#execution-and-memory), diagnostics and [recovery](#failure-and-recovery)
-  - [Projects, asset processing and storage](#projects-and-assets), [Engine Content](#engine-content)
-  - [Incremental asset processing](#incremental-asset-processing)
-  - [Graphics](#graphics), [shaders](#shaders-and-pipelines) and [resource management](#resources-and-caches)
-  - [Streaming](#streaming) across Worlds, assets, geometry and textures
-  - [Spatial indexing and queries](#spatial-queries-and-acceleration)
+    - Platform, [execution and memory](#execution-and-memory), diagnostics and [recovery](#failure-and-recovery)
+    - [Projects, asset processing and storage](#projects-and-assets), [Engine Content](#engine-content)
+    - [Incremental asset processing](#incremental-asset-processing)
+    - [Graphics](#graphics), [shaders](#shaders-and-pipelines) and [resource management](#resources-and-caches)
+    - [Streaming](#streaming) across Worlds, assets, geometry and textures
+    - [Spatial indexing and queries](#spatial-queries-and-acceleration)
 - **World**
-  - [Scenes and linked instances](#scenes-and-worlds), [TajsECS](#tajsecs) and [publication](#world-publications-and-slow-readers)
-  - [Data Layers, visibility and cells](#world-membership)
-  - [Runtime, sessions and World systems](#runtime)
-  - [World partition and level streaming](#world-partition-and-level-streaming)
-  - [Simulation](#simulation-and-other-domains) and [Environment](#environment)
+    - [Scenes and linked instances](#scenes-and-worlds), [TajsECS](#tajsecs) and [publication](#world-publications-and-slow-readers)
+    - [Data Layers, visibility and cells](#world-membership)
+    - [Runtime, sessions and World systems](#runtime)
+    - [World partition and level streaming](#world-partition-and-level-streaming)
+    - [Simulation](#simulation-and-other-domains) and [Environment](#environment)
 - **Rendering**
-  - [TajsRenderer, primary visibility and frame planning](#rendering)
-  - [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials)
-  - [Textures](#texture-processing), [streaming virtual texturing](#streaming-virtual-texturing) and [decals](#decals)
-  - [TajsRT](#tajsrt) and [TajsBVH](#acceleration-and-ray-cost)
-  - [TajsLighting](#tajslighting)
-    - Direct lighting, [TajsShadows](#tajsshadows) and [virtual shadow maps](#virtual-shadow-maps)
-    - [TajsGI](#tajsgi) — indirect diffuse and indirect specular
-    - [TajsAO and environment lighting](#light-transport)
-    - [TajsPT and light transport](#light-transport)
-  - [Reconstruction and presentation](#reconstruction-and-presentation)
+    - [TajsRenderer, primary visibility and frame planning](#rendering)
+    - [TajsGeometry](#tajsgeometry) and [TajsMaterials](#tajsmaterials)
+    - [Textures](#texture-processing), [streaming virtual texturing](#streaming-virtual-texturing) and [decals](#decals)
+    - [TajsRT](#tajsrt) and [TajsBVH](#acceleration-and-ray-cost)
+    - [TajsLighting](#tajslighting)
+        - Direct lighting, [TajsShadows](#tajsshadows) and [virtual shadow maps](#virtual-shadow-maps)
+        - [TajsGI](#tajsgi) — indirect diffuse and indirect specular
+        - [TajsAO and environment lighting](#light-transport)
+        - [TajsPT and light transport](#light-transport)
+    - [Reconstruction and presentation](#reconstruction-and-presentation)
 - **[Engine systems](#simulation-and-other-domains)**
-  - [Physics and collision](#physics-and-collision)
-  - [Navigation](#navigation)
-  - [Animation and deformation](#animation-and-deformation)
-  - [Audio](#audio)
-  - [Terrain](#terrain)
-  - [Foliage and scatter](#foliage-and-scatter), including [grass](#grass-wind-and-coverage)
-  - [Sky](#sky-and-incident-illumination), [atmosphere](#atmosphere-and-aerial-perspective) and [fog](#fog-haze-and-clouds)
-  - [Water](#water)
-  - [Procedural generation and effects](#procedural-generation-and-effects)
-  - [Input, behavior and scripting](#input-behavior-and-scripting)
+    - [Physics and collision](#physics-and-collision)
+    - [Navigation](#navigation)
+    - [Animation and deformation](#animation-and-deformation)
+    - [Audio](#audio)
+    - [Terrain](#terrain)
+    - [Foliage and scatter](#foliage-and-scatter), including [grass](#grass-wind-and-coverage)
+    - [Sky](#sky-and-incident-illumination), [atmosphere](#atmosphere-and-aerial-perspective) and [fog](#fog-haze-and-clouds)
+    - [Water](#water)
+    - [Procedural generation and effects](#procedural-generation-and-effects)
+    - [Input, behavior and scripting](#input-behavior-and-scripting)
 - **[TajsUI](#tajsui)** — shared widgets, layout, interaction and drawing
 - **[Editor](#authoring-and-play)**
-  - [Workspace and docking](#windows-and-docking), [specialized editors](#specialized-editors) and viewport tools
-  - [Editor World](#editor-world), [Simulate](#simulate) and [Play in Editor](#play-in-editor)
+    - [Workspace and docking](#windows-and-docking), [specialized editors](#specialized-editors) and viewport tools
+    - [Editor World](#editor-world), [Simulate](#simulate) and [Play in Editor](#play-in-editor)
 - **[Research and qualification](#research-and-comparison)**
-  - [Lab workspace](#lab-workspace), captures and comparisons
-  - [Output and debug views](#output-and-debug-views) and [profiling](#profiling)
-  - [Fixtures and saved experiments](#fixtures-and-experiments)
-  - [References, measurements and design checks](#qualification)
+    - [Lab workspace](#lab-workspace), captures and comparisons
+    - [Output and debug views](#output-and-debug-views) and [profiling](#profiling)
+    - [Fixtures and saved experiments](#fixtures-and-experiments)
+    - [References, measurements and design checks](#qualification)
 
 ### Engine and hosts
 
@@ -152,14 +152,14 @@ The **Engine** supplies operations that work without editor or capture state.
 A **host** chooses what to run and where results go. Several hosts can use
 the same engine services in one process.
 
-| Owner | Responsibility |
-| --- | --- |
-| Core | Reusable mechanisms and value types. Each domain defines which inputs and substitutions are valid. |
-| Platform | Native window lifetime, device input and OS integration. The host chooses which windows to open. |
-| Graphics | Device resources, queues, submission, synchronization and presentation to a surface. |
-| Runtime | The engine services that run Worlds. Projects supply gameplay. |
-| Application | Process entry, mode selection, service composition and translation of command-line requests into engine operations. |
-| Editor | Authoring interactions, windows, tools and workspace layout. The project authoring session validates and commits edits. |
+| Owner       | Responsibility                                                                                                          |
+|-------------|-------------------------------------------------------------------------------------------------------------------------|
+| Core        | Reusable mechanisms and value types. Each domain defines which inputs and substitutions are valid.                      |
+| Platform    | Native window lifetime, device input and OS integration. The host chooses which windows to open.                        |
+| Graphics    | Device resources, queues, submission, synchronization and presentation to a surface.                                    |
+| Runtime     | The engine services that run Worlds. Projects supply gameplay.                                                          |
+| Application | Process entry, mode selection, service composition and translation of command-line requests into engine operations.     |
+| Editor      | Authoring interactions, windows, tools and workspace layout. The project authoring session validates and commits edits. |
 
 For example, the Editor chooses which viewport displays a Scene. TajsRenderer
 produces the image. TajsUI arranges it alongside controls. Graphics submits
@@ -183,144 +183,143 @@ These names identify systems and their responsibilities. An experiment
 identifies the techniques that actually ran within each system. For example,
 TajsShadows can use shadow maps, ray queries or a combination of the two.
 
-| Name | What it refers to |
-| --- | --- |
-| [Graphics](#graphics) | The shared device foundation for resources, binding, execution, synchronization, instrumentation and presentation. |
-| [TajsECS](#tajsecs) | Live entities, components, relationships, queries and controlled access within a World. |
-| [TajsUI](#tajsui) | The UI framework shared by editor and runtime hosts. |
-| [TajsRenderer](#rendering) | The renderer that plans and executes work for a view. |
-| [TajsGeometry](#tajsgeometry) | The primary geometry system, including virtualized detail and reader-specific representations. |
-| [TajsMaterials](#tajsmaterials) | Material definitions, signal interpretation and surface evaluation. |
-| [TajsRT](#tajsrt) | Software ray queries, including hit and visibility results over a declared population. |
-| [TajsBVH](#acceleration-and-ray-cost) | Bounding volume hierarchies and the algorithms that build, update and traverse them. |
-| [TajsLighting](#tajslighting) | The common lighting framework. It defines what each contribution means and how methods combine to produce illumination. |
-| [TajsShadows](#tajsshadows) | Visibility and transmittance along lighting connections, including shadows from directional and local lights. |
-| [TajsGI](#tajsgi) | The branch of TajsLighting covering indirect diffuse and indirect specular illumination. |
-| [TajsAO](#light-transport) | Ambient occlusion for a declared unresolved ambient term. |
-| [TajsPT](#light-transport) | Path integration shared by interactive rendering and Path Reference. One integrator can estimate several lighting contributions. |
-| [TajsScaler](#reconstruction-and-presentation) | Provisional name for scaling research. Identify the actual reconstruction technique in results. |
+| Name                                           | What it refers to                                                                                                                |
+|------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
+| [Graphics](#graphics)                          | The shared device foundation for resources, binding, execution, synchronization, instrumentation and presentation.               |
+| [TajsECS](#tajsecs)                            | Live entities, components, relationships, queries and controlled access within a World.                                          |
+| [TajsUI](#tajsui)                              | The UI framework shared by editor and runtime hosts.                                                                             |
+| [TajsRenderer](#rendering)                     | The renderer that plans and executes work for a view.                                                                            |
+| [TajsGeometry](#tajsgeometry)                  | The primary geometry system, including virtualized detail and reader-specific representations.                                   |
+| [TajsMaterials](#tajsmaterials)                | Material definitions, signal interpretation and surface evaluation.                                                              |
+| [TajsRT](#tajsrt)                              | Software ray queries, including hit and visibility results over a declared population.                                           |
+| [TajsBVH](#acceleration-and-ray-cost)          | Bounding volume hierarchies and the algorithms that build, update and traverse them.                                             |
+| [TajsLighting](#tajslighting)                  | The common lighting framework. It defines what each contribution means and how methods combine to produce illumination.          |
+| [TajsShadows](#tajsshadows)                    | Visibility and transmittance along lighting connections, including shadows from directional and local lights.                    |
+| [TajsGI](#tajsgi)                              | The branch of TajsLighting covering indirect diffuse and indirect specular illumination.                                         |
+| [TajsAO](#light-transport)                     | Ambient occlusion for a declared unresolved ambient term.                                                                        |
+| [TajsPT](#light-transport)                     | Path integration shared by interactive rendering and Path Reference. One integrator can estimate several lighting contributions. |
+| [TajsScaler](#reconstruction-and-presentation) | Provisional name for scaling research. Identify the actual reconstruction technique in results.                                  |
 
 ### Authored and live state
 
-| Term | Meaning |
-| --- | --- |
-| **Project** | The authoring boundary for content roots, catalog, project settings and optional startup Scene. |
-| **Catalog** | The authoritative inventory of saved assets, paths, references, revisions and dependencies in a project. The authoring session overlays unsaved changes for editor tools. |
-| **Asset** | A persistently identified item. A virtual path locates it in a content library. A rename or move preserves its identity. |
-| **Source file / imported asset / native asset** | A source file supplies input to an importer. Imported describes how an asset originated. Native describes its TajsEngine representation. An imported mesh can be a native asset. |
-| **Engine Content** | The engine's read-only asset library. Projects can reference its assets directly or duplicate them into editable project content. |
-| **Scene** | One reusable authored hierarchy. Startup, independently openable and linked are roles of the same asset. Level, Composition, prefab and Blueprint do not name separate native hierarchy types. |
-| **Project authoring session** | The authority for edits, transactions, saved baselines and Undo and Redo across the open project. |
-| **Document** | The editable state of an asset or settings in the authoring session. Opening another editor on it shares the same document. |
-| **Saved state / working state** | The last successfully saved contents and the current editable contents. A new document can have working state before its first save. |
-| **Edit target / transaction** | The edit target is the document or project content the author is changing. A transaction groups all changes from one action, including changes to other documents. |
-| **Undo scope** | The context used to choose a transaction from the shared history. Any affected document can request Undo or Redo of the whole action. |
-| **Entity / component** | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy. |
-| **Placement / linked instance** | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct. |
-| **Material instance** | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement. |
-| **Runtime** | The part of the engine that runs Worlds and executes project behavior. |
-| **Runtime session** | One run of an activity such as Play or Simulate. It owns the lifetime of one or more Worlds. |
-| **World** | An independent set of live entities, systems, time and simulation state. Nested Scenes and loaded cells participate in their containing World. |
-| **Behavior component / World system** | A behavior component acts on behalf of an entity. A World system coordinates work across the World and can outlive individual entities. |
-| **Editor World** | The Scene's working state evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped. |
-| **Simulate** | Run animation and physics in an isolated session with the editor camera and inspection tools. Gameplay stays off. |
-| **Play / PIE** | Play in Editor starts a fresh session in the editor window from the chosen Scene's working state, including unsaved edits. Gameplay, animation and physics run in isolation from authoring. |
-| **Player / observer** | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player. |
-| **Cell** | A spatial unit for streaming parts of a World. An author need not split a Scene along cell boundaries. |
-| [World partition / level streaming](#world-partition-and-level-streaming) | Partition organizes spatial membership. Level streaming requests or releases a region or Scene placement within the World. |
-| [Scatter / foliage / grass](#foliage-and-scatter) | Scatter places repeated objects. Foliage applies that to vegetation. Grass describes dense ground cover that can be edited in patches. |
-| [Effect](#procedural-generation-and-effects) | A Scene process that produces a visual result over time, such as a particle emitter. |
-| [Environment](#environment) | The World's outdoor conditions, including time of day, celestial sources, sky and atmosphere. |
-| **Streaming source** | A requester that specifies the region and services it needs, such as a player needing collision or a camera needing visible surfaces. |
-| **Data Layer** | A named group whose activation controls participation in a World independently of where its members are placed. |
-| **TajsEngineLab / Lab workspace** | TajsEngineLab is an authored project. The Lab workspace is a layout for comparison tools in any project. |
-| **Fixture** | An asset defining a repeatable test case, its inputs, conditions and expected observations. |
-| **Experiment** | An asset defining what to run, measure and compare on a Fixture or Scene. A benchmark is an Experiment configured to measure performance. |
-| **Run** | One execution of an Experiment or an unsaved setup, with its actual inputs, measurements and results. |
-| **Viewport snapshot / capture set** | A viewport snapshot saves one image. A capture set records several requested outputs and the conditions used to produce them. |
+| Term                                                                      | Meaning                                                                                                                                                                                        |
+|---------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Project**                                                               | The authoring boundary for content roots, catalog, project settings and optional startup Scene.                                                                                                |
+| **Catalog**                                                               | The authoritative inventory of saved assets, paths, references, revisions and dependencies in a project. The authoring session overlays unsaved changes for editor tools.                      |
+| **Asset**                                                                 | A persistently identified item. A virtual path locates it in a content library. A rename or move preserves its identity.                                                                       |
+| **Source file / imported asset / native asset**                           | A source file supplies input to an importer. Imported describes how an asset originated. Native describes its TajsEngine representation. An imported mesh can be a native asset.               |
+| **Engine Content**                                                        | The engine's read-only asset library. Projects can reference its assets directly or duplicate them into editable project content.                                                              |
+| **Scene**                                                                 | One reusable authored hierarchy. Startup, independently openable and linked are roles of the same asset. Level, Composition, prefab and Blueprint do not name separate native hierarchy types. |
+| **Project authoring session**                                             | The authority for edits, transactions, saved baselines and Undo and Redo across the open project.                                                                                              |
+| **Document**                                                              | The editable state of an asset or settings in the authoring session. Opening another editor on it shares the same document.                                                                    |
+| **Saved state / working state**                                           | The last successfully saved contents and the current editable contents. A new document can have working state before its first save.                                                           |
+| **Edit target / transaction**                                             | The edit target is the document or project content the author is changing. A transaction groups all changes from one action, including changes to other documents.                             |
+| **Undo scope**                                                            | The context used to choose a transaction from the shared history. Any affected document can request Undo or Redo of the whole action.                                                          |
+| **Entity / component**                                                    | An entity is an object in a hierarchy. Components give it data and capabilities. An object in the UI refers to an entity, with no second actor hierarchy.                                      |
+| **Placement / linked instance**                                           | A placement locates a use of an asset. A linked Scene instance is a placement with a source Scene and local overrides. Two uses of one source remain distinct.                                 |
+| **Material instance**                                                     | An asset that inherits a material or another material instance and overrides selected properties. Its inheritance chain is independent of Scene placement.                                     |
+| **Runtime**                                                               | The part of the engine that runs Worlds and executes project behavior.                                                                                                                         |
+| **Runtime session**                                                       | One run of an activity such as Play or Simulate. It owns the lifetime of one or more Worlds.                                                                                                   |
+| **World**                                                                 | An independent set of live entities, systems, time and simulation state. Nested Scenes and loaded cells participate in their containing World.                                                 |
+| **Behavior component / World system**                                     | A behavior component acts on behalf of an entity. A World system coordinates work across the World and can outlive individual entities.                                                        |
+| **Editor World**                                                          | The Scene's working state evaluated for editing. Selected systems can advance in preview while ordinary animation playback, physics and gameplay remain stopped.                               |
+| **Simulate**                                                              | Run animation and physics in an isolated session with the editor camera and inspection tools. Gameplay stays off.                                                                              |
+| **Play / PIE**                                                            | Play in Editor starts a fresh session in the editor window from the chosen Scene's working state, including unsaved edits. Gameplay, animation and physics run in isolation from authoring.    |
+| **Player / observer**                                                     | The player remains controllable in gameplay. An observer can inspect the same World through an independent camera. A Play session can have an observer without a player.                       |
+| **Cell**                                                                  | A spatial unit for streaming parts of a World. An author need not split a Scene along cell boundaries.                                                                                         |
+| [World partition / level streaming](#world-partition-and-level-streaming) | Partition organizes spatial membership. Level streaming requests or releases a region or Scene placement within the World.                                                                     |
+| [Scatter / foliage / grass](#foliage-and-scatter)                         | Scatter places repeated objects. Foliage applies that to vegetation. Grass describes dense ground cover that can be edited in patches.                                                         |
+| [Effect](#procedural-generation-and-effects)                              | A Scene process that produces a visual result over time, such as a particle emitter.                                                                                                           |
+| [Environment](#environment)                                               | The World's outdoor conditions, including time of day, celestial sources, sky and atmosphere.                                                                                                  |
+| **Streaming source**                                                      | A requester that specifies the region and services it needs, such as a player needing collision or a camera needing visible surfaces.                                                          |
+| **Data Layer**                                                            | A named group whose activation controls participation in a World independently of where its members are placed.                                                                                |
+| **TajsEngineLab / Lab workspace**                                         | TajsEngineLab is an authored project. The Lab workspace is a layout for comparison tools in any project.                                                                                       |
+| **Fixture**                                                               | An asset defining a repeatable test case, its inputs, conditions and expected observations.                                                                                                    |
+| **Experiment**                                                            | An asset defining what to run, measure and compare on a Fixture or Scene. A benchmark is an Experiment configured to measure performance.                                                      |
+| **Run**                                                                   | One execution of an Experiment or an unsaved setup, with its actual inputs, measurements and results.                                                                                          |
+| **Viewport snapshot / capture set**                                       | A viewport snapshot saves one image. A capture set records several requested outputs and the conditions used to produce them.                                                                  |
 
 ### Editor terminology
 
-| Term | Meaning |
-| --- | --- |
-| **Workspace / layout** | The workspace is the author's working environment across all editor windows. Its layout describes where editors, panels and tabs sit. |
-| **Native window / editor window** | A native window is an OS window managed through Platform. An editor window hosts part of the workspace in a native window. |
-| **Widget / panel / tab** | A widget is a TajsUI element. A panel groups tools for a task. A tab brings a panel or editor to the front of a group. |
-| **Specialized editor** | The tools and layout for working on a particular kind of content, such as a Scene or material. Closing its tab can leave the document open. |
-| **Inspector** | A panel for inspecting and editing the properties of the current target in its editor. |
-| **Viewport / camera** | A viewport presents an interactive rendered view of a World. Its navigation camera can be independent of an authored Camera component. |
-| **Selection / focus** | Selection identifies the items being inspected or manipulated. Focus determines which control receives keyboard input. Neither by itself changes authored content. |
+| Term                              | Meaning                                                                                                                                                            |
+|-----------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Workspace / layout**            | The workspace is the author's working environment across all editor windows. Its layout describes where editors, panels and tabs sit.                              |
+| **Native window / editor window** | A native window is an OS window managed through Platform. An editor window hosts part of the workspace in a native window.                                         |
+| **Widget / panel / tab**          | A widget is a TajsUI element. A panel groups tools for a task. A tab brings a panel or editor to the front of a group.                                             |
+| **Specialized editor**            | The tools and layout for working on a particular kind of content, such as a Scene or material. Closing its tab can leave the document open.                        |
+| **Inspector**                     | A panel for inspecting and editing the properties of the current target in its editor.                                                                             |
+| **Viewport / camera**             | A viewport presents an interactive rendered view of a World. Its navigation camera can be independent of an authored Camera component.                             |
+| **Selection / focus**             | Selection identifies the items being inspected or manipulated. Focus determines which control receives keyboard input. Neither by itself changes authored content. |
 
-Use the content name on the tab and the editor name for the tool. Opening
-**BrushedMetal** opens the **Material Editor**. A document view is an
+Use the content name on the tab and the editor name for the tool. Opening **BrushedMetal** opens the **Material Editor**. A document view is an
 internal term for one presentation of the document, including its local UI
 state. The preview viewport is one part of that presentation.
 
 ### Data and execution
 
-| Term | Meaning |
-| --- | --- |
-| **Identity / version / revision** | Identity says which thing. A version identifies a particular state. A revision tracks change within an owner's history. Its number has meaning only in that scope. |
-| **Reference / resolution** | A reference names a target and the type expected there. Resolution checks what the target means in a specified context and whether it is available. |
-| **Scene binding** | An authored assignment connecting a declared input to a target. The Scene that makes the assignment owns it. |
-| **Owner** | The authority that can accept a change and publish the result. A worker or device performing computation does not thereby acquire that authority. |
-| **Handle / generation** | A handle locates a live object in a particular owner. A generation distinguishes successive lifetimes of an owner or slot. Persist durable IDs and resolve them in the destination. |
-| **Source / provenance** | Name the source boundary, such as a file, imported primitive or evaluated mesh. Provenance records the derivation and any lost correspondence. |
-| **Product / cook / derived data cache (DDC)** | A product is a named result with dependencies, from a cooked texture to a frame's depth buffer. Cooking builds a usable representation from source data. The DDC stores regenerable build products. |
-| **Resource / backing** | A resource is a usable allocation or object such as a GPU texture. Backing is the storage that supports it. Several readers or logical products can share backing. |
-| **Snapshot / publication** | A snapshot is a coherent, immutable observation of state. Publication makes a complete version available to its readers. A delta requires a known baseline. |
-| **Render view / frame** | A render view identifies one observation and its history across frames. A frame is one rendering of that view. A headless run can render without a viewport or window. |
-| **FramePlan / render graph** | The plan identifies required products and effective providers for a frame. The render graph orders the work and manages execution dependencies. |
-| **Consumer / reader / provider** | A consumer asks for a result. A reader uses a particular product. A provider implements the method that produces it. One system can play several roles. |
-| [Execution domain](#execution-and-memory) | The authority and access rules for a set of mutable state. A thread or worker is one way to carry out that work. |
-| [Borrow](#queries-and-borrowing) | Temporary permission to access a value or range within a defined scope. |
-| [Lifetime claim](#recording-submission-and-retirement) | An outstanding use that prevents release or unsafe reuse of the named generation. |
-| [Operation and result status](#failure-and-recovery) | What happened to the work and what a particular reader can still use are separate observations. |
-| **Demand / admission / residency** | Demand states what readers want. Admission decides what can be funded. Residency describes the backing available for use. A request or pending upload proves neither availability nor use. |
-| **Streaming** | Bringing data into use and releasing it as demand changes. World, asset, geometry and texture streaming have different units of work and criteria for readiness. |
-| [Output / debug view](#output-and-debug-views) | An output has a defined numeric or categorical meaning. A debug view makes a result or diagnostic visible. |
-| **Retirement** | A superseded resource remains protected until its final readers and submitted work are finished. A logical eviction can precede physical release. |
-| **Requested / effective** | Requested records intent. Effective identifies the resolved behavior and the reason for any difference. Execution evidence shows what actually ran. |
+| Term                                                   | Meaning                                                                                                                                                                                             |
+|--------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Identity / version / revision**                      | Identity says which thing. A version identifies a particular state. A revision tracks change within an owner's history. Its number has meaning only in that scope.                                  |
+| **Reference / resolution**                             | A reference names a target and the type expected there. Resolution checks what the target means in a specified context and whether it is available.                                                 |
+| **Scene binding**                                      | An authored assignment connecting a declared input to a target. The Scene that makes the assignment owns it.                                                                                        |
+| **Owner**                                              | The authority that can accept a change and publish the result. A worker or device performing computation does not thereby acquire that authority.                                                   |
+| **Handle / generation**                                | A handle locates a live object in a particular owner. A generation distinguishes successive lifetimes of an owner or slot. Persist durable IDs and resolve them in the destination.                 |
+| **Source / provenance**                                | Name the source boundary, such as a file, imported primitive or evaluated mesh. Provenance records the derivation and any lost correspondence.                                                      |
+| **Product / cook / derived data cache (DDC)**          | A product is a named result with dependencies, from a cooked texture to a frame's depth buffer. Cooking builds a usable representation from source data. The DDC stores regenerable build products. |
+| **Resource / backing**                                 | A resource is a usable allocation or object such as a GPU texture. Backing is the storage that supports it. Several readers or logical products can share backing.                                  |
+| **Snapshot / publication**                             | A snapshot is a coherent, immutable observation of state. Publication makes a complete version available to its readers. A delta requires a known baseline.                                         |
+| **Render view / frame**                                | A render view identifies one observation and its history across frames. A frame is one rendering of that view. A headless run can render without a viewport or window.                              |
+| **FramePlan / render graph**                           | The plan identifies required products and effective providers for a frame. The render graph orders the work and manages execution dependencies.                                                     |
+| **Consumer / reader / provider**                       | A consumer asks for a result. A reader uses a particular product. A provider implements the method that produces it. One system can play several roles.                                             |
+| [Execution domain](#execution-and-memory)              | The authority and access rules for a set of mutable state. A thread or worker is one way to carry out that work.                                                                                    |
+| [Borrow](#queries-and-borrowing)                       | Temporary permission to access a value or range within a defined scope.                                                                                                                             |
+| [Lifetime claim](#recording-submission-and-retirement) | An outstanding use that prevents release or unsafe reuse of the named generation.                                                                                                                   |
+| [Operation and result status](#failure-and-recovery)   | What happened to the work and what a particular reader can still use are separate observations.                                                                                                     |
+| **Demand / admission / residency**                     | Demand states what readers want. Admission decides what can be funded. Residency describes the backing available for use. A request or pending upload proves neither availability nor use.          |
+| **Streaming**                                          | Bringing data into use and releasing it as demand changes. World, asset, geometry and texture streaming have different units of work and criteria for readiness.                                    |
+| [Output / debug view](#output-and-debug-views)         | An output has a defined numeric or categorical meaning. A debug view makes a result or diagnostic visible.                                                                                          |
+| **Retirement**                                         | A superseded resource remains protected until its final readers and submitted work are finished. A logical eviction can precede physical release.                                                   |
+| **Requested / effective**                              | Requested records intent. Effective identifies the resolved behavior and the reason for any difference. Execution evidence shows what actually ran.                                                 |
 
 ### Geometry and image formation
 
-| Term | Meaning |
-| --- | --- |
-| **Evaluated surface** | A placed section at a specified World revision and pose, including its material binding and applicable deformation. |
-| **Source geometry** | The geometry a product derives from. Name the stage and revision, such as an imported mesh before simplification or a surface after deformation. Exactness refers to that named input. |
-| **Proxy** | A substitute representation with a stated approximation and limits, such as a coarse mesh covering a region while finer pages load. |
-| [Native mesh](#canonical-geometry) | The editable definition of supported topology, attributes, assignments and deformation inputs. A raster vertex or cluster represents one use of that definition. |
-| **Canonical geometry** | The geometry a producer owns as its authoritative definition. For a native mesh this includes point and corner identity. For terrain it can be an editable recipe. |
-| **Bind pose / morph target** | The bind pose relates undeformed mesh points to their joints. A morph target supplies attribute changes relative to a named base. A pose specifies the joint transforms and morph weights to evaluate. |
-| **Fallback** | An alternative used when the requested result cannot be supplied. A geometry fallback can use an exact retained mesh or an acceptable proxy. Report which was used and why. |
-| **Representation** | A physical form serving a reader, such as indexed streams, cluster pages, ray acceleration input or a collision shape. |
-| **Cluster / page / cut** | A cluster groups geometry for processing. A page groups data for transfer and residency. A cut selects hierarchy elements that together represent the required surface. |
-| **LOD / residency / winner** | Level of detail describes a representation's fidelity. Resident alternatives are available to choose from. The winner is the representation that actually supplied a sample. |
-| **Correspondence** | The mapping between a result and a named input. Object identity, section identity and a known original face are distinct claims. |
-| **Source triangle / source face** | A source triangle belongs to a named section before reordering or simplification. A source face is the boundary supplied by the producer. Two triangles can come from one quad. Recover the face through the recorded mapping. |
-| **Exact / approximate / incomplete** | Exact names a reference and its numeric conventions. Approximate permits stated error. Incomplete means required coverage or evidence is missing. A proven miss differs from an unknown answer. |
-| **Coverage / visibility / transmittance** | Coverage decides participation at a sample. Visibility asks whether a connection is blocked. Transmittance measures how much passes along it. |
-| **Signal / binding / resident view** | A signal is a typed property. A binding supplies its producer and mapping. A resident texture view exposes available levels of a particular cooked product. |
-| [Decal](#decals) | A material layer applied to selected receivers by projection or an authored overlay. |
-| [Mip / tile / SVT](#streaming-virtual-texturing) | A mip is a resolution level. A tile covers part of a level. Streaming virtual texturing retrieves tiles of cooked content on demand. |
-| [Virtual shadow map (VSM)](#virtual-shadow-maps) | A paged light-space representation generated from casters for shadow queries. Here VSM always means virtual shadow map. |
-| **Contribution / estimator / output** | A contribution is a physical term. An estimator computes it. An output exposes a result for viewing or measurement. |
-| **Method / technique / composition** | A method is a way to obtain a result. It can use one technique or a composition of cooperating techniques. A provider implements that method. |
-| **Render pipeline / pass** | A render pipeline describes the operations that produce a rendered result. A pass is a unit of work scheduled by the render graph. A graphics or compute pipeline state object configures device execution. |
-| **Baseline / reference / qualified** | A baseline is a named comparison. A reference supplies an expected answer within stated limits. Qualified describes a tested claim for a specified scope. |
+| Term                                             | Meaning                                                                                                                                                                                                                        |
+|--------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Evaluated surface**                            | A placed section at a specified World revision and pose, including its material binding and applicable deformation.                                                                                                            |
+| **Source geometry**                              | The geometry a product derives from. Name the stage and revision, such as an imported mesh before simplification or a surface after deformation. Exactness refers to that named input.                                         |
+| **Proxy**                                        | A substitute representation with a stated approximation and limits, such as a coarse mesh covering a region while finer pages load.                                                                                            |
+| [Native mesh](#canonical-geometry)               | The editable definition of supported topology, attributes, assignments and deformation inputs. A raster vertex or cluster represents one use of that definition.                                                               |
+| **Canonical geometry**                           | The geometry a producer owns as its authoritative definition. For a native mesh this includes point and corner identity. For terrain it can be an editable recipe.                                                             |
+| **Bind pose / morph target**                     | The bind pose relates undeformed mesh points to their joints. A morph target supplies attribute changes relative to a named base. A pose specifies the joint transforms and morph weights to evaluate.                         |
+| **Fallback**                                     | An alternative used when the requested result cannot be supplied. A geometry fallback can use an exact retained mesh or an acceptable proxy. Report which was used and why.                                                    |
+| **Representation**                               | A physical form serving a reader, such as indexed streams, cluster pages, ray acceleration input or a collision shape.                                                                                                         |
+| **Cluster / page / cut**                         | A cluster groups geometry for processing. A page groups data for transfer and residency. A cut selects hierarchy elements that together represent the required surface.                                                        |
+| **LOD / residency / winner**                     | Level of detail describes a representation's fidelity. Resident alternatives are available to choose from. The winner is the representation that actually supplied a sample.                                                   |
+| **Correspondence**                               | The mapping between a result and a named input. Object identity, section identity and a known original face are distinct claims.                                                                                               |
+| **Source triangle / source face**                | A source triangle belongs to a named section before reordering or simplification. A source face is the boundary supplied by the producer. Two triangles can come from one quad. Recover the face through the recorded mapping. |
+| **Exact / approximate / incomplete**             | Exact names a reference and its numeric conventions. Approximate permits stated error. Incomplete means required coverage or evidence is missing. A proven miss differs from an unknown answer.                                |
+| **Coverage / visibility / transmittance**        | Coverage decides participation at a sample. Visibility asks whether a connection is blocked. Transmittance measures how much passes along it.                                                                                  |
+| **Signal / binding / resident view**             | A signal is a typed property. A binding supplies its producer and mapping. A resident texture view exposes available levels of a particular cooked product.                                                                    |
+| [Decal](#decals)                                 | A material layer applied to selected receivers by projection or an authored overlay.                                                                                                                                           |
+| [Mip / tile / SVT](#streaming-virtual-texturing) | A mip is a resolution level. A tile covers part of a level. Streaming virtual texturing retrieves tiles of cooked content on demand.                                                                                           |
+| [Virtual shadow map (VSM)](#virtual-shadow-maps) | A paged light-space representation generated from casters for shadow queries. Here VSM always means virtual shadow map.                                                                                                        |
+| **Contribution / estimator / output**            | A contribution is a physical term. An estimator computes it. An output exposes a result for viewing or measurement.                                                                                                            |
+| **Method / technique / composition**             | A method is a way to obtain a result. It can use one technique or a composition of cooperating techniques. A provider implements that method.                                                                                  |
+| **Render pipeline / pass**                       | A render pipeline describes the operations that produce a rendered result. A pass is a unit of work scheduled by the render graph. A graphics or compute pipeline state object configures device execution.                    |
+| **Baseline / reference / qualified**             | A baseline is a named comparison. A reference supplies an expected answer within stated limits. Qualified describes a tested claim for a specified scope.                                                                      |
 
 ## Fundamental models and contracts
 
 Two questions come before choosing an algorithm. What do we mean to
 represent? What can another system rely on when it uses the result?
 
-| Foundation | S0 · Model or assumption | S1 · Guarantee at an engine boundary |
-| --- | --- | --- |
-| Mathematics | Ideal quantities, discrete decisions and finite approximations | State the domain, representation and error that can change a decision. |
-| Machine | Finite storage, parallel execution and asynchronous devices | State who can access which bytes, in what order and until when. |
-| Physics | A chosen model of motion, contact, light or another phenomenon | Name the quantities, units, simplifications and range where the model applies. |
-| Information | Identity, relationships, state and change over time | Establish which version was observed, who can replace it and what remains valid. |
-| Product intent | An authoring task or research question | Identify the observable outcome, acceptable degradation and evidence needed to trust it. |
+| Foundation     | S0 · Model or assumption                                       | S1 · Guarantee at an engine boundary                                                     |
+|----------------|----------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| Mathematics    | Ideal quantities, discrete decisions and finite approximations | State the domain, representation and error that can change a decision.                   |
+| Machine        | Finite storage, parallel execution and asynchronous devices    | State who can access which bytes, in what order and until when.                          |
+| Physics        | A chosen model of motion, contact, light or another phenomenon | Name the quantities, units, simplifications and range where the model applies.           |
+| Information    | Identity, relationships, state and change over time            | Establish which version was observed, who can replace it and what remains valid.         |
+| Product intent | An authoring task or research question                         | Identify the observable outcome, acceptable degradation and evidence needed to trust it. |
 
 S0 and S1 describe reasoning and obligations. The [system map](#system-map)
 locates the owners. The [reference hierarchy](#reference-hierarchy) tests
@@ -356,23 +355,23 @@ These are the low-level facilities that the rest of the engine can rely on.
 Use standard, platform or library implementations where they fit. This list
 does not prescribe a directory layout or require a custom implementation.
 
-| Facility | What it provides | Where its responsibility ends |
-| --- | --- | --- |
-| Platform | Native windows, input and device discovery, clocks, files and OS services | The host decides which window or view receives an action. Graphics owns GPU operations. |
-| Memory | Allocation, arenas, pools, alignment, usage tracking and budget enforcement | Domains define valid substitutions. Shared resource management decides which backing to retain. |
-| Execution | Jobs, worker pools, task dependencies, priorities and cancellation | The submitting owner decides whether to publish a result. |
-| Synchronization | Atomics, locks, events, queues and completion fences | A fence can establish completion. The reader still checks success and the relevant revision. |
-| Containers | Arrays, maps, sets, sparse storage and bitsets | Storage order carries no implied simulation or drawing order. |
-| Types | Numeric types, typed IDs and handles, optional values and results | Each owner defines identity scope, validity and missing-value behavior. |
-| Mathematics | Vectors, matrices, transforms, bounds and intersection primitives | Callers specify coordinate frames, units and required precision. |
-| Hashing | Content digests, identity hashing and cache key construction | A product owner declares every input that can change the result. |
-| Strings and paths | Encoding, formatting, interning and filesystem path operations | The catalog owns virtual paths and asset identity. |
-| Events | Dispatch, subscriptions, messaging and listener lifetime | Domains define event meaning and required ordering. |
-| Diagnostics | Logging, assertions, error reporting and crash context | The owner explains the failure and available recovery. |
-| Profiling | CPU scopes, GPU timestamps via Graphics, memory statistics and correlation IDs | A measurement needs a workload, interval and interpretation. |
-| Configuration | Typed values, defaults, validation and reporting of value sources | Each settings owner defines scope, precedence and permitted overrides. |
-| Serialization | Binary and structured encodings, schema representation and validation | Projects and domains own durable formats and transaction rules. |
-| Reflection | Type and property metadata, registration and lookup | Components and assets define legal operations. Editors choose how to present them. |
+| Facility          | What it provides                                                               | Where its responsibility ends                                                                   |
+|-------------------|--------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
+| Platform          | Native windows, input and device discovery, clocks, files and OS services      | The host decides which window or view receives an action. Graphics owns GPU operations.         |
+| Memory            | Allocation, arenas, pools, alignment, usage tracking and budget enforcement    | Domains define valid substitutions. Shared resource management decides which backing to retain. |
+| Execution         | Jobs, worker pools, task dependencies, priorities and cancellation             | The submitting owner decides whether to publish a result.                                       |
+| Synchronization   | Atomics, locks, events, queues and completion fences                           | A fence can establish completion. The reader still checks success and the relevant revision.    |
+| Containers        | Arrays, maps, sets, sparse storage and bitsets                                 | Storage order carries no implied simulation or drawing order.                                   |
+| Types             | Numeric types, typed IDs and handles, optional values and results              | Each owner defines identity scope, validity and missing-value behavior.                         |
+| Mathematics       | Vectors, matrices, transforms, bounds and intersection primitives              | Callers specify coordinate frames, units and required precision.                                |
+| Hashing           | Content digests, identity hashing and cache key construction                   | A product owner declares every input that can change the result.                                |
+| Strings and paths | Encoding, formatting, interning and filesystem path operations                 | The catalog owns virtual paths and asset identity.                                              |
+| Events            | Dispatch, subscriptions, messaging and listener lifetime                       | Domains define event meaning and required ordering.                                             |
+| Diagnostics       | Logging, assertions, error reporting and crash context                         | The owner explains the failure and available recovery.                                          |
+| Profiling         | CPU scopes, GPU timestamps via Graphics, memory statistics and correlation IDs | A measurement needs a workload, interval and interpretation.                                    |
+| Configuration     | Typed values, defaults, validation and reporting of value sources              | Each settings owner defines scope, precedence and permitted overrides.                          |
+| Serialization     | Binary and structured encodings, schema representation and validation          | Projects and domains own durable formats and transaction rules.                                 |
+| Reflection        | Type and property metadata, registration and lookup                            | Components and assets define legal operations. Editors choose how to present them.              |
 
 Keep dependencies pointing toward the reusable mechanism. For example, a
 scheduler can prioritize a job with a deadline without knowing what a shadow
@@ -387,13 +386,13 @@ Place the same lamp twice in a room. Both bulbs come from one authored
 entity. The room has two distinct bulbs. Opening Play gives each bulb a
 live counterpart that can change independently of the editor.
 
-| What needs identifying | What distinguishes it |
-| --- | --- |
-| Asset | Its persistent ID in the project or Engine Content catalog |
-| Authored entity | Its owning Scene and persistent entity ID |
-| Member of a linked Scene | The containing Scene, placement and ordered path of source Scene and entity IDs through nested placements |
-| Live entity | The World lifetime and the entity's current handle and generation |
-| Evaluated surface | The live placement and section at a specified state and pose. A page or draw index can change while the section remains the same. |
+| What needs identifying   | What distinguishes it                                                                                                             |
+|--------------------------|-----------------------------------------------------------------------------------------------------------------------------------|
+| Asset                    | Its persistent ID in the project or Engine Content catalog                                                                        |
+| Authored entity          | Its owning Scene and persistent entity ID                                                                                         |
+| Member of a linked Scene | The containing Scene, placement and ordered path of source Scene and entity IDs through nested placements                         |
+| Live entity              | The World lifetime and the entity's current handle and generation                                                                 |
+| Evaluated surface        | The live placement and section at a specified state and pose. A page or draw index can change while the section remains the same. |
 
 Preserve authored identities through moves, renames, saves and reloads.
 Undo can restore a removed entity. A new entity created after Undo must
@@ -426,13 +425,13 @@ resolving it does not activate a layer, load a cell, fetch a payload or
 keep a resource resident. A reader that needs data must express that demand
 separately. A reference can still be a dependency for validation and saving.
 
-| Observation | What the caller can conclude |
-| --- | --- |
-| Unassigned | No target was chosen. The property determines whether this is allowed. |
-| Known but unavailable | The target still exists. Its cell may be unloaded, its layer inactive or a required product pending. Preserve the reference and report the reason. |
-| Unverified | Available information cannot establish existence or compatibility. Preserve the target for later resolution. |
-| Missing or incompatible | The target was removed or cannot provide the required type. Show the broken assignment and allow repair. |
-| Resolved | The requested target is usable in this context. Check its lifetime again after a World change. |
+| Observation             | What the caller can conclude                                                                                                                       |
+|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| Unassigned              | No target was chosen. The property determines whether this is allowed.                                                                             |
+| Known but unavailable   | The target still exists. Its cell may be unloaded, its layer inactive or a required product pending. Preserve the reference and report the reason. |
+| Unverified              | Available information cannot establish existence or compatibility. Preserve the target for later resolution.                                       |
+| Missing or incompatible | The target was removed or cannot provide the required type. Show the broken assignment and allow repair.                                           |
+| Resolved                | The requested target is usable in this context. Check its lifetime again after a World change.                                                     |
 
 Returning to a cell can make the same logical Door available through a new
 live handle. A different Door with the same name must never take its place
@@ -450,15 +449,15 @@ An edit can change working state without saving it. An asynchronous save can
 advance the saved baseline while editing continues. Undo can restore
 earlier content while work from the abandoned edit is still running.
 
-| Scope | What a change tells us |
-| --- | --- |
-| Saved asset | Which revision the catalog publishes for that asset. Its dependencies can change separately. |
-| Authoring transaction | Which documents changed together in one action. Each exposes its part of the shared history and its changes since the saved baseline. |
-| Evaluated World | Which inputs, overrides, poses and simulation state were observed together in this World lifetime. |
-| Derived product | Which inputs and interpretation the producing domain used. Its content can remain valid across several publications. |
-| Experiment run | Which inputs and results the run recorded. Later edits to the Experiment leave that evidence intact. |
-| Reader's change history | Which changes this reader can account for since its last observation. Different readers can have different histories. |
-| Publication and frame | Which data a reader accepted and which execution used it. Publishing identical data twice can produce two distinct observations. |
+| Scope                   | What a change tells us                                                                                                                |
+|-------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| Saved asset             | Which revision the catalog publishes for that asset. Its dependencies can change separately.                                          |
+| Authoring transaction   | Which documents changed together in one action. Each exposes its part of the shared history and its changes since the saved baseline. |
+| Evaluated World         | Which inputs, overrides, poses and simulation state were observed together in this World lifetime.                                    |
+| Derived product         | Which inputs and interpretation the producing domain used. Its content can remain valid across several publications.                  |
+| Experiment run          | Which inputs and results the run recorded. Later edits to the Experiment leave that evidence intact.                                  |
+| Reader's change history | Which changes this reader can account for since its last observation. Different readers can have different histories.                 |
+| Publication and frame   | Which data a reader accepted and which execution used it. Publishing identical data twice can produce two distinct observations.      |
 
 For a Lab comparison, identify the shared World snapshot and record each
 view's camera, overrides and actual inputs. Matching revision numbers from
@@ -484,16 +483,16 @@ products and history, and streaming tracks demand. Each domain owns its graph.
 Use common identities, scoped versions and reasons for changes so a tool can
 follow a dependency across those boundaries.
 
-| Relationship | Example | Consequence |
-| --- | --- | --- |
-| References | A panel names a Door | Validate the assignment. Loading requires separate demand. |
-| Owns | A World owns a live entity | The World controls its lifetime and accepts changes to it. |
-| Derives from | A coverage mip uses alpha and a cutoff | Recheck the product when either input changes. |
-| Requires | A shadow query needs caster coverage | Report incomplete coverage if a required input is unavailable. |
-| Observes | A viewport reads a World snapshot | Identify the exact publication seen and protect it through use. |
-| Invalidates | A changed mask makes a cached shadow suspect | Withdraw the affected validity claim until checked or replaced. |
-| Implements | A renderer pass supplies a declared shadow query | Link the actual provider, supported cases and build revision. |
-| Qualifies | An independent cutout fixture checks visibility | Attach the reference, conditions, measured error and remaining limitations to that claim. |
+| Relationship | Example                                          | Consequence                                                                               |
+|--------------|--------------------------------------------------|-------------------------------------------------------------------------------------------|
+| References   | A panel names a Door                             | Validate the assignment. Loading requires separate demand.                                |
+| Owns         | A World owns a live entity                       | The World controls its lifetime and accepts changes to it.                                |
+| Derives from | A coverage mip uses alpha and a cutoff           | Recheck the product when either input changes.                                            |
+| Requires     | A shadow query needs caster coverage             | Report incomplete coverage if a required input is unavailable.                            |
+| Observes     | A viewport reads a World snapshot                | Identify the exact publication seen and protect it through use.                           |
+| Invalidates  | A changed mask makes a cached shadow suspect     | Withdraw the affected validity claim until checked or replaced.                           |
+| Implements   | A renderer pass supplies a declared shadow query | Link the actual provider, supported cases and build revision.                             |
+| Qualifies    | An independent cutout fixture checks visibility  | Attach the reference, conditions, measured error and remaining limitations to that claim. |
 
 Trace in both directions. From a shadow, show the caster, mask and revisions
 used. From the mask, show [which results can change](#what-changes-invalidate).
@@ -513,12 +512,12 @@ recheck the affected scope.
 Choose the comparison from the consequence of an error. A small position
 error can be acceptable for display and still reverse a visibility decision.
 
-| Kind of result | Required behavior |
-| --- | --- |
-| Discrete | Compare IDs, generations, counts, flags and topology exactly within their stated domain. Define tie handling where order affects the answer. |
-| Measured quantity | State units, a valid range and an absolute or relative error limit. Include a rule near zero. |
-| Conservative decision | State which mistake is forbidden. A broad phase may admit extra work. It must retain every possible hit in the supported domain. |
-| Estimate | State the target, sampling distribution, possible bias and uncertainty. One plausible sample cannot establish accuracy. |
+| Kind of result        | Required behavior                                                                                                                            |
+|-----------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| Discrete              | Compare IDs, generations, counts, flags and topology exactly within their stated domain. Define tie handling where order affects the answer. |
+| Measured quantity     | State units, a valid range and an absolute or relative error limit. Include a rule near zero.                                                |
+| Conservative decision | State which mistake is forbidden. A broad phase may admit extra work. It must retain every possible hit in the supported domain.             |
+| Estimate              | State the target, sampling distribution, possible bias and uncertainty. One plausible sample cannot establish accuracy.                      |
 
 For finite scalars, one useful acceptance rule is
 `abs(actual − reference) ≤ absoluteLimit + relativeLimit × abs(reference)`.
@@ -559,14 +558,14 @@ every boundary. Use radians in trigonometric expressions and convert degree
 fields explicitly. Distinguish axes, rotation order and local or World axes
 when exchanging Euler angles.
 
-| Convention | Native meaning |
-| --- | --- |
-| Axes | Left-handed World and camera frames. At zero camera rotation +X is right, +Y up and +Z forward. |
-| Composition | Row vectors. Apply a local transform before its parent with `local × parentWorld`. A local point reaches clip space through `point × world × view × projection`. |
-| Affine quantities | A point includes translation. A displacement uses the linear part only. A unit direction must be normalized in the space where its length matters. |
-| Normals | For an invertible linear part `A`, transform a row normal with `transpose(inverse(A))` and normalize. Check conditioning before inversion. |
-| Orientation | For a nondegenerate ordered triangle (a, b, c), `cross(b − a, c − a)` gives the oriented unit normal scaled by twice the area. Keep outward orientation, front-facing status and the shading normal distinguishable. |
-| Tangent frame | Use a unit normal N and perpendicular unit tangent T for the chosen UV chart. Reconstruct the bitangent as `sign × cross(N, T)` with sign +1 or −1. |
+| Convention        | Native meaning                                                                                                                                                                                                       |
+|-------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Axes              | Left-handed World and camera frames. At zero camera rotation +X is right, +Y up and +Z forward.                                                                                                                      |
+| Composition       | Row vectors. Apply a local transform before its parent with `local × parentWorld`. A local point reaches clip space through `point × world × view × projection`.                                                     |
+| Affine quantities | A point includes translation. A displacement uses the linear part only. A unit direction must be normalized in the space where its length matters.                                                                   |
+| Normals           | For an invertible linear part `A`, transform a row normal with `transpose(inverse(A))` and normalize. Check conditioning before inversion.                                                                           |
+| Orientation       | For a nondegenerate ordered triangle (a, b, c), `cross(b − a, c − a)` gives the oriented unit normal scaled by twice the area. Keep outward orientation, front-facing status and the shading normal distinguishable. |
+| Tangent frame     | Use a unit normal N and perpendicular unit tangent T for the chosen UV chart. Reconstruct the bitangent as `sign × cross(N, T)` with sign +1 or −1.                                                                  |
 
 Identify space, origin and time on both sides of a transform. Convert source
 units, basis, winding, animation and tangent signs coherently at import.
@@ -655,13 +654,13 @@ Define the quantity over its domain before choosing the sampler. A center
 sample, the average over a pixel and the average over a moving shutter can
 all be correct answers to different questions.
 
-| Boundary | Required statement |
-| --- | --- |
-| Signal | Quantity, units, parameterization, support and discontinuities. Identify discrete categories such as material IDs. |
-| Footprint | How a pixel, ray, texel, time interval or other sample maps into the signal domain. Include orientation and anisotropy when they matter. |
-| Filter | Kernel, normalization, edge extension, transfer conversion and treatment of missing input. Define which space is filtered. |
-| Estimate | Sample positions or distribution, weights, correlation, expected bias and the rule for combining contributions. |
-| Reconstruction | Which samples and history are compatible, which guides may reject them and how confidence or absence is reported. |
+| Boundary       | Required statement                                                                                                                       |
+|----------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| Signal         | Quantity, units, parameterization, support and discontinuities. Identify discrete categories such as material IDs.                       |
+| Footprint      | How a pixel, ray, texel, time interval or other sample maps into the signal domain. Include orientation and anisotropy when they matter. |
+| Filter         | Kernel, normalization, edge extension, transfer conversion and treatment of missing input. Define which space is filtered.               |
+| Estimate       | Sample positions or distribution, weights, correlation, expected bias and the rule for combining contributions.                          |
+| Reconstruction | Which samples and history are compatible, which guides may reject them and how confidence or absence is reported.                        |
 
 Use the local derivative or Jacobian only over a region where that
 approximation is meaningful. A neighboring pixel can belong to another
@@ -704,14 +703,14 @@ at the point of use. Record adapter, driver, runtime, shader target and
 compiler settings for claims that depend on them. Installed capacity is
 not the budget available to one workload.
 
-| Boundary | What must hold |
-| --- | --- |
-| CPU tasks | Declare who mutates each range and which operation makes completed writes visible. Conflicting accesses require synchronization. A priority or likely completion order gives no ordering guarantee. |
-| SIMD and GPU waves | Specify required widths, active lanes and collective participation. Handle partial groups, divergence, empty input and tails. A wave operation covers its participating lanes only. |
-| GPU workgroups | Define initialization, shared-memory visibility and legal barrier participation. Cross-group dependencies require a mechanism with sufficient scope. Avoid waiting for a group that may never be scheduled concurrently. |
-| CPU and shader data | Agree on scalar widths, signedness, offsets, strides, alignment, matrix layout, binding type and indexing. Check actual compiled layouts and decode asymmetric known values in both directions. |
-| Device queues | Establish execution order, memory visibility and required resource states for each access, including aliasing. Order producer and consumer queues explicitly. |
-| Storage and I/O | Bound requests, decompression size and scratch space. Check short reads, format, identity and cancellation before exposing results. |
+| Boundary            | What must hold                                                                                                                                                                                                           |
+|---------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| CPU tasks           | Declare who mutates each range and which operation makes completed writes visible. Conflicting accesses require synchronization. A priority or likely completion order gives no ordering guarantee.                      |
+| SIMD and GPU waves  | Specify required widths, active lanes and collective participation. Handle partial groups, divergence, empty input and tails. A wave operation covers its participating lanes only.                                      |
+| GPU workgroups      | Define initialization, shared-memory visibility and legal barrier participation. Cross-group dependencies require a mechanism with sufficient scope. Avoid waiting for a group that may never be scheduled concurrently. |
+| CPU and shader data | Agree on scalar widths, signedness, offsets, strides, alignment, matrix layout, binding type and indexing. Check actual compiled layouts and decode asymmetric known values in both directions.                          |
+| Device queues       | Establish execution order, memory visibility and required resource states for each access, including aliasing. Order producer and consumer queues explicitly.                                                            |
+| Storage and I/O     | Bound requests, decompression size and scratch space. Check short reads, format, identity and cancellation before exposing results.                                                                                      |
 
 **Numerical execution.** A CPU calculation and a shader can differ through
 contraction, reassociation, intermediate precision, subnormal handling,
@@ -759,12 +758,12 @@ identified boundary.
 
 #### Motion and contact
 
-| Quantity | Convention |
-| --- | --- |
-| Position and motion | Metres, metres per second and metres per second squared in a named frame. Express angular rates in radians per second about a stated axis. |
-| Inertia | Mass in kg, center of mass in a stated frame and inertia tensor in kg·m² about a named point and basis. Keep the visual pivot independent. |
-| Interaction | Force in newtons, impulse in N·s and torque in N·m. Specify point of application and duration. |
-| Contact | Identify both shapes, pose times, normal direction, separation sign, tolerance and the interval tested. State the friction, restitution and combination rules in use. |
+| Quantity            | Convention                                                                                                                                                            |
+|---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Position and motion | Metres, metres per second and metres per second squared in a named frame. Express angular rates in radians per second about a stated axis.                            |
+| Inertia             | Mass in kg, center of mass in a stated frame and inertia tensor in kg·m² about a named point and basis. Keep the visual pivot independent.                            |
+| Interaction         | Force in newtons, impulse in N·s and torque in N·m. Specify point of application and duration.                                                                        |
+| Contact             | Identify both shapes, pose times, normal direction, separation sign, tolerance and the interval tested. State the friction, restitution and combination rules in use. |
 
 State which system drives a pose. An authored transform, animation target,
 kinematic motion and simulated body can all describe the same entity.
@@ -790,12 +789,12 @@ quantities distinct. A conversion between them requires a declared spectral
 or color model. Report what the RGB channels encode and how to recover
 the physical quantity from any scaling or pre-exposure.
 
-| Role | Radiometric quantity | Photometric quantity |
-| --- | --- | --- |
-| Total emitted power | Flux in W | Luminous flux in lm |
-| Point or spot emission per solid angle | Intensity in W/sr | Luminous intensity in cd |
-| Light incident per unit area | Irradiance in W/m² | Illuminance in lx |
-| Directional flow per projected area and solid angle | Radiance in W/(m²·sr) | Luminance in cd/m² |
+| Role                                                | Radiometric quantity  | Photometric quantity     |
+|-----------------------------------------------------|-----------------------|--------------------------|
+| Total emitted power                                 | Flux in W             | Luminous flux in lm      |
+| Point or spot emission per solid angle              | Intensity in W/sr     | Luminous intensity in cd |
+| Light incident per unit area                        | Irradiance in W/m²    | Illuminance in lx        |
+| Directional flow per projected area and solid angle | Radiance in W/(m²·sr) | Luminance in cd/m²       |
 
 The native controls use illuminance in lux on a plane perpendicular to the
 incoming direction for a directional light, intensity in candela for a point
@@ -866,14 +865,14 @@ GPU readback, automation response and capture. For example, an empty hit
 list can be complete for the loaded cells and incomplete for the requested
 World region. Report the scope actually examined.
 
-| Boundary | Invariant |
-| --- | --- |
-| Schema | Identify the type and format version, field meaning, required and optional values, units, defaults and valid combinations. Distinguish absence, explicit zero and an inherited value. |
+| Boundary              | Invariant                                                                                                                                                                                              |
+|-----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Schema                | Identify the type and format version, field meaning, required and optional values, units, defaults and valid combinations. Distinguish absence, explicit zero and an inherited value.                  |
 | Stored representation | Define widths, byte order, string encoding, ranges and references. Serialize defined values. Process pointers, uninitialized padding, device addresses and transient handles carry no durable meaning. |
-| Source conversion | Retain source identity, content revision, import options, builder identity and known losses. Validate counts, indices, relationships and bounds independently of decode success. |
-| Snapshot or delta | Bind the payload to its owner, lifetime and revision. Apply a delta only to its declared baseline. Detect gaps, duplicates and obsolete replacements. |
-| Derived result | Key by all result-changing inputs, including interpretation, settings and relevant dependencies. Verify compatibility before reuse. Sharing bytes confers no shared authority to edit. |
-| Durable publication | Define the commit point and recovery behavior. A reader must observe a complete previous or new transaction. Preserve the recoverable baseline on failure. |
+| Source conversion     | Retain source identity, content revision, import options, builder identity and known losses. Validate counts, indices, relationships and bounds independently of decode success.                       |
+| Snapshot or delta     | Bind the payload to its owner, lifetime and revision. Apply a delta only to its declared baseline. Detect gaps, duplicates and obsolete replacements.                                                  |
+| Derived result        | Key by all result-changing inputs, including interpretation, settings and relevant dependencies. Verify compatibility before reuse. Sharing bytes confers no shared authority to edit.                 |
+| Durable publication   | Define the commit point and recovery behavior. A reader must observe a complete previous or new transaction. Preserve the recoverable baseline on failure.                                             |
 
 Validate staged changes before replacing live state. Reject cycles where
 the relationship requires a hierarchy. Define cycle handling for graphs
@@ -933,13 +932,13 @@ the World continues to advance.
 
 ### Resources and caches
 
-| Decision | Owner |
-| --- | --- |
-| What must a request deliver? | Each reader states its required coverage, desired quality and acceptable degradation. |
-| Is a product valid, and what can replace it? | The producing domain defines valid representations and which alternatives meet each reader's requirements. |
-| Which requests fit together? | Shared resource management combines demand across views and domains, admits competing allocations and decides which optional detail to retain or evict. |
-| How does admitted data reach its readers? | Streaming schedules reads, preparation and transfer. The domain publishes ready mappings after checking the result. |
-| When can device memory be reused? | Graphics tracks submitted work and completion. Release requires both GPU completion and the end of outstanding reader claims. |
+| Decision                                     | Owner                                                                                                                                                   |
+|----------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|
+| What must a request deliver?                 | Each reader states its required coverage, desired quality and acceptable degradation.                                                                   |
+| Is a product valid, and what can replace it? | The producing domain defines valid representations and which alternatives meet each reader's requirements.                                              |
+| Which requests fit together?                 | Shared resource management combines demand across views and domains, admits competing allocations and decides which optional detail to retain or evict. |
+| How does admitted data reach its readers?    | Streaming schedules reads, preparation and transfer. The domain publishes ready mappings after checking the result.                                     |
+| When can device memory be reused?            | Graphics tracks submitted work and completion. Release requires both GPU completion and the end of outstanding reader claims.                           |
 
 Each persistent product has one owner. Specify its key, inputs and revisions,
 readers, validity domain, error allowance, invalidation triggers, byte budget,
@@ -992,15 +991,15 @@ know what failed, what each reader still has and what to do next. Use
 the following meanings wherever they apply. Domains can keep their own
 result types.
 
-| Question | Meaning |
-| --- | --- |
-| Can this request be served? | **Unsupported** means no allowed provider can supply the requested contract. **Denied** means admission refused this attempt, for example because the replacement peak would exceed capacity. |
-| What happened to the work? | **Pending** covers queued, waiting or running work. **Succeeded** means the named operation met its postcondition. **Failed** records an attempted operation that could not do so. **Canceled** withdraws this request's authority to publish. A newer request can supersede an older one. |
-| Can the reader use a result? | **Ready** establishes the guarantees of the effective request. **Unavailable** means this reader has no acceptable result now. Identify any pending replacement separately. |
-| How close is it? | **Exact** and **approximate** refer to a named control and error policy. **Degraded** means an allowed relaxation from the original request was used. A planned approximation can deliver the requested quality in full. |
-| Is it current? | **Current** means valid for the specified inputs. **Stale** means an older result is being identified as such. **Unverified** means the relationship cannot be established. |
-| What can be concluded? | **Complete** covers the required domain of the question. **Incomplete** identifies missing evidence that could change the answer. A complete search can return a miss. |
-| Who can still read it? | **Retiring** closes a version to new claims while existing claims drain. **Retired** ends its usable lifetime. Physical capacity can remain in a pool under a separate budget. |
+| Question                     | Meaning                                                                                                                                                                                                                                                                                    |
+|------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Can this request be served?  | **Unsupported** means no allowed provider can supply the requested contract. **Denied** means admission refused this attempt, for example because the replacement peak would exceed capacity.                                                                                              |
+| What happened to the work?   | **Pending** covers queued, waiting or running work. **Succeeded** means the named operation met its postcondition. **Failed** records an attempted operation that could not do so. **Canceled** withdraws this request's authority to publish. A newer request can supersede an older one. |
+| Can the reader use a result? | **Ready** establishes the guarantees of the effective request. **Unavailable** means this reader has no acceptable result now. Identify any pending replacement separately.                                                                                                                |
+| How close is it?             | **Exact** and **approximate** refer to a named control and error policy. **Degraded** means an allowed relaxation from the original request was used. A planned approximation can deliver the requested quality in full.                                                                   |
+| Is it current?               | **Current** means valid for the specified inputs. **Stale** means an older result is being identified as such. **Unverified** means the relationship cannot be established.                                                                                                                |
+| What can be concluded?       | **Complete** covers the required domain of the question. **Incomplete** identifies missing evidence that could change the answer. A complete search can return a miss.                                                                                                                     |
+| Who can still read it?       | **Retiring** closes a version to new claims while existing claims drain. **Retired** ends its usable lifetime. Physical capacity can remain in a pool under a separate budget.                                                                                                             |
 
 For example, after a texture edit the old mip range can be ready for a
 live view under a declared stale allowance. It is still current for a
@@ -1038,15 +1037,15 @@ where changes become visible. It can use several workers. A single thread
 can service several domains. The following ownership applies even when a
 small run executes everything serially.
 
-| Domain | Mutable state and handoff |
-| --- | --- |
-| Native event loop and UI | The window's owning thread services native events. The UI context serializes widget changes and dispatch. It sends validated intents with explicit targets. |
-| Authoring | One project authoring session orders transactions, document changes and saved baselines. Workers receive snapshots. Only the session accepts a proposed edit. |
-| World evaluation | Each World orders its structural changes and grants scoped access to component values. Independent Worlds can progress concurrently. Readers acquire [published observations](#world-publications-and-slow-readers). |
-| Preparation | Workers own private scratch and exclusive output ranges. A completed build supplies a candidate to its product owner. |
-| Rendering | Each view owns its plan inputs and history. Shared products have separate owners. Workers can prepare independent passes against a fixed plan. |
-| Graphics | Each recording context has one writer at a time. Graphics orders submission on each queue, tracks completion and releases physical claims. |
-| Completion | An I/O, task or device callback records an outcome for the proper owner. The owner checks the request and lifetime before changing visible state. |
+| Domain                   | Mutable state and handoff                                                                                                                                                                                            |
+|--------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Native event loop and UI | The window's owning thread services native events. The UI context serializes widget changes and dispatch. It sends validated intents with explicit targets.                                                          |
+| Authoring                | One project authoring session orders transactions, document changes and saved baselines. Workers receive snapshots. Only the session accepts a proposed edit.                                                        |
+| World evaluation         | Each World orders its structural changes and grants scoped access to component values. Independent Worlds can progress concurrently. Readers acquire [published observations](#world-publications-and-slow-readers). |
+| Preparation              | Workers own private scratch and exclusive output ranges. A completed build supplies a candidate to its product owner.                                                                                                |
+| Rendering                | Each view owns its plan inputs and history. Shared products have separate owners. Workers can prepare independent passes against a fixed plan.                                                                       |
+| Graphics                 | Each recording context has one writer at a time. Graphics orders submission on each queue, tracks completion and releases physical claims.                                                                           |
+| Completion               | An I/O, task or device callback records an outcome for the proper owner. The owner checks the request and lifetime before changing visible state.                                                                    |
 
 Start with serial mutation within an owner. Parallelize independent owners,
 immutable reads, disjoint writes and explicit reductions. Include shared
@@ -1062,12 +1061,12 @@ scheduler admits work against queue space, memory and the capacity to
 finish it. Bound the number and bytes of waiting inputs, results awaiting
 publication and superseded work awaiting disposal.
 
-| Operation | Caller guarantee |
-| --- | --- |
-| Try, enqueue or poll | Return acceptance, current status or refusal without waiting for the work. Queue saturation cannot turn a large import into inline UI work. |
-| Scoped parallel call | The caller can participate and joins before its borrowed ranges expire. Bound the work on a latency-sensitive caller. |
-| Asynchronous dependency | Suspend the dependent work and release scarce execution capacity. Resume only after prerequisite success or an explicit failure decision. |
-| Blocking wait | Name what is awaited, who can advance it and the timeout or shutdown policy. Use it at explicit boundaries such as a synchronous export or controlled teardown. |
+| Operation               | Caller guarantee                                                                                                                                                |
+|-------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Try, enqueue or poll    | Return acceptance, current status or refusal without waiting for the work. Queue saturation cannot turn a large import into inline UI work.                     |
+| Scoped parallel call    | The caller can participate and joins before its borrowed ranges expire. Bound the work on a latency-sensitive caller.                                           |
+| Asynchronous dependency | Suspend the dependent work and release scarce execution capacity. Resume only after prerequisite success or an explicit failure decision.                       |
+| Blocking wait           | Name what is awaited, who can advance it and the timeout or shutdown policy. Use it at explicit boundaries such as a synchronous export or controlled teardown. |
 
 Normal input dispatch, painting and frame planning must not wait for disk
 reads, shader compilation, full-device idle or an unrelated World. Defer
@@ -1094,12 +1093,12 @@ guarantee. Worker counts, priority aging and reserved shares remain open.
 
 ### Memory and synchronization
 
-| Lifetime | Allocation and reuse rule |
-| --- | --- |
-| Task or evaluation scratch | Prefer local contiguous working sets. Reset a range only after all borrowed work joins. Promote escaping results into independently owned storage. |
-| Document, World or published version | Keep stable logical identity through relocation. Share unchanged immutable ranges. Charge old versions held by history, views and readers. |
-| Staged or mapped bulk | Check span, offset, alignment and size arithmetic. Track retained extents, committed memory, resident working set and temporary disk separately. A tiny surviving slice can hold an entire block. |
-| Device and transfer | Charge physical backing once, including alignment, heap slack and replacement overlap. Reuse requires the [last reader's completion](#recording-submission-and-retirement). |
+| Lifetime                             | Allocation and reuse rule                                                                                                                                                                         |
+|--------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Task or evaluation scratch           | Prefer local contiguous working sets. Reset a range only after all borrowed work joins. Promote escaping results into independently owned storage.                                                |
+| Document, World or published version | Keep stable logical identity through relocation. Share unchanged immutable ranges. Charge old versions held by history, views and readers.                                                        |
+| Staged or mapped bulk                | Check span, offset, alignment and size arithmetic. Track retained extents, committed memory, resident working set and temporary disk separately. A tiny surviving slice can hold an entire block. |
+| Device and transfer                  | Charge physical backing once, including alignment, heap slack and replacement overlap. Reuse requires the [last reader's completion](#recording-submission-and-retirement).                       |
 
 Measure requested size, live payload, reserved address range, committed
 backing and reusable capacity separately. Report fragmentation when
@@ -1139,14 +1138,14 @@ device operations that execute it.
 
 ### Device, backing and bindings
 
-| Responsibility | What Graphics establishes |
-| --- | --- |
-| Device and capabilities | One device lifetime identifies the adapter, supported operations and limits, shader targets, queue facilities and current budgets. Recheck requirements when that lifetime changes. |
-| Allocation | Bind resources to compatible committed, pooled, placed or sparse backing. Track ranges, alignment, aliases, mappings and sharing. Report costs and failures to [shared admission](#resources-and-caches). |
-| Resource identity | A resource generation identifies a device object and its declared shape, usage and subresources. A new mapping or interpretation can invalidate a binding even if an address repeats. |
-| Views and descriptors | A view selects a format, range and access. A descriptor makes a particular view accessible to a shader. Protect the descriptor contents, table or heap, resource and relevant backing together. |
-| Transfer | Validate ranges, row pitches, formats, alignment and ownership. Track source and destination separately through copy, consumer access and readback. |
-| Presentation | Maintain a surface generation per host target with its output format, color encoding, buffers and pacing. A surface can change independently of the device. |
+| Responsibility          | What Graphics establishes                                                                                                                                                                                 |
+|-------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Device and capabilities | One device lifetime identifies the adapter, supported operations and limits, shader targets, queue facilities and current budgets. Recheck requirements when that lifetime changes.                       |
+| Allocation              | Bind resources to compatible committed, pooled, placed or sparse backing. Track ranges, alignment, aliases, mappings and sharing. Report costs and failures to [shared admission](#resources-and-caches). |
+| Resource identity       | A resource generation identifies a device object and its declared shape, usage and subresources. A new mapping or interpretation can invalidate a binding even if an address repeats.                     |
+| Views and descriptors   | A view selects a format, range and access. A descriptor makes a particular view accessible to a shader. Protect the descriptor contents, table or heap, resource and relevant backing together.           |
+| Transfer                | Validate ranges, row pitches, formats, alignment and ownership. Track source and destination separately through copy, consumer access and readback.                                                       |
+| Presentation            | Maintain a surface generation per host target with its output format, color encoding, buffers and pacing. A surface can change independently of the device.                                               |
 
 A descriptor index can be reused only when earlier readers cannot resolve
 it to new contents. For a live replacement, prepare a new binding version
@@ -1158,11 +1157,11 @@ heap capacity and the texels actually initialized distinct in diagnostics.
 
 Separate three questions when deciding whether work can be shared.
 
-| Product | Identity and validation |
-| --- | --- |
-| Compiled shader | Transitive source contents, entry point and stage, defines and specialization, compiler and target versions, precision, layout and relevant options |
-| Binding interface (ABI) | Resource types and ranges, indexing, access, constants, offsets, strides, matrix conventions, stage interfaces and the device binding layout |
-| Pipeline | Compatible shaders and binding layout, fixed state, formats, sample configuration and any device or driver constraints on reuse of compiled artifacts |
+| Product                 | Identity and validation                                                                                                                               |
+|-------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Compiled shader         | Transitive source contents, entry point and stage, defines and specialization, compiler and target versions, precision, layout and relevant options   |
+| Binding interface (ABI) | Resource types and ranges, indexing, access, constants, offsets, strides, matrix conventions, stage interfaces and the device binding layout          |
+| Pipeline                | Compatible shaders and binding layout, fixed state, formats, sample configuration and any device or driver constraints on reuse of compiled artifacts |
 
 Reflect the compiled interface and check it against the supplying code.
 Exercise asymmetric values through actual CPU and shader reads. A pipeline
@@ -1210,13 +1209,13 @@ command list. The set includes indirect inputs, command allocators, upload
 ranges, descriptor generations, pipeline objects and query slots needed by
 the recorded work. Deduplicating a shared claim must preserve its full scope.
 
-| Boundary | Ownership and allowed reuse |
-| --- | --- |
-| Record | Capture the exact generations and protect them before commands can outlive the caller. Keep speculative state local to the recording. |
-| Discard before execution | Withdraw speculative transitions, outputs and history. Release only this recording's claims. Earlier submissions retain theirs. |
-| Submit | Transfer claims to the submission and its queue timeline. A consumer can depend on a scheduled producer without a CPU wait when success and visibility are covered by the execution protocol. |
-| Complete | Establish completion on each relevant timeline or an explicit join. Release each range after the final access and any outstanding host readers. |
-| Unknown outcome | If execution may have begun but completion tracking failed, quarantine affected backing. A timeout, failed signal or failed presentation cannot authorize reuse. Resolve completion or end the device lifetime safely. |
+| Boundary                 | Ownership and allowed reuse                                                                                                                                                                                            |
+|--------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Record                   | Capture the exact generations and protect them before commands can outlive the caller. Keep speculative state local to the recording.                                                                                  |
+| Discard before execution | Withdraw speculative transitions, outputs and history. Release only this recording's claims. Earlier submissions retain theirs.                                                                                        |
+| Submit                   | Transfer claims to the submission and its queue timeline. A consumer can depend on a scheduled producer without a CPU wait when success and visibility are covered by the execution protocol.                          |
+| Complete                 | Establish completion on each relevant timeline or an explicit join. Release each range after the final access and any outstanding host readers.                                                                        |
+| Unknown outcome          | If execution may have begun but completion tracking failed, quarantine affected backing. A timeout, failed signal or failed presentation cannot authorize reuse. Resolve completion or end the device lifetime safely. |
 
 **Upload and readback.** CPU preparation fills an owned upload range and
 hands it to the copy operation. Keep it immutable through the copy's last
@@ -1263,13 +1262,13 @@ bounded recovery.
 Three views use material A. Edit B needs a texture upload and shader
 variant. Before the copy completes, edit C supersedes B and one view closes.
 
-| Owner | Decision |
-| --- | --- |
-| Authoring session | Commit B and C as distinct edits. Closing a view leaves the working material at C. |
-| Asset processing and shader preparation | Release unneeded requests. Finish work still shared by other readers. A validated immutable B product may remain cacheable even though B cannot replace C. |
-| TajsMaterials and resource management | Resolve C's actual requirements and remaining readers. Budget all overlapping generations. Keep A for pinned readers or as a disclosed temporary substitute where allowed. |
-| Graphics | Protect B's submitted copy through completion and A's older bindings through their last reads. Cancel only exclusive unsubmitted work. Reuse compatible shader or texture products after checking identity. |
-| TajsRenderer | Adopt C in a new plan only with the right World input, variant, descriptors, upload dependencies and device lifetime. A third view closing cannot release either remaining view's claims. |
+| Owner                                   | Decision                                                                                                                                                                                                    |
+|-----------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Authoring session                       | Commit B and C as distinct edits. Closing a view leaves the working material at C.                                                                                                                          |
+| Asset processing and shader preparation | Release unneeded requests. Finish work still shared by other readers. A validated immutable B product may remain cacheable even though B cannot replace C.                                                  |
+| TajsMaterials and resource management   | Resolve C's actual requirements and remaining readers. Budget all overlapping generations. Keep A for pinned readers or as a disclosed temporary substitute where allowed.                                  |
+| Graphics                                | Protect B's submitted copy through completion and A's older bindings through their last reads. Cancel only exclusive unsubmitted work. Reuse compatible shader or texture products after checking identity. |
+| TajsRenderer                            | Adopt C in a new plan only with the right World input, variant, descriptors, upload dependencies and device lifetime. A third view closing cannot release either remaining view's claims.                   |
 
 Repeat with a failed compile, a canceled command list, a late fence and
 device loss after execution. Check the surviving document, displayed
@@ -1282,20 +1281,19 @@ light sample back to the receiver, eligible casters, pose and mask. To find
 the impact of changing that mask, follow its readers forward through shadow
 visibility, lighting and any history that used the result.
 
-The tables below describe intended handoffs. Read a row from **inputs** to
-**result** to **readers**. A reader needs the result only when the operation
+The tables below describe intended handoffs. Read a row from **inputs** to **result** to **readers**. A reader needs the result only when the operation
 uses it. For example, a thumbnail of a texture can decode its image directly.
 A lit mesh thumbnail needs a camera, surfaces and lighting. Neither operation
 requires starting gameplay.
 
-| Follow this question | Start here |
-| --- | --- |
-| Which facilities can several systems use independently? | [Shared services](#shared-services) |
-| How does a file or edit become usable content? | [Content and authoring](#content-and-authoring) |
-| Which state belongs together at a particular time? | [World evaluation](#world-evaluation) and [simulation](#simulation-and-other-domains) |
-| Which inputs determine a pixel? | [Rendering dependencies](#rendering-dependencies) |
-| What changes when the same operation runs in another host? | [Hosts and tools](#hosts-and-tools) |
-| Which work can start now, wait or survive a change? | [Feedback and ordering](#feedback-and-ordering) and [change impact](#change-impact) |
+| Follow this question                                       | Start here                                                                            |
+|------------------------------------------------------------|---------------------------------------------------------------------------------------|
+| Which facilities can several systems use independently?    | [Shared services](#shared-services)                                                   |
+| How does a file or edit become usable content?             | [Content and authoring](#content-and-authoring)                                       |
+| Which state belongs together at a particular time?         | [World evaluation](#world-evaluation) and [simulation](#simulation-and-other-domains) |
+| Which inputs determine a pixel?                            | [Rendering dependencies](#rendering-dependencies)                                     |
+| What changes when the same operation runs in another host? | [Hosts and tools](#hosts-and-tools)                                                   |
+| Which work can start now, wait or survive a change?        | [Feedback and ordering](#feedback-and-ordering) and [change impact](#change-impact)   |
 
 **Separate three kinds of dependency.** A code dependency gives a caller
 access to an interface. A data dependency names the particular input used.
@@ -1326,12 +1324,12 @@ share a visibility result only if the connection, population, material
 rules, time and error allowance agree. Sharing a source ID alone proves
 none of those conditions.
 
-| Scope of reuse | Examples | Check before sharing |
-| --- | --- | --- |
-| Across projects or sessions | Engine Content, compatible immutable cooks | Source identity, interpretation, builder and access to the matching payload |
-| Within a device lifetime | Texture backing, geometry pages and pipeline objects | Device generation, layout, usage, synchronization and remaining readers |
-| Within a World observation | Poses, placed bounds, light and instance data | World lifetime, placement, evaluation stage, revision and region |
-| Within a view or sequence | A selected cut, projected footprint, motion and temporal history | Camera, output, actual surface, sample domain and compatible prior state |
+| Scope of reuse              | Examples                                                         | Check before sharing                                                        |
+|-----------------------------|------------------------------------------------------------------|-----------------------------------------------------------------------------|
+| Across projects or sessions | Engine Content, compatible immutable cooks                       | Source identity, interpretation, builder and access to the matching payload |
+| Within a device lifetime    | Texture backing, geometry pages and pipeline objects             | Device generation, layout, usage, synchronization and remaining readers     |
+| Within a World observation  | Poses, placed bounds, light and instance data                    | World lifetime, placement, evaluation stage, revision and region            |
+| Within a view or sequence   | A selected cut, projected footprint, motion and temporal history | Camera, output, actual surface, sample domain and compatible prior state    |
 
 ### Architectural references
 
@@ -1346,13 +1344,13 @@ identifier for an unrelated job.
 Follow the [relationship kinds](#dependencies-and-invalidation) in either
 direction. A new mask threshold illustrates how to move between sources.
 
-| Question | Where to follow it |
-| --- | --- |
-| Who decides acceptance? | [TajsMaterials](#provider-tajsmaterials) defines the cutoff and footprint. [Primary visibility](#provider-primary-visibility), [ray queries](#provider-tajsrt) and [shadows](#provider-tajsshadows) apply it. |
-| What could change? | Trace [affected readers](#what-changes-invalidate), including cached exclusions, while preserving unchanged geometry. |
-| What implements this today? | Follow [material handling](ARCHITECTURE.md#materials-and-curves) and the [current rendering paths](ARCHITECTURE.md#supported-rendering-combinations) to the executing implementation. |
-| How can it be exercised? | Use [capture and comparison](DEVELOPMENT.md#capture-and-compare) for matched inputs and [qualification](#qualification) for the claim, independent control and limits. |
-| What did a past run prove? | Resolve its design revision, producer, build, fixture, reference and retained evidence. A link to today's implementation cannot establish what ran then. |
+| Question                    | Where to follow it                                                                                                                                                                                            |
+|-----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Who decides acceptance?     | [TajsMaterials](#provider-tajsmaterials) defines the cutoff and footprint. [Primary visibility](#provider-primary-visibility), [ray queries](#provider-tajsrt) and [shadows](#provider-tajsshadows) apply it. |
+| What could change?          | Trace [affected readers](#what-changes-invalidate), including cached exclusions, while preserving unchanged geometry.                                                                                         |
+| What implements this today? | Follow [material handling](ARCHITECTURE.md#materials-and-curves) and the [current rendering paths](ARCHITECTURE.md#supported-rendering-combinations) to the executing implementation.                         |
+| How can it be exercised?    | Use [capture and comparison](DEVELOPMENT.md#capture-and-compare) for matched inputs and [qualification](#qualification) for the claim, independent control and limits.                                        |
+| What did a past run prove?  | Resolve its design revision, producer, build, fixture, reference and retained evidence. A link to today's implementation cannot establish what ran then.                                                      |
 
 Use revision-pinned sources for historical claims alongside living design
 links. Check the identity of the linked provider as well as the existence
@@ -1367,17 +1365,17 @@ paths, allocation, synchronization and diagnostics wherever needed. Keep
 domain policies with the callers. In particular, Core can execute an asset
 job without learning the asset schema.
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-platform"></a>Platform | Host requests and OS events | Native windows, device events, clocks, files and I/O completions | Hosts, input routing, storage, streaming and profiling |
-| <a name="provider-execution-and-memory"></a>Execution and memory | Owned or protected inputs, prerequisites, priority and limits | Admitted work, storage, completion, cancellation or failure | Importers, builders, simulation, renderer and tools |
-| <a name="provider-type-metadata-and-reflection"></a>Type metadata and reflection | Domain declarations, field types, defaults and validation hooks | Inspectable schemas and permitted operations | Serialization, commands, Inspectors, scripting and graph tools |
-| <a name="provider-configuration"></a>Configuration | Typed definitions, values by scope and allowed overrides | Requested values with provenance and validation results | Project, World, editor and frame resolvers |
-| <a name="provider-graphics"></a>Graphics | Device request, resource descriptions, encoded work and synchronization requirements | Capabilities, allocations, submissions, readbacks and completion evidence | Resource management, renderer, UI compositor and diagnostics |
-| <a name="provider-shader-and-pipeline-preparation"></a>Shader and pipeline preparation | Shader sources and dependencies, specialization, compiler options, bindings and device features | Compiled code, checked layouts, pipeline readiness or diagnostics | Rendering providers, GPU processing and UI drawing |
-| <a name="provider-resource-management"></a>Resource management | Reader demand, costs, physical usage, replacement peaks and retirement state | Admission, limits, denials and release eligibility | Streaming, domain caches and frame planning |
-| <a name="provider-streaming"></a>Streaming | Admitted requests, storage locations, domain decoders and transfer capacity | Prepared payloads and transfer status for domain publication | World cells, geometry pages, texture levels and other streaming readers |
-| <a name="provider-diagnostics-and-profiling"></a>Diagnostics and profiling | Owner, task, revision, view and submission identities with events and measurements | Correlated work, failures, waits and costs | Host reporting, editor diagnostics, Experiments and qualification |
+| Provider                                                                               | Inputs                                                                                          | Result                                                                    | Readers                                                                 |
+|----------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------|-------------------------------------------------------------------------|
+| <a name="provider-platform"></a>Platform                                               | Host requests and OS events                                                                     | Native windows, device events, clocks, files and I/O completions          | Hosts, input routing, storage, streaming and profiling                  |
+| <a name="provider-execution-and-memory"></a>Execution and memory                       | Owned or protected inputs, prerequisites, priority and limits                                   | Admitted work, storage, completion, cancellation or failure               | Importers, builders, simulation, renderer and tools                     |
+| <a name="provider-type-metadata-and-reflection"></a>Type metadata and reflection       | Domain declarations, field types, defaults and validation hooks                                 | Inspectable schemas and permitted operations                              | Serialization, commands, Inspectors, scripting and graph tools          |
+| <a name="provider-configuration"></a>Configuration                                     | Typed definitions, values by scope and allowed overrides                                        | Requested values with provenance and validation results                   | Project, World, editor and frame resolvers                              |
+| <a name="provider-graphics"></a>Graphics                                               | Device request, resource descriptions, encoded work and synchronization requirements            | Capabilities, allocations, submissions, readbacks and completion evidence | Resource management, renderer, UI compositor and diagnostics            |
+| <a name="provider-shader-and-pipeline-preparation"></a>Shader and pipeline preparation | Shader sources and dependencies, specialization, compiler options, bindings and device features | Compiled code, checked layouts, pipeline readiness or diagnostics         | Rendering providers, GPU processing and UI drawing                      |
+| <a name="provider-resource-management"></a>Resource management                         | Reader demand, costs, physical usage, replacement peaks and retirement state                    | Admission, limits, denials and release eligibility                        | Streaming, domain caches and frame planning                             |
+| <a name="provider-streaming"></a>Streaming                                             | Admitted requests, storage locations, domain decoders and transfer capacity                     | Prepared payloads and transfer status for domain publication              | World cells, geometry pages, texture levels and other streaming readers |
+| <a name="provider-diagnostics-and-profiling"></a>Diagnostics and profiling             | Owner, task, revision, view and submission identities with events and measurements              | Correlated work, failures, waits and costs                                | Host reporting, editor diagnostics, Experiments and qualification       |
 
 Configuration supplies intent. The owner responsible for an operation
 resolves it against the current content, capabilities and budget. A shared
@@ -1386,16 +1384,16 @@ whether a smaller result still answers the question.
 
 ### Content and authoring
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-project-storage"></a>Project storage | Project location for reads, validated changes with expected versions and payloads for writes | Recoverable catalog generation and stable access to its referenced data | Project open, authoring, import and streaming |
-| <a name="provider-catalog-and-engine-content"></a>Catalog and Engine Content | Saved project inventory and read-only engine definitions | ID, path, type, dependency and provenance lookup | Documents, Content Browser, builders and runtime resolution |
-| <a name="provider-import-and-reimport"></a>Import and reimport | Source bytes, conventions, settings, prior member identities and overrides | Staged native assets, relationships, correspondence and diagnostics | Project authoring session and import review |
-| <a name="provider-project-authoring-session"></a>Project authoring session | Saved baseline, current documents, edit targets and validated commands | Coherent working changes, shared history, dirty state and save requests | Editors, storage, previews, Play launch and Experiments |
-| <a name="provider-component-and-asset-types"></a>Component and asset types | Field metadata, domain constraints, reference semantics and permitted edits | Validated values, dependencies, serialization and change information | Import, authoring, Scene composition and World instantiation |
-| <a name="provider-scene-composition"></a>Scene composition | Root Scene, linked sources, placement paths, bindings and overrides at chosen revisions | Resolved hierarchy, stable member identities and unresolved dependencies | World instantiation, source editing, validation and inspection |
-| <a name="provider-domain-cooks"></a>Domain cooks | Resolved inputs, interpretation, product requirements and builder versions | Rebuildable products with compatibility keys and known losses | Derived data cache, streaming and domain readers |
-| <a name="provider-graph-authoring"></a>Graph authoring | Typed ports, document operations and domain rules | Validated connections and diagnostics for the domain compiler | Material, procedural or behavior tools where supported |
+| Provider                                                                     | Inputs                                                                                       | Result                                                                   | Readers                                                        |
+|------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|--------------------------------------------------------------------------|----------------------------------------------------------------|
+| <a name="provider-project-storage"></a>Project storage                       | Project location for reads, validated changes with expected versions and payloads for writes | Recoverable catalog generation and stable access to its referenced data  | Project open, authoring, import and streaming                  |
+| <a name="provider-catalog-and-engine-content"></a>Catalog and Engine Content | Saved project inventory and read-only engine definitions                                     | ID, path, type, dependency and provenance lookup                         | Documents, Content Browser, builders and runtime resolution    |
+| <a name="provider-import-and-reimport"></a>Import and reimport               | Source bytes, conventions, settings, prior member identities and overrides                   | Staged native assets, relationships, correspondence and diagnostics      | Project authoring session and import review                    |
+| <a name="provider-project-authoring-session"></a>Project authoring session   | Saved baseline, current documents, edit targets and validated commands                       | Coherent working changes, shared history, dirty state and save requests  | Editors, storage, previews, Play launch and Experiments        |
+| <a name="provider-component-and-asset-types"></a>Component and asset types   | Field metadata, domain constraints, reference semantics and permitted edits                  | Validated values, dependencies, serialization and change information     | Import, authoring, Scene composition and World instantiation   |
+| <a name="provider-scene-composition"></a>Scene composition                   | Root Scene, linked sources, placement paths, bindings and overrides at chosen revisions      | Resolved hierarchy, stable member identities and unresolved dependencies | World instantiation, source editing, validation and inspection |
+| <a name="provider-domain-cooks"></a>Domain cooks                             | Resolved inputs, interpretation, product requirements and builder versions                   | Rebuildable products with compatibility keys and known losses            | Derived data cache, streaming and domain readers               |
+| <a name="provider-graph-authoring"></a>Graph authoring                       | Typed ports, document operations and domain rules                                            | Validated connections and diagnostics for the domain compiler            | Material, procedural or behavior tools where supported         |
 
 The editor reads the working overlay on the catalog. A saved-only process
 can start from a committed generation. A [Play launch](#play-in-editor)
@@ -1411,16 +1409,16 @@ parameter need not rebuild either graph if the existing structure remains valid.
 
 ### World evaluation
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-runtime-session"></a>Runtime session | Mode, chosen starting state, settings, clock and activation requests | Independent World lifetimes, enabled systems and update contexts | World systems, hosts, previews, Simulate and Play |
-| <a name="provider-time-and-update-coordination"></a>Time and update coordination | Elapsed or controlled time, step policy, pause state and ordered input | Tick intervals, evaluation times and interpolation context | Runtime systems, previews, replay checks and presentation |
-| <a name="provider-tajsecs-and-entity-hierarchy"></a>TajsECS and entity hierarchy | Resolved members, component schemas and accepted structural changes | World-scoped handles, component queries and ordered relationships | Transform evaluation, simulation, extraction and inspection |
-| <a name="provider-world-membership"></a>World membership | Logical identities, layer state, streaming sources and available regions | Active population, exclusions and missing coverage per operation | Simulation, spatial queries, extraction and tools |
-| <a name="provider-transform-and-pose-evaluation"></a>Transform and pose evaluation | Parent relationships, local values, authoritative motion and deformation | Placed transforms, evaluated poses, bounds and valid previous correspondence | Geometry, collision, cameras, lights, audio and tools |
-| <a name="provider-camera-evaluation"></a>Camera evaluation | Selected component or navigation camera, transform, lens, viewport and origin | View and projection, ray mapping and previous-view correspondence where valid | Visibility, detail demand, picking, reconstruction and capture |
-| <a name="provider-spatial-indexing"></a>Spatial indexing | Population, evaluated bounds, query domain and change history | Candidate sets with region and validity information | Visibility, collision, navigation, ray builds and editor queries |
-| <a name="provider-world-publication"></a>World publication | Agreed evaluation stage, member identities, poses, bindings, lights, environment and changes | Coherent observations and deltas for a known baseline | Render extraction, audio, tools, capture and downstream queries |
+| Provider                                                                           | Inputs                                                                                       | Result                                                                        | Readers                                                          |
+|------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------|------------------------------------------------------------------|
+| <a name="provider-runtime-session"></a>Runtime session                             | Mode, chosen starting state, settings, clock and activation requests                         | Independent World lifetimes, enabled systems and update contexts              | World systems, hosts, previews, Simulate and Play                |
+| <a name="provider-time-and-update-coordination"></a>Time and update coordination   | Elapsed or controlled time, step policy, pause state and ordered input                       | Tick intervals, evaluation times and interpolation context                    | Runtime systems, previews, replay checks and presentation        |
+| <a name="provider-tajsecs-and-entity-hierarchy"></a>TajsECS and entity hierarchy   | Resolved members, component schemas and accepted structural changes                          | World-scoped handles, component queries and ordered relationships             | Transform evaluation, simulation, extraction and inspection      |
+| <a name="provider-world-membership"></a>World membership                           | Logical identities, layer state, streaming sources and available regions                     | Active population, exclusions and missing coverage per operation              | Simulation, spatial queries, extraction and tools                |
+| <a name="provider-transform-and-pose-evaluation"></a>Transform and pose evaluation | Parent relationships, local values, authoritative motion and deformation                     | Placed transforms, evaluated poses, bounds and valid previous correspondence  | Geometry, collision, cameras, lights, audio and tools            |
+| <a name="provider-camera-evaluation"></a>Camera evaluation                         | Selected component or navigation camera, transform, lens, viewport and origin                | View and projection, ray mapping and previous-view correspondence where valid | Visibility, detail demand, picking, reconstruction and capture   |
+| <a name="provider-spatial-indexing"></a>Spatial indexing                           | Population, evaluated bounds, query domain and change history                                | Candidate sets with region and validity information                           | Visibility, collision, navigation, ray builds and editor queries |
+| <a name="provider-world-publication"></a>World publication                         | Agreed evaluation stage, member identities, poses, bindings, lights, environment and changes | Coherent observations and deltas for a known baseline                         | Render extraction, audio, tools, capture and downstream queries  |
 
 The [simulation systems](#simulation-and-other-domains) operate on the
 World at named stages. A physics step can read starting transforms and
@@ -1437,19 +1435,19 @@ product has an available producer or an explicit failure. A [FramePlan](#renderi
 records the selected combination. The tables describe possible paths through
 that combination. A single implementation may supply several results.
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-scene-extraction"></a>Scene extraction | World observation, region and reader requirements, referenced products | Stable instance and section identities, poses, bindings, lights, media and change ranges | Planning, geometry, material and light preparation |
-| <a name="provider-tajsrenderer"></a>TajsRenderer | View request, extracted state, intent, capabilities, valid caches and admission results | Effective settings, selected providers, required products and reader lifetimes | Render graph, diagnostics and capture |
-| <a name="provider-render-graph"></a>Render graph | Pass declarations, external inputs, resource accesses and required outputs | Ordered work, synchronization and transient lifetimes | Graphics submission and profiling |
-| <a name="provider-texture-processing-and-streaming"></a>Texture processing and streaming | Image and binding semantics, sampler requirements, cooked products and demand | Published levels, sampling metadata and unmet detail | TajsMaterials, deformation, environment, tools and UI |
-| <a name="provider-tajsgeometry"></a>TajsGeometry | Evaluated sections, deformation, material requirements, reader regions and resident coverage | Per-reader representations, correspondence, bounds, draw or build inputs and refinement requests | Raster, TajsBVH, shadows, GI and picking |
-| <a name="provider-tajsbvh"></a>TajsBVH | Eligible geometry, transforms, bounds and update history | Valid acceleration structures and traversal candidates | TajsRT and compatible spatial queries |
-| <a name="provider-tajsrt"></a>TajsRT | Ray interval, population, geometry, acceleration when used and hit acceptance rules | Intersections, visibility or transmittance with completeness | Camera rays, shadows, transport, selection and comparisons with other paths |
-| <a name="provider-primary-visibility"></a>Primary visibility | Camera samples, eligible geometry, raster or ray provider and applicable material coverage | Winning surface identity, depth and reconstruction data or a classified miss | Shading, guides, picking and diagnostics |
-| <a name="provider-decal-evaluation"></a>Decal evaluation | Receiver attributes, projector or mesh mapping, eligibility, ordered layers and material signals | Changes to the declared receiver properties with layer provenance | Surface evaluation, lighting, ray hits and inspection |
-| <a name="provider-surface-reconstruction"></a>Surface reconstruction | Winning primitive, placement, matching vertex data, sample coordinates and pose | Position, geometric and shading frames, UVs and footprint information | Material evaluation, receiver queries and guides |
-| <a name="provider-tajsmaterials"></a>TajsMaterials | Resolved bindings, texture views, procedural inputs, hit attributes and footprint as required | Coverage, displacement, surface response, emission or boundary properties | Geometry evaluation, hit tests, light preparation and shading |
+| Provider                                                                                 | Inputs                                                                                           | Result                                                                                           | Readers                                                                     |
+|------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------|
+| <a name="provider-scene-extraction"></a>Scene extraction                                 | World observation, region and reader requirements, referenced products                           | Stable instance and section identities, poses, bindings, lights, media and change ranges         | Planning, geometry, material and light preparation                          |
+| <a name="provider-tajsrenderer"></a>TajsRenderer                                         | View request, extracted state, intent, capabilities, valid caches and admission results          | Effective settings, selected providers, required products and reader lifetimes                   | Render graph, diagnostics and capture                                       |
+| <a name="provider-render-graph"></a>Render graph                                         | Pass declarations, external inputs, resource accesses and required outputs                       | Ordered work, synchronization and transient lifetimes                                            | Graphics submission and profiling                                           |
+| <a name="provider-texture-processing-and-streaming"></a>Texture processing and streaming | Image and binding semantics, sampler requirements, cooked products and demand                    | Published levels, sampling metadata and unmet detail                                             | TajsMaterials, deformation, environment, tools and UI                       |
+| <a name="provider-tajsgeometry"></a>TajsGeometry                                         | Evaluated sections, deformation, material requirements, reader regions and resident coverage     | Per-reader representations, correspondence, bounds, draw or build inputs and refinement requests | Raster, TajsBVH, shadows, GI and picking                                    |
+| <a name="provider-tajsbvh"></a>TajsBVH                                                   | Eligible geometry, transforms, bounds and update history                                         | Valid acceleration structures and traversal candidates                                           | TajsRT and compatible spatial queries                                       |
+| <a name="provider-tajsrt"></a>TajsRT                                                     | Ray interval, population, geometry, acceleration when used and hit acceptance rules              | Intersections, visibility or transmittance with completeness                                     | Camera rays, shadows, transport, selection and comparisons with other paths |
+| <a name="provider-primary-visibility"></a>Primary visibility                             | Camera samples, eligible geometry, raster or ray provider and applicable material coverage       | Winning surface identity, depth and reconstruction data or a classified miss                     | Shading, guides, picking and diagnostics                                    |
+| <a name="provider-decal-evaluation"></a>Decal evaluation                                 | Receiver attributes, projector or mesh mapping, eligibility, ordered layers and material signals | Changes to the declared receiver properties with layer provenance                                | Surface evaluation, lighting, ray hits and inspection                       |
+| <a name="provider-surface-reconstruction"></a>Surface reconstruction                     | Winning primitive, placement, matching vertex data, sample coordinates and pose                  | Position, geometric and shading frames, UVs and footprint information                            | Material evaluation, receiver queries and guides                            |
+| <a name="provider-tajsmaterials"></a>TajsMaterials                                       | Resolved bindings, texture views, procedural inputs, hit attributes and footprint as required    | Coverage, displacement, surface response, emission or boundary properties                        | Geometry evaluation, hit tests, light preparation and shading               |
 
 **Separate the material questions.** A displacement input can change
 geometry before a hit exists. A mask can reject a candidate before the
@@ -1457,19 +1455,19 @@ winner is known. A roughness signal may only be needed for shading. Publish
 the binding requirements early enough to plan each operation. Making every
 candidate depend on a fully shaded winner would create a cycle.
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-light-and-environment-preparation"></a>Light and environment preparation | Evaluated emitters, emissive geometry, material signals, sky and sampling policy | Light samples, distributions, background and incident environment data | Direct lighting, GI and path integration |
-| <a name="provider-direct-lighting"></a>Direct lighting | Surface response, light samples, weights and visibility for each enabled connection | Direct diffuse and specular estimates | Lighting composition and integrators |
-| <a name="provider-medium-evaluation"></a>Medium evaluation | Ray segment, occupied media, density, optical properties, incident light and visibility as needed | Segment transmittance and, when requested, emitted and scattered light | Sky, fog, cloud and water evaluation, shadows and transport |
-| <a name="provider-tajsshadows"></a>TajsShadows | Receiver, light connection, eligible casters, coverage and transmission | Visibility or transmittance for that connection | Direct lighting and integrators requesting that connection |
-| <a name="provider-tajsgi"></a>TajsGI | Surface response, incident lighting, available scene queries and validated reuse | Indirect diffuse and specular estimates over declared paths | Lighting composition and diagnostics |
-| <a name="provider-tajsao"></a>TajsAO | Declared ambient term, local visibility inputs and scale | Occlusion for that unresolved term | Its designated lighting consumer |
-| <a name="provider-tajspt"></a>TajsPT | Camera or initial hit, scattering, emitters, media, successive queries and sampling policy | Path estimates, sample counts and convergence information | Path Transport, Path Reference and comparison tools |
-| <a name="provider-tajslighting"></a>TajsLighting | Enabled contributions, assignment of paths, visibility and estimator results | Accounted scene-linear contributions and combined lighting | Reconstruction, exposure, raw outputs and comparisons |
-| <a name="provider-temporal-guides"></a>Temporal guides | Current and prior surface correspondence, depth, camera, jitter and origin | Motion, projected depth and validity for matching samples | Reprojection, denoising, upscaling and diagnostics |
-| <a name="provider-reconstruction"></a>Reconstruction | Requested image, compatible guides, motion, history and validity | Reconstructed image and next history for the view | Post-processing, display and diagnostic capture |
-| <a name="provider-post-processing-and-presentation"></a>Post-processing and presentation | Selected image, exposure and display transform, optional UI and destination | Display output or export with processing identified | Editor, Play, headless output and capture |
+| Provider                                                                                   | Inputs                                                                                            | Result                                                                 | Readers                                                     |
+|--------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------|------------------------------------------------------------------------|-------------------------------------------------------------|
+| <a name="provider-light-and-environment-preparation"></a>Light and environment preparation | Evaluated emitters, emissive geometry, material signals, sky and sampling policy                  | Light samples, distributions, background and incident environment data | Direct lighting, GI and path integration                    |
+| <a name="provider-direct-lighting"></a>Direct lighting                                     | Surface response, light samples, weights and visibility for each enabled connection               | Direct diffuse and specular estimates                                  | Lighting composition and integrators                        |
+| <a name="provider-medium-evaluation"></a>Medium evaluation                                 | Ray segment, occupied media, density, optical properties, incident light and visibility as needed | Segment transmittance and, when requested, emitted and scattered light | Sky, fog, cloud and water evaluation, shadows and transport |
+| <a name="provider-tajsshadows"></a>TajsShadows                                             | Receiver, light connection, eligible casters, coverage and transmission                           | Visibility or transmittance for that connection                        | Direct lighting and integrators requesting that connection  |
+| <a name="provider-tajsgi"></a>TajsGI                                                       | Surface response, incident lighting, available scene queries and validated reuse                  | Indirect diffuse and specular estimates over declared paths            | Lighting composition and diagnostics                        |
+| <a name="provider-tajsao"></a>TajsAO                                                       | Declared ambient term, local visibility inputs and scale                                          | Occlusion for that unresolved term                                     | Its designated lighting consumer                            |
+| <a name="provider-tajspt"></a>TajsPT                                                       | Camera or initial hit, scattering, emitters, media, successive queries and sampling policy        | Path estimates, sample counts and convergence information              | Path Transport, Path Reference and comparison tools         |
+| <a name="provider-tajslighting"></a>TajsLighting                                           | Enabled contributions, assignment of paths, visibility and estimator results                      | Accounted scene-linear contributions and combined lighting             | Reconstruction, exposure, raw outputs and comparisons       |
+| <a name="provider-temporal-guides"></a>Temporal guides                                     | Current and prior surface correspondence, depth, camera, jitter and origin                        | Motion, projected depth and validity for matching samples              | Reprojection, denoising, upscaling and diagnostics          |
+| <a name="provider-reconstruction"></a>Reconstruction                                       | Requested image, compatible guides, motion, history and validity                                  | Reconstructed image and next history for the view                      | Post-processing, display and diagnostic capture             |
+| <a name="provider-post-processing-and-presentation"></a>Post-processing and presentation   | Selected image, exposure and display transform, optional UI and destination                       | Display output or export with processing identified                    | Editor, Play, headless output and capture                   |
 
 For example, a camera ray can use TajsRT without enabling ray-traced
 shadows. A shadow map can require off-screen geometry even if no ray runs.
@@ -1481,16 +1479,16 @@ any production inputs or code it shares.
 
 ### Hosts and tools
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-application"></a>Application | Launch mode, project location, arguments and available services | Configured host, validated operation requests and process outcomes | Editor, player, automation and command-line users |
-| <a name="provider-tajsui"></a>TajsUI | Host widget tree, layout, style, text, routed input and accessibility state | Interaction events, layout and draw commands | Editor tools, runtime interfaces, Gallery and UI compositor |
-| <a name="provider-workspace-and-specialized-editors"></a>Workspace and specialized editors | Documents, property metadata, selection, focus and UI events | Edit commands, view requests and user layout | Authoring session, viewports, previews and inspectors |
-| <a name="provider-viewport-and-picking"></a>Viewport and picking | Camera, render view, displayed publication and requested selection semantics | Image and a selection candidate tied to a World and placement | Scene Editor, Outliner, Inspector, gizmos and Lab views |
-| <a name="provider-simulate-and-play-hosts"></a>Simulate and Play hosts | Launch snapshot, mode, controls and applicable project behavior | Session requests, observation and stop controls | Runtime, inspection, audio and presentation |
-| <a name="provider-fixture-and-experiment-tools"></a>Fixture and Experiment tools | Defined case, procedure, variants, evidence requirements and input revisions | Run request usable interactively or headlessly | Lab, ordinary project tools and automation |
-| <a name="provider-capture-and-diagnostics"></a>Capture and diagnostics | Requested products, execution identities, readback completion and measurement context | Images, numeric fields, work records and missing-output reasons | Debug views, comparisons and performance analysis |
-| <a name="provider-reference-and-qualification"></a>Reference and qualification | Defined claim, recoverable inputs, independent expectations, measured outputs and uncertainty | Scoped conclusions and reasons to recheck | Research, adoption decisions and regression checks |
+| Provider                                                                                   | Inputs                                                                                        | Result                                                             | Readers                                                     |
+|--------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|--------------------------------------------------------------------|-------------------------------------------------------------|
+| <a name="provider-application"></a>Application                                             | Launch mode, project location, arguments and available services                               | Configured host, validated operation requests and process outcomes | Editor, player, automation and command-line users           |
+| <a name="provider-tajsui"></a>TajsUI                                                       | Host widget tree, layout, style, text, routed input and accessibility state                   | Interaction events, layout and draw commands                       | Editor tools, runtime interfaces, Gallery and UI compositor |
+| <a name="provider-workspace-and-specialized-editors"></a>Workspace and specialized editors | Documents, property metadata, selection, focus and UI events                                  | Edit commands, view requests and user layout                       | Authoring session, viewports, previews and inspectors       |
+| <a name="provider-viewport-and-picking"></a>Viewport and picking                           | Camera, render view, displayed publication and requested selection semantics                  | Image and a selection candidate tied to a World and placement      | Scene Editor, Outliner, Inspector, gizmos and Lab views     |
+| <a name="provider-simulate-and-play-hosts"></a>Simulate and Play hosts                     | Launch snapshot, mode, controls and applicable project behavior                               | Session requests, observation and stop controls                    | Runtime, inspection, audio and presentation                 |
+| <a name="provider-fixture-and-experiment-tools"></a>Fixture and Experiment tools           | Defined case, procedure, variants, evidence requirements and input revisions                  | Run request usable interactively or headlessly                     | Lab, ordinary project tools and automation                  |
+| <a name="provider-capture-and-diagnostics"></a>Capture and diagnostics                     | Requested products, execution identities, readback completion and measurement context         | Images, numeric fields, work records and missing-output reasons    | Debug views, comparisons and performance analysis           |
+| <a name="provider-reference-and-qualification"></a>Reference and qualification             | Defined claim, recoverable inputs, independent expectations, measured outputs and uncertainty | Scoped conclusions and reasons to recheck                          | Research, adoption decisions and regression checks          |
 
 An Inspector can request a change while a viewport is closed. A headless
 import can run without a render device when its products are CPU-only.
@@ -1510,14 +1508,14 @@ Give each feedback path an explicit boundary. A dependency on the result
 currently being computed needs a defined iteration with initialization,
 limits and failure behavior, or a different split of the operation.
 
-| Feedback | What can proceed now | What can change later |
-| --- | --- | --- |
-| GPU detail requests | Draw from a published, complete representation within the reader's allowance. | CPU admission and completed uploads can change a later mapping after revalidation. |
-| Budget denial | Resolve a feasible plan or report the unmet requirement before submitting dependent work. | Another request can retry after capacity changes. Avoid repeatedly requesting the same rejected plan. |
-| Animation and physics | Read a named starting pose and apply the declared drive policy. | Publish the resolved pose and pass valid contact or motion results to the next consuming stage. |
-| Temporal rendering | Use compatible prior observations or initialize without history. | Make the new history available only to a compatible successor. |
-| Editor preview | Display a working value under the current edit target. | Commit one transaction or cancel. A delayed preview cannot reinstate a canceled value. |
-| Picking | Decode the displayed identity against the publication that produced it. | Resolve the intended target in the current document before editing. Reject an expired or ambiguous mapping. |
+| Feedback              | What can proceed now                                                                      | What can change later                                                                                       |
+|-----------------------|-------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------|
+| GPU detail requests   | Draw from a published, complete representation within the reader's allowance.             | CPU admission and completed uploads can change a later mapping after revalidation.                          |
+| Budget denial         | Resolve a feasible plan or report the unmet requirement before submitting dependent work. | Another request can retry after capacity changes. Avoid repeatedly requesting the same rejected plan.       |
+| Animation and physics | Read a named starting pose and apply the declared drive policy.                           | Publish the resolved pose and pass valid contact or motion results to the next consuming stage.             |
+| Temporal rendering    | Use compatible prior observations or initialize without history.                          | Make the new history available only to a compatible successor.                                              |
+| Editor preview        | Display a working value under the current edit target.                                    | Commit one transaction or cancel. A delayed preview cannot reinstate a canceled value.                      |
+| Picking               | Decode the displayed identity against the publication that produced it.                   | Resolve the intended target in the current document before editing. Reject an expired or ambiguous mapping. |
 
 Keep the first usable state explicit. The first frame needs a way to
 obtain initial geometry coverage and discover missing pages before feedback
@@ -1539,18 +1537,18 @@ the previous influence of a moved or removed input. Check [surface changes](#wha
 separately. A retained input can be physically shared even when its readers
 must produce different answers.
 
-| Change | Reconsider | Preserve when still valid |
-| --- | --- | --- |
-| Rename or move an asset | Catalog paths, browser, search and any explicitly path-dependent inputs | ID-based references, placements and content-derived products |
-| Reimport a skeleton or mesh | Member matching, clip targets, skin bindings, material slots, correspondence, collision and derived products | Unrelated working edits and previously pinned Play or capture inputs |
-| Edit a linked Scene source | All placements using the changed version, local override validity, bounds and regional membership | Independent placements of other sources and unrelated overrides |
-| Sculpt terrain or open a hole | Surface samples, adjacent seams, anchored objects, scatter, collision, navigation, shadows and indirect influence | Distant regions whose dependencies exclude the changed area |
-| Change a layer or unload a cell | Participation, query completeness, subscriptions, retained state and remaining reader demand | Logical references, other Worlds and independently needed backing |
-| Change a light, sky or emissive material | Light selection, distributions, affected visibility and radiance caches, accumulation and exposure | Geometry and acceleration inputs unaffected by the edit |
-| Change the active method or output | Required providers, pipeline variants, guide demand, compatible history and effective cost | Products still required by another method or view |
-| Change a shader interface or compiler target | Reflected layouts, bindings, pipeline compatibility, dependent caches and evidence | Original assets and CPU results independent of that interface |
-| Close a viewport, stop Play or replace a device | Expired destinations, pending work, subscriptions, device generations and last-reader retirement | Authored state and compatible products outside the ended lifetime |
-| Change a Fixture, reference or error limit | Which claims earlier runs can support and which comparisons need repeating | Original evidence with its recorded conditions |
+| Change                                          | Reconsider                                                                                                        | Preserve when still valid                                            |
+|-------------------------------------------------|-------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------|
+| Rename or move an asset                         | Catalog paths, browser, search and any explicitly path-dependent inputs                                           | ID-based references, placements and content-derived products         |
+| Reimport a skeleton or mesh                     | Member matching, clip targets, skin bindings, material slots, correspondence, collision and derived products      | Unrelated working edits and previously pinned Play or capture inputs |
+| Edit a linked Scene source                      | All placements using the changed version, local override validity, bounds and regional membership                 | Independent placements of other sources and unrelated overrides      |
+| Sculpt terrain or open a hole                   | Surface samples, adjacent seams, anchored objects, scatter, collision, navigation, shadows and indirect influence | Distant regions whose dependencies exclude the changed area          |
+| Change a layer or unload a cell                 | Participation, query completeness, subscriptions, retained state and remaining reader demand                      | Logical references, other Worlds and independently needed backing    |
+| Change a light, sky or emissive material        | Light selection, distributions, affected visibility and radiance caches, accumulation and exposure                | Geometry and acceleration inputs unaffected by the edit              |
+| Change the active method or output              | Required providers, pipeline variants, guide demand, compatible history and effective cost                        | Products still required by another method or view                    |
+| Change a shader interface or compiler target    | Reflected layouts, bindings, pipeline compatibility, dependent caches and evidence                                | Original assets and CPU results independent of that interface        |
+| Close a viewport, stop Play or replace a device | Expired destinations, pending work, subscriptions, device generations and last-reader retirement                  | Authored state and compatible products outside the ended lifetime    |
+| Change a Fixture, reference or error limit      | Which claims earlier runs can support and which comparisons need repeating                                        | Original evidence with its recorded conditions                       |
 
 **Example — two uses of one leaf.** A material preview and a running game
 can share source pixels. The author changes the previewed material's cutoff.
@@ -1568,13 +1566,13 @@ directions. Remove the input and observe the declared failure or fallback.
 Remove the last reader and verify that exclusive work stops and backing
 retires safely. Include a second reader to catch premature release.
 
-| Exercise | Trace to inspect | What would reveal a broken boundary |
-| --- | --- | --- |
-| Reimport a moving cutout, then inspect one shadow | Source member → binding and pose → caster coverage → light connection → direct contribution | Camera and shadow silently use incompatible poses, or a stale cook replaces an edited binding |
-| Sculpt a path and start Simulate before its navigation rebuild finishes | Terrain edit → affected regions → collision and navigation readiness → query | An old route is presented as current through a new hole |
-| Open a material preview, change its light and close it during a texture upload | Preview World → view demand → shared upload → last reader | The authored Scene's light changes or its texture disappears |
-| Switch from a shaded view to object IDs | Requested output → effective plan → coverage reads → identity → selection | Lighting still runs without a reader, or an expired draw index selects a different entity |
-| Run one Fixture in the Lab and headlessly | Input revisions → effective providers → completed observations → comparison | A workspace preference changes a supposedly matched result or a fallback is credited to the requested provider |
+| Exercise                                                                       | Trace to inspect                                                                            | What would reveal a broken boundary                                                                            |
+|--------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|
+| Reimport a moving cutout, then inspect one shadow                              | Source member → binding and pose → caster coverage → light connection → direct contribution | Camera and shadow silently use incompatible poses, or a stale cook replaces an edited binding                  |
+| Sculpt a path and start Simulate before its navigation rebuild finishes        | Terrain edit → affected regions → collision and navigation readiness → query                | An old route is presented as current through a new hole                                                        |
+| Open a material preview, change its light and close it during a texture upload | Preview World → view demand → shared upload → last reader                                   | The authored Scene's light changes or its texture disappears                                                   |
+| Switch from a shaded view to object IDs                                        | Requested output → effective plan → coverage reads → identity → selection                   | Lighting still runs without a reader, or an expired draw index selects a different entity                      |
+| Run one Fixture in the Lab and headlessly                                      | Input revisions → effective providers → completed observations → comparison                 | A workspace preference changes a supposedly matched result or a fallback is credited to the requested provider |
 
 ## Projects and assets
 
@@ -1587,13 +1585,13 @@ silently choose another startup asset.
 
 ### Asset ownership
 
-| Operation | Authority |
-| --- | --- |
-| Browse and resolve | The Content Browser presents the project's catalog and working changes. Search indexes and thumbnails can be rebuilt from that inventory. |
-| Import and reimport | The importer interprets source members and proposes changes with provenance. The authoring session validates and accepts the transaction. |
-| Edit | The asset type defines legal values and relationships. The document holds working state. The specialized editor supplies controls. |
-| Save | Project storage publishes the validated catalog changes and required payloads together. A storage location can change without changing an asset ID. |
-| Cook | The product owner specifies the representation and its inputs for the intended readers. Asset processing runs the build and can reuse matching cached results. |
+| Operation           | Authority                                                                                                                                                      |
+|---------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Browse and resolve  | The Content Browser presents the project's catalog and working changes. Search indexes and thumbnails can be rebuilt from that inventory.                      |
+| Import and reimport | The importer interprets source members and proposes changes with provenance. The authoring session validates and accepts the transaction.                      |
+| Edit                | The asset type defines legal values and relationships. The document holds working state. The specialized editor supplies controls.                             |
+| Save                | Project storage publishes the validated catalog changes and required payloads together. A storage location can change without changing an asset ID.            |
+| Cook                | The product owner specifies the representation and its inputs for the intended readers. Asset processing runs the build and can reuse matching cached results. |
 
 For example, one building file can produce a Scene, meshes and materials.
 The import record relates source members to their project IDs. Moving a
@@ -1632,13 +1630,13 @@ A new file per asset or a new image codec is unnecessary. See
 [import ownership](ARCHITECTURE.md#import-ownership-and-persistence)
 for current formats and limitations.
 
-| Stage | What the author can expect |
-| --- | --- |
-| Inspect | See the proposed hierarchy, member identities, dependencies, units, material slots and unsupported data before accepting a consequential conversion. Identify missing external images and ambiguous mappings. |
-| Convert | Translate supported members into native definitions. Keep shared uses linked, distinct editable members distinct and the mapping back to their origins. Preserve the source data needed to rebuild supported content, including embedded and externally referenced images. |
-| Accept and save | Accept the staged graph as one action. Save the definitions, references, import settings and required native payloads together. A saved project can reopen and rebuild its products without the original workstation's paths. |
-| Prepare | Build device and workload products as needed. Allow an early preview with its limitations visible. Losing the derived cache can cost preparation time. It cannot erase an authored material or image. |
-| Reimport | Compare the previously imported values, new source and local edits. Update untouched values, preserve explicit overrides and surface incompatible changes for repair. Report added, removed and unmatched members before destructive replacement. |
+| Stage           | What the author can expect                                                                                                                                                                                                                                                 |
+|-----------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Inspect         | See the proposed hierarchy, member identities, dependencies, units, material slots and unsupported data before accepting a consequential conversion. Identify missing external images and ambiguous mappings.                                                              |
+| Convert         | Translate supported members into native definitions. Keep shared uses linked, distinct editable members distinct and the mapping back to their origins. Preserve the source data needed to rebuild supported content, including embedded and externally referenced images. |
+| Accept and save | Accept the staged graph as one action. Save the definitions, references, import settings and required native payloads together. A saved project can reopen and rebuild its products without the original workstation's paths.                                              |
+| Prepare         | Build device and workload products as needed. Allow an early preview with its limitations visible. Losing the derived cache can cost preparation time. It cannot erase an authored material or image.                                                                      |
+| Reimport        | Compare the previously imported values, new source and local edits. Update untouched values, preserve explicit overrides and surface incompatible changes for repair. Report added, removed and unmatched members before destructive replacement.                          |
 
 For two brick materials using one image, keep the image reusable
 even if one brick needs different tiling. Identical bytes can share storage.
@@ -1701,13 +1699,13 @@ together. Preserve local names, paths, texture settings, collision and weld
 choices. Require confirmation when correspondence is ambiguous, including
 a reordered primitive that previously matched by ordinal.
 
-| Evidence | Decision |
-| --- | --- |
-| Only the source changed | Update the untouched field. |
-| Local edit or explicit pin with unchanged source | Keep the local value, including an explicit clear or a pin equal to the old source. |
-| Changes converge | Keep the common value and any explicit override intent. |
-| Changes conflict | Show previous, local and incoming values. Require **Keep local** or **Use source**. |
-| Unknown previous value or omitted input | Require a decision before overwriting or filling the field. A missing image cannot clear a saved binding. |
+| Evidence                                         | Decision                                                                                                  |
+|--------------------------------------------------|-----------------------------------------------------------------------------------------------------------|
+| Only the source changed                          | Update the untouched field.                                                                               |
+| Local edit or explicit pin with unchanged source | Keep the local value, including an explicit clear or a pin equal to the old source.                       |
+| Changes converge                                 | Keep the common value and any explicit override intent.                                                   |
+| Changes conflict                                 | Show previous, local and incoming values. Require **Keep local** or **Use source**.                       |
+| Unknown previous value or omitted input          | Require a decision before overwriting or filling the field. A missing image cannot clear a saved binding. |
 
 Advance the baseline to each accepted incoming value even when an override
 wins. Leave unavailable values unresolved. Reset restores the accepted
@@ -1748,26 +1746,26 @@ and [texture bindings](#texture-and-material-ownership).
 
 The table describes current adapter paths. An approximation can preserve selected values while changing how the material behaves in the source renderer.
 
-| Source | Color, data and roughness | Coverage and optical inputs |
-| --- | --- | --- |
-| [glTF and GLB](../engine/assets/gltf.cpp) | Base color and emission use sRGB RGB and linear factors. Roughness is G and metallic is B, both linear and multiplied by their factors. Occlusion is R with separate strength. Normal RGB is linear with separate XY scale. | `OPAQUE`, `MASK` with cutoff and `BLEND` determine coverage. Base alpha combines the linear factor, texture alpha and vertex alpha where used. Preserve `doubleSided`. Transmission, thickness and attenuation are separate. |
-| [Blender](../tools/import/blender_shading.py) | At the saved frame, supported Principled inputs become native color, roughness, metallic, emission and normal bindings. The bridge packs roughness into G and metallic into B. It directly passes through compatible images and evaluates or bakes other supported inputs. | Supported Alpha inputs become base alpha. Linked or fractional Principled alpha selects native blend. The bridge maps backface culling, selected transparent mixes and selected optical inputs. It does not generally reproduce the source node tree or coverage method. |
-| [FBX](../engine/assets/fbx.cpp) | Interpret the shader family and map roles supplied by ufbx. PBR roughness and metalness maps ordinarily take R, with G/B for a recognized glTF-family shader. Glossiness is inverted when used for roughness. Legacy Lambert/Phong uses a native shading approximation, with specular exponent `n` mapped to roughness `sqrt(2/(n+2))`. | Explicit opacity can be packed with base color. Shared image alpha or separate opacity luminance participates according to the adapter rule. Legacy transparency is inverted to opacity. Physical transmission is mapped separately for supported PBR inputs. Transmission depth has no unambiguous native thickness mapping. |
-| [OBJ and MTL](../engine/assets/obj.cpp) | `Kd`, `Ks`, `Ke` and their color maps supply base, specular and emission. `Pr` and `Pm` supply explicit roughness and metallic. `map_Pr` takes precedence over `map_Ns`. `Ns` and `map_Ns` use the Phong approximation above, with the sampled `map_Ns` scaling the exponent. Scalar maps use the selected linear channel or the adapter's weighted RGB default and supported gain and bias. | `d` is opacity and `Tr` is its complement. `map_d` combines with any diffuse alpha using a common mapping. The adapter uses blending for dissolve. `Ni` supplies IOR. Legacy `illum` reflection and refraction and `Tf` filtering lack equivalent transport in this adapter. |
-| [PBRT v4](../engine/assets/pbrt.cpp) | Convert supported diffuse, conductor, dielectric, coated, diffuse-transmission and hair inputs to native parameters. Image maps take linear or sRGB encoding. The adapter defaults PNG to sRGB and other formats to linear. It supports a subset of UV texture expressions. | Shape `alpha` becomes native opacity or packed base alpha using native coverage behavior. The shape owns coverage even when several shapes share one named BSDF. Dielectric interfaces and supported media map separately. |
-| Standalone images and PBRT `plymesh` | A standalone image supplies pixels. The selected asset interpretation and material binding supply the role. PLY in this import path supplies geometry attributes. | The enclosing PBRT shape supplies material and alpha for `plymesh`. |
+| Source                                        | Color, data and roughness                                                                                                                                                                                                                                                                                                                                                                    | Coverage and optical inputs                                                                                                                                                                                                                                                                                                   |
+|-----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [glTF and GLB](../engine/assets/gltf.cpp)     | Base color and emission use sRGB RGB and linear factors. Roughness is G and metallic is B, both linear and multiplied by their factors. Occlusion is R with separate strength. Normal RGB is linear with separate XY scale.                                                                                                                                                                  | `OPAQUE`, `MASK` with cutoff and `BLEND` determine coverage. Base alpha combines the linear factor, texture alpha and vertex alpha where used. Preserve `doubleSided`. Transmission, thickness and attenuation are separate.                                                                                                  |
+| [Blender](../tools/import/blender_shading.py) | At the saved frame, supported Principled inputs become native color, roughness, metallic, emission and normal bindings. The bridge packs roughness into G and metallic into B. It directly passes through compatible images and evaluates or bakes other supported inputs.                                                                                                                   | Supported Alpha inputs become base alpha. Linked or fractional Principled alpha selects native blend. The bridge maps backface culling, selected transparent mixes and selected optical inputs. It does not generally reproduce the source node tree or coverage method.                                                      |
+| [FBX](../engine/assets/fbx.cpp)               | Interpret the shader family and map roles supplied by ufbx. PBR roughness and metalness maps ordinarily take R, with G/B for a recognized glTF-family shader. Glossiness is inverted when used for roughness. Legacy Lambert/Phong uses a native shading approximation, with specular exponent `n` mapped to roughness `sqrt(2/(n+2))`.                                                      | Explicit opacity can be packed with base color. Shared image alpha or separate opacity luminance participates according to the adapter rule. Legacy transparency is inverted to opacity. Physical transmission is mapped separately for supported PBR inputs. Transmission depth has no unambiguous native thickness mapping. |
+| [OBJ and MTL](../engine/assets/obj.cpp)       | `Kd`, `Ks`, `Ke` and their color maps supply base, specular and emission. `Pr` and `Pm` supply explicit roughness and metallic. `map_Pr` takes precedence over `map_Ns`. `Ns` and `map_Ns` use the Phong approximation above, with the sampled `map_Ns` scaling the exponent. Scalar maps use the selected linear channel or the adapter's weighted RGB default and supported gain and bias. | `d` is opacity and `Tr` is its complement. `map_d` combines with any diffuse alpha using a common mapping. The adapter uses blending for dissolve. `Ni` supplies IOR. Legacy `illum` reflection and refraction and `Tf` filtering lack equivalent transport in this adapter.                                                  |
+| [PBRT v4](../engine/assets/pbrt.cpp)          | Convert supported diffuse, conductor, dielectric, coated, diffuse-transmission and hair inputs to native parameters. Image maps take linear or sRGB encoding. The adapter defaults PNG to sRGB and other formats to linear. It supports a subset of UV texture expressions.                                                                                                                  | Shape `alpha` becomes native opacity or packed base alpha using native coverage behavior. The shape owns coverage even when several shapes share one named BSDF. Dielectric interfaces and supported media map separately.                                                                                                    |
+| Standalone images and PBRT `plymesh`          | A standalone image supplies pixels. The selected asset interpretation and material binding supply the role. PLY in this import path supplies geometry attributes.                                                                                                                                                                                                                            | The enclosing PBRT shape supplies material and alpha for `plymesh`.                                                                                                                                                                                                                                                           |
 
 Core channel semantics follow the [glTF 2.0 material specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#materials).
 The current [glTF extension dispatch](../engine/assets/gltf.cpp) applies factors
 through the following [native bindings](../engine/renderer/materials/material-layers.slang).
 
-| Extension input | Native texture interpretation |
-| --- | --- |
-| Specular, coat and sheen | Specular strength A and sRGB color RGB. Coat weight R, roughness G and linear normal RGB with its own scale. Sheen color sRGB RGB and roughness A. |
-| Transmission and volume | Specular transmission R and thickness G. Diffuse transmission strength A and sRGB color RGB. Attenuation properties, IOR and dispersion are scalar or color parameters. |
-| Iridescence and anisotropy | Film weight R and normalized thickness G mapped between the supplied bounds in nm. Decode anisotropy direction from RG into `[-1, 1]` and read strength from B. |
-| Retroreflection and scatter | Retroreflection R, scatter strength A and sRGB multiscatter color RGB. |
-| Legacy specular-glossiness | sRGB specular RGB with linear glossiness A. Apply the glossiness factor before taking the complement for roughness. |
+| Extension input             | Native texture interpretation                                                                                                                                           |
+|-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Specular, coat and sheen    | Specular strength A and sRGB color RGB. Coat weight R, roughness G and linear normal RGB with its own scale. Sheen color sRGB RGB and roughness A.                      |
+| Transmission and volume     | Specular transmission R and thickness G. Diffuse transmission strength A and sRGB color RGB. Attenuation properties, IOR and dispersion are scalar or color parameters. |
+| Iridescence and anisotropy  | Film weight R and normalized thickness G mapped between the supplied bounds in nm. Decode anisotropy direction from RG into `[-1, 1]` and read strength from B.         |
+| Retroreflection and scatter | Retroreflection R, scatter strength A and sRGB multiscatter color RGB.                                                                                                  |
+| Legacy specular-glossiness  | sRGB specular RGB with linear glossiness A. Apply the glossiness factor before taking the complement for roughness.                                                     |
 
 Unlit and emissive strength also have native translations. A required unknown
 extension fails import. An optional unknown `KHR_materials_*` extension warns
@@ -1792,13 +1790,13 @@ With identity mapping and normal scale one, the decoded local `(x, y, z)`
 points along `normalize(xT + yB + zN)`. If the basis changes, convert the
 frame, the vector or both as the source requires to preserve this direction.
 
-| Source | Current coordinates and normal conversion | Boundary to check |
-| --- | --- | --- |
-| glTF and GLB | UVs already use an upper-left origin. `KHR_texture_transform` supplies scale, rotation, offset and an optional UV-set override. Authored tangent XYZ is reflected with the basis and W changes sign. Missing tangent frames are generated with MikkTSpace, using the base normal map's UV set where present. | Preserve sampler addressing and filtering, texture lookup and world-space tilt on UV0 and UV1. Check authored and generated tangents, separate coat charts, negative scale and differing address modes. |
-| Blender | The stream flips V and supplies evaluated corner normals and up to two UV charts. The shared decoder generates tangents. Reflect tangent Y once for direct maps and tangent-space bakes. | The Normal Map node specifies the frame. The image vector specifies lookup coordinates. Check both against [Cycles and analytic directions](../tools/validation/blender_normals.py). Projected textures and shared bakes need their own checks. |
-| FBX | Apply supported named UV sets and two-dimensional affine maps before V inversion. Generate tangents from the selected native UV chart and invert green on authored normal maps. Height fallback uses texture-space finite differences. | At most two distinct mappings per material. A missing named UV can use the only available set. Ambiguous mappings can omit the affected bindings. The adapter rejects base and coat normal maps on different native charts and unsupported 3D projections. |
-| OBJ and MTL | Apply supported map offset and scale before V inversion, with clamp or repeat addressing. Generate tangents and invert green for `norm`. `bump` and its aliases become a normal map using finite differences. | At most two distinct transforms per material. Packed maps need a common transform and addressing. A material that declares both `norm` and `bump` is rejected. Verify emitted normal direction for mirrored charts and texture scales. |
-| PBRT v4 | Convert V and keep supported UV scale and offset in the binding. The adapter derives tangents from mesh UVs and binds `normalmap` directly as linear data. | PBRT evaluates `normalmap` in a frame built from its source U tangent and shading normal. The native mesh frame derives its sign from the converted UV chart. Validate both a regular and a mirrored chart before claiming green-axis equivalence. |
+| Source       | Current coordinates and normal conversion                                                                                                                                                                                                                                                                    | Boundary to check                                                                                                                                                                                                                                          |
+|--------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| glTF and GLB | UVs already use an upper-left origin. `KHR_texture_transform` supplies scale, rotation, offset and an optional UV-set override. Authored tangent XYZ is reflected with the basis and W changes sign. Missing tangent frames are generated with MikkTSpace, using the base normal map's UV set where present. | Preserve sampler addressing and filtering, texture lookup and world-space tilt on UV0 and UV1. Check authored and generated tangents, separate coat charts, negative scale and differing address modes.                                                    |
+| Blender      | The stream flips V and supplies evaluated corner normals and up to two UV charts. The shared decoder generates tangents. Reflect tangent Y once for direct maps and tangent-space bakes.                                                                                                                     | The Normal Map node specifies the frame. The image vector specifies lookup coordinates. Check both against [Cycles and analytic directions](../tools/validation/blender_normals.py). Projected textures and shared bakes need their own checks.            |
+| FBX          | Apply supported named UV sets and two-dimensional affine maps before V inversion. Generate tangents from the selected native UV chart and invert green on authored normal maps. Height fallback uses texture-space finite differences.                                                                       | At most two distinct mappings per material. A missing named UV can use the only available set. Ambiguous mappings can omit the affected bindings. The adapter rejects base and coat normal maps on different native charts and unsupported 3D projections. |
+| OBJ and MTL  | Apply supported map offset and scale before V inversion, with clamp or repeat addressing. Generate tangents and invert green for `norm`. `bump` and its aliases become a normal map using finite differences.                                                                                                | At most two distinct transforms per material. Packed maps need a common transform and addressing. A material that declares both `norm` and `bump` is rejected. Verify emitted normal direction for mirrored charts and texture scales.                     |
+| PBRT v4      | Convert V and keep supported UV scale and offset in the binding. The adapter derives tangents from mesh UVs and binds `normalmap` directly as linear data.                                                                                                                                                   | PBRT evaluates `normalmap` in a frame built from its source U tangent and shading normal. The native mesh frame derives its sign from the converted UV chart. Validate both a regular and a mirrored chart before claiming green-axis equivalence.         |
 
 For glTF, apply scale, rotation and offset in that order before addressing.
 For PBRT source mapping `v' = sv × v + dv`, the corresponding native lookup
@@ -1845,11 +1843,11 @@ any omission. These conversions apply specifically to the Blender bridge.
 
 Keep three identities separate throughout a build.
 
-| Identity | Example |
-| --- | --- |
-| Request | A Material Editor wants a preview of its current working version. A separate import can request the same image. |
+| Identity    | Example                                                                                                                                       |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| Request     | A Material Editor wants a preview of its current working version. A separate import can request the same image.                               |
 | Product key | The image contents, selected channels, interpretation, filtering, builder version and relevant target requirements determine reusable output. |
-| Publication | A particular asset, preview or device binding can accept that result for a specific lifetime and input version. |
+| Publication | A particular asset, preview or device binding can accept that result for a specific lifetime and input version.                               |
 
 Build a dependency graph of the products required for the operation.
 Capture immutable inputs or check that every read still belongs to the
@@ -1889,11 +1887,11 @@ inputs must agree, how fresh they must be and what to do while a replacement
 is pending. For example, reimport a building with a taller roof and a new
 facade. The author sees one edit. Its effects reach different readers.
 
-| Reader | What must agree |
-| --- | --- |
-| Surface evaluation | Mesh sections, material assignments and attributes must match. A ready building can appear while independent buildings are still preparing. |
-| Shadows | The taller roof can cast a shadow across the street. Recheck affected light connections in the old and new regions of influence, including receivers on other buildings. |
-| Indirect lighting | The facade can change the light reaching nearby rooms. Invalidate affected cached lighting even where the receiving geometry stayed unchanged. |
+| Reader             | What must agree                                                                                                                                                          |
+|--------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Surface evaluation | Mesh sections, material assignments and attributes must match. A ready building can appear while independent buildings are still preparing.                              |
+| Shadows            | The taller roof can cast a shadow across the street. Recheck affected light connections in the old and new regions of influence, including receivers on other buildings. |
+| Indirect lighting  | The facade can change the light reaching nearby rooms. Invalidate affected cached lighting even where the receiving geometry stayed unchanged.                           |
 
 Use the smallest coherent replacement for each reader. If an interactive
 view permits delayed lighting, report the stale contribution until it catches
@@ -1932,16 +1930,16 @@ the whole transaction, explain the conflict and leave all documents intact.
 If the active target has no eligible action, keep that command unavailable.
 Project-wide history is an explicit choice.
 
-| Action | Project history |
-| --- | --- |
-| Change a transform, property, hierarchy or project setting | One transaction per committed action. A continuous slider or gizmo drag commits once. Cancel restores the starting value. |
-| Set, replace or clear the startup Scene | Record the choice as an undoable project setting. If deleting a Scene also changes the startup choice, keep both changes in the same transaction. |
-| Rename or move Scenes and project content folders | Restore names, paths and affected references together. Preserve asset identities and earlier history. |
-| Create, delete, rename or move assets, import or reimport | Undo the complete action with its reference changes. If one action creates a material and assigns it to a mesh, undo both changes together. |
-| Select an object, navigate a viewport or open or close a tab | Changes only the editing context. |
-| Change editor preferences | Keep user preferences separate from project history. |
-| Save | Advance the saved baseline and preserve Undo and Redo. Undoing a saved edit changes the working state and can make the document dirty again. |
-| Simulate or Play | Runtime changes stay in their own session and leave project history intact. |
+| Action                                                       | Project history                                                                                                                                   |
+|--------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
+| Change a transform, property, hierarchy or project setting   | One transaction per committed action. A continuous slider or gizmo drag commits once. Cancel restores the starting value.                         |
+| Set, replace or clear the startup Scene                      | Record the choice as an undoable project setting. If deleting a Scene also changes the startup choice, keep both changes in the same transaction. |
+| Rename or move Scenes and project content folders            | Restore names, paths and affected references together. Preserve asset identities and earlier history.                                             |
+| Create, delete, rename or move assets, import or reimport    | Undo the complete action with its reference changes. If one action creates a material and assigns it to a mesh, undo both changes together.       |
+| Select an object, navigate a viewport or open or close a tab | Changes only the editing context.                                                                                                                 |
+| Change editor preferences                                    | Keep user preferences separate from project history.                                                                                              |
+| Save                                                         | Advance the saved baseline and preserve Undo and Redo. Undoing a saved edit changes the working state and can make the document dirty again.      |
+| Simulate or Play                                             | Runtime changes stay in their own session and leave project history intact.                                                                       |
 
 **Save** publishes the target and required new dependencies. Show what will
 be saved together. For a dependency already on disk, keep its saved revision
@@ -2030,12 +2028,12 @@ Keep the source link when customizing a placement. Show which values and
 members are inherited, overridden, added locally or suppressed. Make each
 local change reversible without discarding unrelated edits.
 
-| Author's intent | Where the change belongs |
-| --- | --- |
-| Change a property, assign a target or hide an inherited member | Store the override on this placement. Hiding leaves the member addressable. |
-| Attach a local child or add a component to an inherited member | The containing Scene owns the addition and its attachment to that member. |
-| Disable or remove an inherited component here | Keep a local override. Reverting restores the component from the current source. |
-| Reparent, delete or replace an inherited entity | Use **Edit Source in Context** to change the shared hierarchy, or **Detach** to restructure just this placement. |
+| Author's intent                                                | Where the change belongs                                                                                         |
+|----------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------|
+| Change a property, assign a target or hide an inherited member | Store the override on this placement. Hiding leaves the member addressable.                                      |
+| Attach a local child or add a component to an inherited member | The containing Scene owns the addition and its attachment to that member.                                        |
+| Disable or remove an inherited component here                  | Keep a local override. Reverting restores the component from the current source.                                 |
+| Reparent, delete or replace an inherited entity                | Use **Edit Source in Context** to change the shared hierarchy, or **Detach** to restructure just this placement. |
 
 If a source member disappears, preserve affected overrides, bindings and
 local attachments for repair. Reapply them only to the same returning
@@ -2058,14 +2056,14 @@ Support a continuous editable world that can stay alive beyond the player's
 surroundings. A train can keep its timetable while nobody nearby needs its
 mesh. Answer six questions independently for each entity.
 
-| Question | Scope and effect |
-| --- | --- |
-| Does it exist? | An entity can retain its logical identity while its cell is unloaded. Destruction ends that identity in the World. |
-| Is it active? | Evaluate saved Data Layer choices per World. Inactive members and their descendants leave geometry, lighting, collision and navigation products. Preserve authored hierarchy and references. |
-| What advances? | Each system declares when it simulates, suspends or delegates ongoing work to a World system. |
-| Which representation is needed? | A camera, a shadow query and a physics step can require different products for the same object. |
-| What is resident? | Check the actual backing available to each reader. Missing regional data can leave a query incomplete. |
-| Is it visible? | Runtime visibility is an authored rendering choice. Viewport hiding affects only that view. An invisible object can still have collision. |
+| Question                        | Scope and effect                                                                                                                                                                             |
+|---------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Does it exist?                  | An entity can retain its logical identity while its cell is unloaded. Destruction ends that identity in the World.                                                                           |
+| Is it active?                   | Evaluate saved Data Layer choices per World. Inactive members and their descendants leave geometry, lighting, collision and navigation products. Preserve authored hierarchy and references. |
+| What advances?                  | Each system declares when it simulates, suspends or delegates ongoing work to a World system.                                                                                                |
+| Which representation is needed? | A camera, a shadow query and a physics step can require different products for the same object.                                                                                              |
+| What is resident?               | Check the actual backing available to each reader. Missing regional data can leave a query incomplete.                                                                                       |
+| Is it visible?                  | Runtime visibility is an authored rendering choice. Viewport hiding affects only that view. An invisible object can still have collision.                                                    |
 
 A Data Layer has a stable entity identity. Remap membership within each
 linked placement. Show why a member is inactive, including inherited effects.
@@ -2094,12 +2092,12 @@ it again. Use the same World membership rules for both. One building may
 span cells, and a cell may contain parts of several linked Scenes. A small
 Scene can remain fully active without a partition grid.
 
-| Author's choice | Meaning |
-| --- | --- |
-| Place a Scene | Give this use an identity, transform and overrides. Its source can appear elsewhere too. |
-| Keep a service available | Give a World system or an explicitly persistent member a lifetime independent of nearby cells. |
-| Stream an area | Use a region, trigger or explicit request to ask for a stated set of services. Preload can prepare assets before activation. |
-| Change a Data Layer | Change which members participate, even where payloads are already available. |
+| Author's choice          | Meaning                                                                                                                                            |
+|--------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| Place a Scene            | Give this use an identity, transform and overrides. Its source can appear elsewhere too.                                                           |
+| Keep a service available | Give a World system or an explicitly persistent member a lifetime independent of nearby cells.                                                     |
+| Stream an area           | Use a region, trigger or explicit request to ask for a stated set of services. Preload can prepare assets before activation.                       |
+| Change a Data Layer      | Change which members participate, even where payloads are already available.                                                                       |
 | Pin a region for editing | Keep the requested editing data available while working. Release the pin without discarding unsaved changes or evicting data another reader needs. |
 
 **Direction.** Let the author see bounds, participating layers, streaming
@@ -2128,12 +2126,12 @@ domain decides what to request, when it is usable and what a reader can do
 while it waits. Expose demand, budget, progress and fallback separately for
 each domain so a single “loaded” flag never has to describe all of them.
 
-| Domain | Unit of demand | What readiness means |
-| --- | --- | --- |
-| World streaming | A region or cell and the systems that need it | The requested entities or services are available for the specified operation. A visual terrain proxy alone cannot supply collision or gameplay. |
-| Asset streaming | A named asset revision and the payloads needed by a reader | Its requested data and necessary dependencies can be used. The asset can have further optional detail to stream. |
-| Geometry streaming | Hierarchy pages and coverage for a particular reader | A valid representation covers the required surface. Report the detail actually supplied. |
-| Texture streaming | Levels or tiles of a particular cooked texture product | The binding can sample the published levels with the declared interpretation. Report missing detail or unmet coverage requirements. |
+| Domain             | Unit of demand                                             | What readiness means                                                                                                                            |
+|--------------------|------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| World streaming    | A region or cell and the systems that need it              | The requested entities or services are available for the specified operation. A visual terrain proxy alone cannot supply collision or gameplay. |
+| Asset streaming    | A named asset revision and the payloads needed by a reader | Its requested data and necessary dependencies can be used. The asset can have further optional detail to stream.                                |
+| Geometry streaming | Hierarchy pages and coverage for a particular reader       | A valid representation covers the required surface. Report the detail actually supplied.                                                        |
+| Texture streaming  | Levels or tiles of a particular cooked texture product     | The binding can sample the published levels with the declared interpretation. Report missing detail or unmet coverage requirements.             |
 
 Walking into a building can bring its Door into simulation before the
 camera needs the finest mesh or paint texture. Moving closer can request
@@ -2188,19 +2186,19 @@ These systems share [World evaluation](#world-evaluation). Identify the
 World, region, time and dependencies of every result. A project can use a
 subset. Actual update rates and the order of independent systems remain open.
 
-| Provider | Inputs | Result | Readers |
-| --- | --- | --- | --- |
-| <a name="provider-input-routing"></a>Input routing | Device events or recorded input, focus, capture and action bindings | Ordered actions for the intended context, including release on focus loss | Editor tools, UI, observer controls and gameplay |
-| <a name="provider-behavior-and-scripting"></a>Behavior and scripting | Enabled behavior components, World systems, typed references, actions and events | Validated requests to the responsible World or domain owner | Simulation, spawning, camera control, UI and project logic |
-| <a name="provider-animation-and-deformation"></a>Animation and deformation | Clips, skeletons, poses, morphs, skinning, time and any physics constraints | Evaluated pose, deformed surface inputs, bounds and valid previous correspondence | Transform evaluation, raster, rays, collision where driven and authoring tools |
-| <a name="provider-physics"></a>Physics | Active bodies, shapes, controls, forces, constraints and step interval | Simulated poses, contacts, sweeps and overlap results | World evaluation, gameplay, animation and inspection |
-| <a name="provider-navigation"></a>Navigation | Agent requirements, traversable surfaces, obstacles and regional coverage | Traversability, routes and incomplete-region status | Agents, project logic and authoring tools |
-| <a name="provider-terrain"></a>Terrain | Authored surface, placement, sculpt and paint edits, holes and region membership | Versioned surface, affected regions and sampling data | Geometry, materials, collision, navigation, scatter and terrain tools |
-| <a name="provider-foliage"></a>Foliage | Placement recipe, surface samples, overrides, wind and time | Stable placements, variation, motion and bounds | Geometry, shadows, spatial queries and editing |
-| <a name="provider-procedural-generation"></a>Procedural generation | Recipe, parameters, seeds, source versions and requested region | Reproducible content or fields with provenance and bounds | World composition, terrain, scatter, effects and authoring |
-| <a name="provider-effects"></a>Effects | Emitter state, fields, time, seeds and optional collision or pose inputs | Particles, deformation or volume data with bounds and restart conditions | Visibility, lighting, playback and preview |
-| <a name="provider-environment"></a>Environment | World clock, atmosphere, celestial parameters and authored overrides | Sun and moon, visible sky and separately identified illumination and reflection products | Lighting, background, materials, effects and tools |
-| <a name="provider-audio"></a>Audio | Listener and source poses, events, clips, session time and optional acoustic queries | Session-scoped playback and mix | Output device, project controls and preview tools |
+| Provider                                                                   | Inputs                                                                               | Result                                                                                   | Readers                                                                        |
+|----------------------------------------------------------------------------|--------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------|
+| <a name="provider-input-routing"></a>Input routing                         | Device events or recorded input, focus, capture and action bindings                  | Ordered actions for the intended context, including release on focus loss                | Editor tools, UI, observer controls and gameplay                               |
+| <a name="provider-behavior-and-scripting"></a>Behavior and scripting       | Enabled behavior components, World systems, typed references, actions and events     | Validated requests to the responsible World or domain owner                              | Simulation, spawning, camera control, UI and project logic                     |
+| <a name="provider-animation-and-deformation"></a>Animation and deformation | Clips, skeletons, poses, morphs, skinning, time and any physics constraints          | Evaluated pose, deformed surface inputs, bounds and valid previous correspondence        | Transform evaluation, raster, rays, collision where driven and authoring tools |
+| <a name="provider-physics"></a>Physics                                     | Active bodies, shapes, controls, forces, constraints and step interval               | Simulated poses, contacts, sweeps and overlap results                                    | World evaluation, gameplay, animation and inspection                           |
+| <a name="provider-navigation"></a>Navigation                               | Agent requirements, traversable surfaces, obstacles and regional coverage            | Traversability, routes and incomplete-region status                                      | Agents, project logic and authoring tools                                      |
+| <a name="provider-terrain"></a>Terrain                                     | Authored surface, placement, sculpt and paint edits, holes and region membership     | Versioned surface, affected regions and sampling data                                    | Geometry, materials, collision, navigation, scatter and terrain tools          |
+| <a name="provider-foliage"></a>Foliage                                     | Placement recipe, surface samples, overrides, wind and time                          | Stable placements, variation, motion and bounds                                          | Geometry, shadows, spatial queries and editing                                 |
+| <a name="provider-procedural-generation"></a>Procedural generation         | Recipe, parameters, seeds, source versions and requested region                      | Reproducible content or fields with provenance and bounds                                | World composition, terrain, scatter, effects and authoring                     |
+| <a name="provider-effects"></a>Effects                                     | Emitter state, fields, time, seeds and optional collision or pose inputs             | Particles, deformation or volume data with bounds and restart conditions                 | Visibility, lighting, playback and preview                                     |
+| <a name="provider-environment"></a>Environment                             | World clock, atmosphere, celestial parameters and authored overrides                 | Sun and moon, visible sky and separately identified illumination and reflection products | Lighting, background, materials, effects and tools                             |
+| <a name="provider-audio"></a>Audio                                         | Listener and source poses, events, clips, session time and optional acoustic queries | Session-scoped playback and mix                                                          | Output device, project controls and preview tools                              |
 
 The following chapters describe what an author can do with these results.
 The [Editor World](#editor-world) determines which systems advance in each mode.
@@ -2268,8 +2266,7 @@ use of the same original surface.
 
 ## Foliage and scatter
 
-**Scatter** distributes repeated placements over a surface or region.
-**Foliage** uses those facilities for vegetation, with growth variation,
+**Scatter** distributes repeated placements over a surface or region. **Foliage** uses those facilities for vegetation, with growth variation,
 wind, surface coverage and optional interaction. Rocks and debris can
 use the same placement tools. **Grass** is the dense ground-cover case.
 
@@ -2339,12 +2336,12 @@ calendar controls and the details of lunar phases remain open.
 Choose a procedural sky, an environment image, a solid background or no
 background. Inspect each use of the sky separately.
 
-| Result | What to inspect |
-| --- | --- |
-| Visible sky | Camera background, horizon, orientation, discs and cloud appearance |
-| Direct light | Direction, angular extent, intensity and visibility of each celestial emitter |
-| Incident sky | Radiance from a direction, diffuse illumination, specular reflections and the distribution used to sample them |
-| Medium along a ray | Loss of light and light added before reaching a surface or the distant sky |
+| Result             | What to inspect                                                                                                |
+|--------------------|----------------------------------------------------------------------------------------------------------------|
+| Visible sky        | Camera background, horizon, orientation, discs and cloud appearance                                            |
+| Direct light       | Direction, angular extent, intensity and visibility of each celestial emitter                                  |
+| Incident sky       | Radiance from a direction, diffuse illumination, specular reflections and the distribution used to sample them |
+| Medium along a ray | Loss of light and light added before reaching a surface or the distant sky                                     |
 
 Hiding a background for export can preserve its illumination. Let the
 author see which controls affect both. When a bright disc is present in
@@ -2590,12 +2587,12 @@ ranges or copy the needed subset. Private construction can be mutable.
 A reader cannot observe subsequent writes through a retained pointer.
 The camera's visible subset cannot define the population for every reader.
 
-| Reader | Delivery under pressure |
-| --- | --- |
-| Live viewport | Prefer the newest compatible publication when ready to consume. Coalesce pending redraws and report skipped updates, observation age and the reason for delay. |
+| Reader                        | Delivery under pressure                                                                                                                                                              |
+|-------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Live viewport                 | Prefer the newest compatible publication when ready to consume. Coalesce pending redraws and report skipped updates, observation age and the reason for delay.                       |
 | Simulation and ordered events | Preserve required input edges, structural order and explicitly scheduled steps. Bound catch-up and report any permitted time loss. Dropping a render update cannot discard an event. |
-| Frozen comparison | Protect the selected publication and required products for the agreed lifetime. Budget retention and fail explicitly if it cannot be maintained. |
-| Ordered capture or reference | Preserve requested observations and sample sequence. Pace the producer, wait at an explicit boundary or report an incomplete run. |
+| Frozen comparison             | Protect the selected publication and required products for the agreed lifetime. Budget retention and fail explicitly if it cannot be maintained.                                     |
+| Ordered capture or reference  | Preserve requested observations and sample sequence. Pace the producer, wait at an explicit boundary or report an incomplete run.                                                    |
 
 Bound each live view's outstanding work and tolerated lag. Measure lag
 against requested time, relevant changes and newer eligible observations.
@@ -2624,11 +2621,11 @@ An author can open an empty Scene and press Play. The engine can run that
 World without creating a player, controller or HUD. The author can add those
 pieces individually or start from an example.
 
-| Owner | Decisions |
-| --- | --- |
+| Owner          | Decisions                                                                                                                                                                                                         |
+|----------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Engine runtime | Create and stop sessions and Worlds, manage lifetimes, route input, advance simulation, execute behaviors and publish evaluated state. Supply reusable services such as physics, animation, UI and serialization. |
-| Host | Choose the activity and starting inputs, provide windows and views where needed, route focus and expose session controls. The editor also supplies inspection and observer tools. |
-| Project | Define gameplay, input actions and bindings, spawning, controllers, gameplay cameras, menus, HUDs, progression and save or checkpoint rules. |
+| Host           | Choose the activity and starting inputs, provide windows and views where needed, route focus and expose session controls. The editor also supplies inspection and observer tools.                                 |
+| Project        | Define gameplay, input actions and bindings, spawning, controllers, gameplay cameras, menus, HUDs, progression and save or checkpoint rules.                                                                      |
 
 Use **behavior components** for entity-specific logic and **World systems**
 for project logic that coordinates entities. A traffic light component can
@@ -2670,15 +2667,15 @@ the session stops every World it owns.
 These guarantees apply to components and systems with live work. A component
 that only holds data needs no callbacks.
 
-| Transition | Guarantee |
-| --- | --- |
-| Create | Assign the owner and live identity. Establish initial values before exposing the instance to other work. |
-| Initialize | Bind dependencies and prepare local state. Report failure or pending requirements before activation. |
-| Activate | Begin participation once required inputs are usable and the mode permits it. |
-| Run | Process events or updates against declared inputs. Publish changes through the owning World. |
-| Suspend and resume | Pause participation while retaining the instance. Revalidate dependencies before resuming. |
-| Deactivate | End active or suspended participation. Release subscriptions and active demand. A retained instance may activate again. |
-| Destroy | End the lifetime, invalidate handles and reject late results. Release remaining state after its final readers finish. |
+| Transition         | Guarantee                                                                                                               |
+|--------------------|-------------------------------------------------------------------------------------------------------------------------|
+| Create             | Assign the owner and live identity. Establish initial values before exposing the instance to other work.                |
+| Initialize         | Bind dependencies and prepare local state. Report failure or pending requirements before activation.                    |
+| Activate           | Begin participation once required inputs are usable and the mode permits it.                                            |
+| Run                | Process events or updates against declared inputs. Publish changes through the owning World.                            |
+| Suspend and resume | Pause participation while retaining the instance. Revalidate dependencies before resuming.                              |
+| Deactivate         | End active or suspended participation. Release subscriptions and active demand. A retained instance may activate again. |
+| Destroy            | End the lifetime, invalidate handles and reject late results. Release remaining state after its final readers finish.   |
 
 Stop accepting new work before teardown. Deactivate consumers while the
 services they need for cleanup are still available. Clean up partially
@@ -2707,14 +2704,14 @@ workspaces and runtime interfaces such as menus and heads-up displays (HUDs).
 A game can use it without loading the editor. Each host supplies its own
 content, commands, styling and interaction context.
 
-| Responsibility | Owner |
-| --- | --- |
-| Widgets, layout, text, styling, focus, hit testing, input routing, accessibility and drawing | TajsUI |
-| Native windows, device input and OS integration | Platform |
-| GPU submission and resource lifetime for UI drawing | Graphics |
-| Tabs, splits, drop previews and moving dockable content across windows | TajsUI supplies the interaction and layout mechanisms. The host chooses the contents and allowed destinations. |
-| Organizing editors and panels, choosing an edit target and submitting a property edit | Editor using TajsUI controls. The project authoring session records the transaction. |
-| Opening a pause menu, showing player state and dispatching a gameplay action | Project using TajsUI controls and World operations |
+| Responsibility                                                                               | Owner                                                                                                          |
+|----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|
+| Widgets, layout, text, styling, focus, hit testing, input routing, accessibility and drawing | TajsUI                                                                                                         |
+| Native windows, device input and OS integration                                              | Platform                                                                                                       |
+| GPU submission and resource lifetime for UI drawing                                          | Graphics                                                                                                       |
+| Tabs, splits, drop previews and moving dockable content across windows                       | TajsUI supplies the interaction and layout mechanisms. The host chooses the contents and allowed destinations. |
+| Organizing editors and panels, choosing an edit target and submitting a property edit        | Editor using TajsUI controls. The project authoring session records the transaction.                           |
+| Opening a pause menu, showing player state and dispatching a gameplay action                 | Project using TajsUI controls and World operations                                                             |
 
 For example, the Inspector and a game menu can use the same slider. The
 Inspector previews a change and submits one undoable edit. The menu routes
@@ -2814,8 +2811,7 @@ command alone cannot demonstrate that the gesture works.
 
 The main window and detached windows share one workspace and one project
 authoring session. By default, opening a new editor for a Scene or another
-asset creates a separate dockable window. **Project Settings** and
-**Editor Settings** open the same way. Reopening an existing editor brings
+asset creates a separate dockable window. **Project Settings** and **Editor Settings** open the same way. Reopening an existing editor brings
 it forward. The author can explicitly open another view of the same content.
 
 Let the author dock an editor or settings as a tab beside a panel, split a
@@ -2833,14 +2829,14 @@ belong to the user and leave project history untouched.
 
 ### Specialized editors
 
-| Editor | What the author works with |
-| --- | --- |
-| Scene Editor | One or more World viewports, Outliner, Inspector and placement tools |
-| Material Editor | Preview viewport, parameters, Inspector and eventually a material graph |
-| Mesh Editor | Preview viewport, geometry diagnostics, material slots and collision |
-| Texture Editor | Image viewer, channels, mip levels and encoding |
-| Animation Editor | Preview viewport, timeline, curves and skeleton |
-| Script Editor | Source text, diagnostics and exposed properties |
+| Editor           | What the author works with                                              |
+|------------------|-------------------------------------------------------------------------|
+| Scene Editor     | One or more World viewports, Outliner, Inspector and placement tools    |
+| Material Editor  | Preview viewport, parameters, Inspector and eventually a material graph |
+| Mesh Editor      | Preview viewport, geometry diagnostics, material slots and collision    |
+| Texture Editor   | Image viewer, channels, mip levels and encoding                         |
+| Animation Editor | Preview viewport, timeline, curves and skeleton                         |
+| Script Editor    | Source text, diagnostics and exposed properties                         |
 
 These are intended uses of shared tools. A Material Editor can show a sphere
 in a preview World with adjustable lighting. The viewport uses the same
@@ -2875,11 +2871,11 @@ The Editor World shows the Scene's working state. A breeze can move the trees wh
 the author places a lamp. A character stays in its authored pose until the
 author previews a clip, starts Simulate or enters Play.
 
-| Mode | What advances | Who controls the view |
-| --- | --- | --- |
-| Edit | Sky, animated materials, foliage and particles can run. Animation clips run only on explicit preview. Physics and gameplay stay stopped. | The author |
-| Simulate | Animation and physics run alongside visual effects. Gameplay stays stopped. | The author, with inspection tools |
-| Play | Gameplay, animation and physics run together with visual effects. | The player when present, or an independent observer |
+| Mode     | What advances                                                                                                                            | Who controls the view                               |
+|----------|------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------|
+| Edit     | Sky, animated materials, foliage and particles can run. Animation clips run only on explicit preview. Physics and gameplay stay stopped. | The author                                          |
+| Simulate | Animation and physics run alongside visual effects. Gameplay stays stopped.                                                              | The author, with inspection tools                   |
+| Play     | Gameplay, animation and physics run together with visual effects.                                                                        | The player when present, or an independent observer |
 
 Let the author start and pause each preview system and freeze all previews
 at once. Let them scrub a selected clip and return to the authored pose.
@@ -2961,14 +2957,14 @@ of errors and the underlying depth samples serve different purposes.
 Use one output catalog for ordinary viewports, Lab, capture sets and
 headless runs. Group entries by the question the author is asking.
 
-| Question | Useful outputs |
-| --- | --- |
-| What did I hit? | Entity, linked placement, section, primitive correspondence, depth, geometric and shading normals, UVs and motion |
+| Question                   | Useful outputs                                                                                                                |
+|----------------------------|-------------------------------------------------------------------------------------------------------------------------------|
+| What did I hit?            | Entity, linked placement, section, primitive correspondence, depth, geometric and shading normals, UVs and motion             |
 | What did the material use? | Slot, effective instance overrides, decal stack, raw channels, decoded signals, footprint, mip or tile, mask value and cutoff |
-| Why is detail missing? | Cells and sources, desired and selected geometry, resident pages, texture fallback, rejected work and unmet demand |
-| Why is this pixel dark? | Direct and indirect lobes, emitter, shadow visibility, caster, map page or ray result, medium transmittance and in-scattering |
-| What changed over time? | Sample count, reprojection, accepted or rejected history, cache age, reconstruction inputs and final display |
-| What did it cost? | Work counts, overdraw, ray steps, queue pressure and links to the corresponding profiler interval |
+| Why is detail missing?     | Cells and sources, desired and selected geometry, resident pages, texture fallback, rejected work and unmet demand            |
+| Why is this pixel dark?    | Direct and indirect lobes, emitter, shadow visibility, caster, map page or ray result, medium transmittance and in-scattering |
+| What changed over time?    | Sample count, reprojection, accepted or rejected history, cache age, reconstruction inputs and final display                  |
+| What did it cost?          | Work counts, overdraw, ray steps, queue pressure and links to the corresponding profiler interval                             |
 
 Select a pixel or region and inspect raw values alongside the visualization.
 Show coordinate space, range, units, missing data and provider. Use discrete
@@ -2986,13 +2982,13 @@ operation names and frame, job and submission identities across the live
 profiler, saved traces and benchmark exports. A background upload may
 serve several views or a later frame. Show the connection once.
 
-| Inspect | Separate |
-| --- | --- |
-| CPU | Editor input, simulation, evaluation, jobs, recording, submission, waits and time to visible response |
-| GPU | Actual intervals on each queue, passes, barriers, waits, overlap, draws, dispatches and relevant work counts |
-| Streaming | Request, admission, I/O, decode, cook, upload, first usable result, desired detail and retirement |
-| Memory | Requested and resident payload, physical backing, shared claims, transient peaks, old generations and denied demand |
-| Delivery | Frames rendered and presented, pacing, generated frames, dropped frames and display waits |
+| Inspect   | Separate                                                                                                            |
+|-----------|---------------------------------------------------------------------------------------------------------------------|
+| CPU       | Editor input, simulation, evaluation, jobs, recording, submission, waits and time to visible response               |
+| GPU       | Actual intervals on each queue, passes, barriers, waits, overlap, draws, dispatches and relevant work counts        |
+| Streaming | Request, admission, I/O, decode, cook, upload, first usable result, desired detail and retirement                   |
+| Memory    | Requested and resident payload, physical backing, shared claims, transient peaks, old generations and denied demand |
+| Delivery  | Frames rendered and presented, pacing, generated frames, dropped frames and display waits                           |
 
 Expand a lighting interval into its actual work. A fused pass can report
 several readers with one measured duration. Show gaps in attribution.
@@ -3041,11 +3037,11 @@ observations. Give each case one versioned definition across the editor, Lab,
 tests and command line. Inspect it in a normal viewport and reuse it across
 Experiments. The input determines where evaluation starts.
 
-| Input | What the Fixture identifies | What the run must exercise |
-| --- | --- | --- |
-| Authored Scene | Scene identity, dependencies and initial state | Resolve and evaluate that content through the ordinary World path. |
-| Import source | Original bytes, format, conversion settings and expected source properties | Run the importer being tested. Replaying a previously saved Scene cannot verify import. |
-| Generated case | Generator identity, version, parameters and seeds | Produce the specified workload and record what was generated, including any limits reached. |
+| Input          | What the Fixture identifies                                                | What the run must exercise                                                                  |
+|----------------|----------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|
+| Authored Scene | Scene identity, dependencies and initial state                             | Resolve and evaluate that content through the ordinary World path.                          |
+| Import source  | Original bytes, format, conversion settings and expected source properties | Run the importer being tested. Replaying a previously saved Scene cannot verify import.     |
+| Generated case | Generator identity, version, parameters and seeds                          | Produce the specified workload and record what was generated, including any limits reached. |
 
 These inputs can be combined. A generated camera route can traverse an
 imported Scene. Reuse the same route definition wherever it runs. A native
@@ -3058,10 +3054,10 @@ overrides and outputs. Define a single measurement or compare variants.
 Author both kinds of check below in the editor and run the same saved
 definition headlessly.
 
-| Task | What the author specifies |
-| --- | --- |
-| Correctness comparison | The quantity to compare, reference and its provenance, compatible inputs, metric, units and tolerance |
-| Benchmark | The workload, cache conditions, warmup, measurement interval, repetitions, counters and optional performance budget |
+| Task                   | What the author specifies                                                                                           |
+|------------------------|---------------------------------------------------------------------------------------------------------------------|
+| Correctness comparison | The quantity to compare, reference and its provenance, compatible inputs, metric, units and tolerance               |
+| Benchmark              | The workload, cache conditions, warmup, measurement interval, repetitions, counters and optional performance budget |
 
 For example, use the same cutout Fixture to check a shadow against a known
 mask and to measure the cost of rendering it during a camera turn. Duplicate
@@ -3084,11 +3080,11 @@ Scene include the starting World state, clock, steps, camera and seeds.
 An editor run can use unsaved edits. Show the selected inputs before starting.
 Saving an Experiment leaves Project Settings unchanged.
 
-| Operation | Guarantee |
-| --- | --- |
-| Run with current inputs | Resolve the chosen working or saved state now. Show changes since the previous run. |
-| Preserve a run | Retain its definition and recoverable inputs, including relevant unsaved edits, without saving over authored assets. Identify any external requirement that cannot be preserved. |
-| Reproduce a run | Resolve the recorded versions and conditions. Report missing data or differences in build, device or execution conditions before interpreting the result. |
+| Operation               | Guarantee                                                                                                                                                                        |
+|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Run with current inputs | Resolve the chosen working or saved state now. Show changes since the previous run.                                                                                              |
+| Preserve a run          | Retain its definition and recoverable inputs, including relevant unsaved edits, without saving over authored assets. Identify any external requirement that cannot be preserved. |
+| Reproduce a run         | Resolve the recorded versions and conditions. Report missing data or differences in build, device or execution conditions before interpreting the result.                        |
 
 Record actual providers, input identities, overrides, denials, sample counts
 and completed work alongside the [captures](#snapshots-and-captures) and
@@ -3114,8 +3110,7 @@ inputs and run artifacts. Make the effect of deleting evidence visible.
 
 ### Snapshots and captures
 
-**Save an image** preserves the selected view as an individual picture.
-**Capture a set** runs a chosen group of outputs, such as final color, depth,
+**Save an image** preserves the selected view as an individual picture. **Capture a set** runs a chosen group of outputs, such as final color, depth,
 surface identity, mask coverage and shadow visibility. Allow both operations
 from an ordinary viewport and from the Lab workspace.
 
@@ -3165,10 +3160,10 @@ streaming run can intentionally use different populations. Record that choice.
    Distinguish planned, cached, executed, completed and displayed work. A debug
    output can itself change demand.
 
-| Lighting approach | Guarantee |
-| --- | --- |
-| **Composable Lighting** | Independently controllable contributions, including direct diffuse and specular. Several techniques can cooperate within each contribution. |
-| **Path Transport** | TajsPT integrates light paths with explicit sampling, termination, bounce, work and reconstruction policies. Show which contributions can actually be isolated. |
+| Lighting approach       | Guarantee                                                                                                                                                       |
+|-------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Composable Lighting** | Independently controllable contributions, including direct diffuse and specular. Several techniques can cooperate within each contribution.                     |
+| **Path Transport**      | TajsPT integrates light paths with explicit sampling, termination, bounce, work and reconstruction policies. Show which contributions can actually be isolated. |
 
 Primary visibility is independent of lighting. Rasterization writes a
 visibility buffer for deferred surface shading. Ray tracing finds the primary
@@ -3188,14 +3183,14 @@ or sampling so a difference can be attributed to the right stage.
 
 ### Settings and effective behavior
 
-| Scope | Examples | Persistence |
-| --- | --- | --- |
-| Project | Rendering methods, quality and work budgets | Saved intent shared by views |
-| Scene and components | Active camera, environment, authored visibility, lens and light parameters | Saved with the owning asset or placement override |
-| Editor Settings | Key bindings, workspace layout and presentation preferences | User-owned, independent of authored content |
-| View and capture | Free camera, diagnostic channel, temporary reference override, export sample count | Local to the request or session |
-| Experiment | Named variants, method overrides, checks and stopping conditions | Saved in the Experiment when authored. Quick comparisons can stay local. |
-| Device and runtime | Available features, budget denials and effective fallbacks | Report as execution conditions. Leave saved intent intact. |
+| Scope                | Examples                                                                           | Persistence                                                              |
+|----------------------|------------------------------------------------------------------------------------|--------------------------------------------------------------------------|
+| Project              | Rendering methods, quality and work budgets                                        | Saved intent shared by views                                             |
+| Scene and components | Active camera, environment, authored visibility, lens and light parameters         | Saved with the owning asset or placement override                        |
+| Editor Settings      | Key bindings, workspace layout and presentation preferences                        | User-owned, independent of authored content                              |
+| View and capture     | Free camera, diagnostic channel, temporary reference override, export sample count | Local to the request or session                                          |
+| Experiment           | Named variants, method overrides, checks and stopping conditions                   | Saved in the Experiment when authored. Quick comparisons can stay local. |
+| Device and runtime   | Available features, budget denials and effective fallbacks                         | Report as execution conditions. Leave saved intent intact.               |
 
 Resolve each setting within its declared scope. Start with the project
 value or its documented default. Apply permitted view overrides, then
@@ -3229,14 +3224,14 @@ editable connectivity on demand. A distant raster reader should not pay
 for a resident editing graph. The saved definition must recover the same
 supported topology after cache eviction, including accepted local edits.
 
-| Element | Durable meaning |
-| --- | --- |
-| Point | A topological position in a declared space. Two disconnected points can have identical coordinates. |
-| Corner | One use of a point in an ordered face boundary. Different corners at a point can carry different UVs, colors and normals. |
-| Edge | A boundary connection with its incident uses and any explicit discontinuities. Preserve open, shared and nonmanifold cases within the supported source model. |
-| Face | Ordered boundary loops, winding, face properties and a material slot. An internal triangulation diagonal is distinct from an authored boundary. |
+| Element               | Durable meaning                                                                                                                                                                         |
+|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Point                 | A topological position in a declared space. Two disconnected points can have identical coordinates.                                                                                     |
+| Corner                | One use of a point in an ordered face boundary. Different corners at a point can carry different UVs, colors and normals.                                                               |
+| Edge                  | A boundary connection with its incident uses and any explicit discontinuities. Preserve open, shared and nonmanifold cases within the supported source model.                           |
+| Face                  | Ordered boundary loops, winding, face properties and a material slot. An internal triangulation diagonal is distinct from an authored boundary.                                         |
 | Primitive and section | Preserve point and line primitives as well as surfaces. A section groups eligible elements for an operation. A draw range can change independently of the authored material assignment. |
-| Attribute | A named value with a domain, type, space, interpolation and missing-value policy. Declare whether it belongs to a point, corner, edge, face, primitive or whole mesh. |
+| Attribute             | A named value with a domain, type, space, interpolation and missing-value policy. Declare whether it belongs to a point, corner, edge, face, primitive or whole mesh.                   |
 
 An **indexed section** can express the same model compactly. When the source
 gives one set of attributes per point, a triangle's three index occurrences
@@ -3311,17 +3306,17 @@ Graphics manages device work and lifetime. TajsRenderer coordinates the
 frame. The table specifies where the work runs. An execution choice leaves
 those responsibilities intact.
 
-| Operation | Execution | Required result |
-| --- | --- | --- |
-| Import, simplification, cluster generation, hierarchy construction and page compression | CPU, asynchronous at import or cook time | Versioned products, conservative bounds and error, recoverable source and explicit correspondence. |
-| Storage, I/O and publication | CPU | Schedule reads and preparation. Publish coherent changes to instance tables and available page mappings. |
-| Instance, frustum and occlusion culling | GPU | Identify candidate work. Recover conservatively from motion, camera cuts, stale occlusion and disocclusion. |
-| Hierarchy traversal, LOD selection and cluster culling | GPU | Select a valid cut for each reader from published coverage. Identify desired refinement even when its payload is missing. |
-| Geometry streaming requests | GPU | Report missing page identities, desired detail and priority without a synchronous CPU decision on the current draw. |
-| Residency and memory budgeting | CPU with GPU feedback | Merge reader demand, admit transfers and replacement peaks, publish ready generations and retire old ones safely. |
-| Work compaction and indirect command generation | GPU | Produce bounded work with explicit handling of capacity overflow. |
-| Rasterization and visibility | GPU | Hardware rasterization feeds shared visibility. Optional compute rasterization must match the visibility contract and justify its cost. |
-| Material evaluation and lighting | GPU | Resolve the winning surface against the matching publication through TajsMaterials and the selected lighting providers. |
+| Operation                                                                               | Execution                                | Required result                                                                                                                         |
+|-----------------------------------------------------------------------------------------|------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
+| Import, simplification, cluster generation, hierarchy construction and page compression | CPU, asynchronous at import or cook time | Versioned products, conservative bounds and error, recoverable source and explicit correspondence.                                      |
+| Storage, I/O and publication                                                            | CPU                                      | Schedule reads and preparation. Publish coherent changes to instance tables and available page mappings.                                |
+| Instance, frustum and occlusion culling                                                 | GPU                                      | Identify candidate work. Recover conservatively from motion, camera cuts, stale occlusion and disocclusion.                             |
+| Hierarchy traversal, LOD selection and cluster culling                                  | GPU                                      | Select a valid cut for each reader from published coverage. Identify desired refinement even when its payload is missing.               |
+| Geometry streaming requests                                                             | GPU                                      | Report missing page identities, desired detail and priority without a synchronous CPU decision on the current draw.                     |
+| Residency and memory budgeting                                                          | CPU with GPU feedback                    | Merge reader demand, admit transfers and replacement peaks, publish ready generations and retire old ones safely.                       |
+| Work compaction and indirect command generation                                         | GPU                                      | Produce bounded work with explicit handling of capacity overflow.                                                                       |
+| Rasterization and visibility                                                            | GPU                                      | Hardware rasterization feeds shared visibility. Optional compute rasterization must match the visibility contract and justify its cost. |
+| Material evaluation and lighting                                                        | GPU                                      | Resolve the winning surface against the matching publication through TajsMaterials and the selected lighting providers.                 |
 
 A missing child must be identifiable without first drawing it. Keep enough
 reachable metadata to request it and enough resident coverage to finish the
@@ -3377,14 +3372,14 @@ a pixel, a ray can ask for the first surface along a segment and a physics
 sweep can ask where a moving body will collide. State the World, time,
 eligible objects, surface rules and completeness needed for that question.
 
-| Owner | Decision |
-| --- | --- |
-| World | Which placements and poses exist and which regions can answer the request |
-| TajsGeometry | Which surface representations meet the request and how hits map back to the evaluated surface |
-| TajsBVH | How to build, refit and traverse a hierarchy to find candidates conservatively |
-| TajsRT | How software rays test candidates, apply the requested hit rules and return a hit, miss or incomplete answer |
-| TajsMaterials | How to evaluate the mask or transmission at the candidate surface |
-| Physics | Which collision shapes, filters and motion rules apply to a collision query |
+| Owner         | Decision                                                                                                     |
+|---------------|--------------------------------------------------------------------------------------------------------------|
+| World         | Which placements and poses exist and which regions can answer the request                                    |
+| TajsGeometry  | Which surface representations meet the request and how hits map back to the evaluated surface                |
+| TajsBVH       | How to build, refit and traverse a hierarchy to find candidates conservatively                               |
+| TajsRT        | How software rays test candidates, apply the requested hit rules and return a hit, miss or incomplete answer |
+| TajsMaterials | How to evaluate the mask or transmission at the candidate surface                                            |
+| Physics       | Which collision shapes, filters and motion rules apply to a collision query                                  |
 
 For example, a ray through a gap in a cutout can reject the nearest triangle
 and continue. A solid collider on the same placement can still stop a player.
@@ -3401,12 +3396,12 @@ surface classes, sidedness, mask and footprint policy, allowed error and
 what kind of answer it needs. Keep queries available independently of a
 particular lighting method or dedicated ray hardware.
 
-| Query | Sufficient evidence |
-| --- | --- |
-| Any accepted blocker | One qualifying opaque blocker proves occlusion. A clear answer requires excluding every eligible blocker on the segment. |
-| Closest accepted hit | Establish the nearest qualifying surface, including the agreed tie rule. An untested nearer region can invalidate an otherwise good hit. |
-| Ordered crossings | Return successive accepted boundaries with their orientation. Handle coincident boundaries and report truncation or unresolved ordering. |
-| Transmittance | Accumulate attenuation along the specified connection using supported surfaces and media. Identify unsupported refraction or a path that needs a different connection. |
+| Query                | Sufficient evidence                                                                                                                                                    |
+|----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Any accepted blocker | One qualifying opaque blocker proves occlusion. A clear answer requires excluding every eligible blocker on the segment.                                               |
+| Closest accepted hit | Establish the nearest qualifying surface, including the agreed tie rule. An untested nearer region can invalidate an otherwise good hit.                               |
+| Ordered crossings    | Return successive accepted boundaries with their orientation. Handle coincident boundaries and report truncation or unresolved ordering.                               |
+| Transmittance        | Accumulate attenuation along the specified connection using supported surfaces and media. Identify unsupported refraction or a path that needs a different connection. |
 
 An accepted hit identifies the representation and placement, section,
 primitive, parameter and reconstruction data. Preserve geometric orientation
@@ -3481,15 +3476,15 @@ graphs. A domain can restrict the fields it accepts. Expose those limits
 before assignment. MaterialX, OpenPBR and any particular graph language
 remain open.
 
-| Question | Contract |
-| --- | --- |
-| What supplies a value? | A property declares its type, meaning, range, units, default, combining operation and allowed producers. A texture channel, constant or calculation can supply the same quantity. |
-| Who overrides it? | Resolve the slot and placement assignment, then the selected material's inheritance chain from base to leaf. Show the source of each effective property and any permitted local parameter override. |
-| Where is it evaluated? | Supply placement, section, pose, time, coordinates, frame, derivatives or alternative footprint and relevant view or direction inputs. Declare requirements before selecting a product. |
-| Does geometry change? | Displacement affects positions, bounds, correspondence and potentially acceleration. A shading normal alone cannot move a hit. |
-| Is the sample present? | Define sidedness, coverage, mask cutoff and any stochastic acceptance. An absent sample lets the search continue. |
-| How does it respond? | Separate geometric and shading frames, diffuse and specular response, emission, transmission and medium boundaries. Declare roughness mapping, index of refraction and thickness where used. |
-| What is unsupported? | Identify the property, source, reader, missing requirement and effective substitute or rejection. Preserve the editable input. |
+| Question               | Contract                                                                                                                                                                                            |
+|------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| What supplies a value? | A property declares its type, meaning, range, units, default, combining operation and allowed producers. A texture channel, constant or calculation can supply the same quantity.                   |
+| Who overrides it?      | Resolve the slot and placement assignment, then the selected material's inheritance chain from base to leaf. Show the source of each effective property and any permitted local parameter override. |
+| Where is it evaluated? | Supply placement, section, pose, time, coordinates, frame, derivatives or alternative footprint and relevant view or direction inputs. Declare requirements before selecting a product.             |
+| Does geometry change?  | Displacement affects positions, bounds, correspondence and potentially acceleration. A shading normal alone cannot move a hit.                                                                      |
+| Is the sample present? | Define sidedness, coverage, mask cutoff and any stochastic acceptance. An absent sample lets the search continue.                                                                                   |
+| How does it respond?   | Separate geometric and shading frames, diffuse and specular response, emission, transmission and medium boundaries. Declare roughness mapping, index of refraction and thickness where used.        |
+| What is unsupported?   | Identify the property, source, reader, missing requirement and effective substitute or rejection. Preserve the editable input.                                                                      |
 
 A shared evaluation can be specialized by question. A shadow test can
 read the mask without evaluating every lobe. A reference can evaluate
@@ -3546,68 +3541,68 @@ implicit second factor or color transform.
 
 #### Substrate and visibility
 
-| Property | Type, range and default | Meaning and combination |
-| --- | --- | --- |
-| Base color | RGB [0,1], (0.5, 0.5, 0.5) | Diffuse reflectance for the dielectric share and normal-incidence reflection color for the metallic share. Multiply by base-color RGB and the interpolated vertex tint once. In specular-glossiness it is diffuse color. |
-| Roughness | Scalar [0,1], 0.5 | Perceptual roughness. The metallic-roughness binding convention is G. Map the evaluated value to the model width once. |
-| Metallic | Scalar [0,1], 0 | Metallic share of the substrate response. The metallic-roughness binding convention is B. At one the ordinary dielectric diffuse and transmission shares vanish. |
-| Opacity | Scalar [0,1], 1 | Weight for mask or blend coverage. Multiply by straight base-color A and interpolated vertex alpha once. |
-| Alpha cutoff | Scalar ≥0, 0 | Zero disables masking. A positive value thresholds effective opacity. Values above one reject all valid samples in mask mode. |
-| Alpha blend | Boolean, false | Request compositing with effective opacity or an explicitly stochastic coverage estimate. Scope is per reader. |
-| Double-sided | Boolean, true | Admit both sides for ordinary surface coverage. Preserve the geometric side and orient the shading frame for the accepted side. Optical boundary crossing uses the oriented interface rules. |
-| Normal | Unit tangent-space direction, (0,0,1) | Decode the bound normal map with its declared chart, sign convention and component reconstruction. Use the base shading normal when deliberately unbound. |
-| Normal scale | Signed scalar, 1 | Multiply decoded tangent X and Y, transform through the selected frame and normalize. Zero suppresses a valid positive-hemisphere tangent perturbation. |
-| Occlusion strength | Scalar [0,1], 1 | Weight in `lerp(1, occlusion.R, strength)`. Applies to a declared unresolved ambient term. Integrated visibility already accounts for blockers. |
-| Emission | RGB ≥0, (0,0,0) cd/m² | Scene-linear photometric emission with amplitude. Multiply by emissive RGB and emission strength. Luminance uses the working space's Y coefficients. Exposure is downstream. |
-| Emission strength | Scalar ≥0, 1 | Independent dimensionless gain on emission. Zero emission is a valid result. |
-| Unlit | Boolean, false | Display the evaluated base color without a lit surface response. An emissive contribution to lighting needs explicit, supported emission semantics. Coverage is evaluated independently. |
+| Property           | Type, range and default               | Meaning and combination                                                                                                                                                                                                  |
+|--------------------|---------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Base color         | RGB [0,1], (0.5, 0.5, 0.5)            | Diffuse reflectance for the dielectric share and normal-incidence reflection color for the metallic share. Multiply by base-color RGB and the interpolated vertex tint once. In specular-glossiness it is diffuse color. |
+| Roughness          | Scalar [0,1], 0.5                     | Perceptual roughness. The metallic-roughness binding convention is G. Map the evaluated value to the model width once.                                                                                                   |
+| Metallic           | Scalar [0,1], 0                       | Metallic share of the substrate response. The metallic-roughness binding convention is B. At one the ordinary dielectric diffuse and transmission shares vanish.                                                         |
+| Opacity            | Scalar [0,1], 1                       | Weight for mask or blend coverage. Multiply by straight base-color A and interpolated vertex alpha once.                                                                                                                 |
+| Alpha cutoff       | Scalar ≥0, 0                          | Zero disables masking. A positive value thresholds effective opacity. Values above one reject all valid samples in mask mode.                                                                                            |
+| Alpha blend        | Boolean, false                        | Request compositing with effective opacity or an explicitly stochastic coverage estimate. Scope is per reader.                                                                                                           |
+| Double-sided       | Boolean, true                         | Admit both sides for ordinary surface coverage. Preserve the geometric side and orient the shading frame for the accepted side. Optical boundary crossing uses the oriented interface rules.                             |
+| Normal             | Unit tangent-space direction, (0,0,1) | Decode the bound normal map with its declared chart, sign convention and component reconstruction. Use the base shading normal when deliberately unbound.                                                                |
+| Normal scale       | Signed scalar, 1                      | Multiply decoded tangent X and Y, transform through the selected frame and normalize. Zero suppresses a valid positive-hemisphere tangent perturbation.                                                                  |
+| Occlusion strength | Scalar [0,1], 1                       | Weight in `lerp(1, occlusion.R, strength)`. Applies to a declared unresolved ambient term. Integrated visibility already accounts for blockers.                                                                          |
+| Emission           | RGB ≥0, (0,0,0) cd/m²                 | Scene-linear photometric emission with amplitude. Multiply by emissive RGB and emission strength. Luminance uses the working space's Y coefficients. Exposure is downstream.                                             |
+| Emission strength  | Scalar ≥0, 1                          | Independent dimensionless gain on emission. Zero emission is a valid result.                                                                                                                                             |
+| Unlit              | Boolean, false                        | Display the evaluated base color without a lit surface response. An emissive contribution to lighting needs explicit, supported emission semantics. Coverage is evaluated independently.                                 |
 
 #### Surface lobes and optical controls
 
-| Property | Type, range and default | Meaning and combination |
-| --- | --- | --- |
-| Index of refraction | Scalar ≥1, 1.5 | Ordinary dielectric index relative to air. The stored compatibility value 0 denotes the imported unit-F₀ reflection convention and is distinct from an optical ratio. |
-| Specular strength | Scalar [0,1], 1 | Weight the dielectric reflection contribution. The strength map uses A. |
-| Specular color | RGB ≥0, (1,1,1) | Dielectric reflection tint, multiplied by specular RGB. Apply the tint to dielectric F₀ before bounding reflectance and applying strength. In specular-glossiness it supplies F₀ directly. |
-| Specular-glossiness | Boolean, false | Select the diffuse plus RGB F₀ workflow. The specular-glossiness map carries specular RGB and gloss in A. Metalness is inactive. |
-| Glossiness | Scalar [0,1], 1 | In specular-glossiness, evaluated perceptual roughness is `1 − glossiness × map.A`. Preserve the source expression when converting a gloss texture for another workflow. |
-| Coat | Scalar [0,1], 0 | Weight of a separate upper dielectric lobe. The coat map uses R. A physical layer accounts for light crossing the coat to reach the substrate. |
-| Coat roughness | Scalar [0,1], 0 | Perceptual roughness of the coat alone. The coat roughness map uses G. |
-| Coat normal and scale | Tangent direction, (0,0,1). Signed scalar, 1 | Independently mapped coat shading direction with the same XY scaling rule. A missing coat map uses the unperturbed coat frame. |
-| Sheen color | RGB [0,1], (0,0,0) | Color and weight of the grazing sheen lobe. Multiply by sheen RGB. |
-| Sheen roughness | Scalar [0,1], 0 | Width control for sheen. The sheen roughness map uses A. |
-| Anisotropy | Scalar [0,1], 0 | Amount of elongated microfacet response. Map B modulates amount. Decode map RG from [0,1] to [-1,1] and normalize in the mapped tangent/bitangent plane. With no valid direction use +T and diagnose invalid bound input. With no map use +T and unit modulation. |
-| Anisotropy rotation | Angle in radians, 0 | Rotate the direction from +T toward +B for positive angles in its signed chart. A rotated or mirrored binding uses the effective chart. |
-| Iridescence | Scalar [0,1], 0 | Blend weight between ordinary interface response and thin-film response. The iridescence map uses R. |
-| Film IOR | Scalar ≥1, 1.3 | Refractive index of the film. |
-| Film thickness at black and white | Two scalars ≥0 nm, 100 and 400 | Interpolate between endpoints by the film-thickness map's G. An unbound map uses the white endpoint. Zero physical thickness recovers the uncoated interface for this effect. |
-| Transmission | Scalar [0,1], 0 | Weight of the dielectric specular transmission branch. The transmission map uses R. Fresnel governs interface reflection and transmission independently of coverage. |
-| Diffuse transmission and color | Scalar [0,1], 0. RGB [0,1], (1,1,1) | Redistribute the eligible diffuse share through the opposite hemisphere. Weight uses A and tint uses RGB. |
-| Thickness | Scalar ≥0 mesh-space m, 0 | Material thickness for the slab approximation, multiplied by thickness G. Declare how placement maps that thickness to a world distance. In the implicit volume convention a positive authored factor identifies a closed boundary. A traced volume uses distance along the actual ray segment. |
-| Attenuation distance and color | Scalar ≥0 world m, 0. RGB [0,1], (1,1,1) | RGB transmittance after the named distance. Zero distance encodes no absorption. Apply Beer attenuation for actual or explicitly approximated traversal distance. |
-| Dispersion | Scalar ≥0, 0 | Controls wavelength-dependent refraction. Zero disables dispersion. Identify the wavelength model or RGB approximation used by the reader. |
-| Retroreflection | Scalar [0,1], 0 | Weight for response concentrated back toward the source. The retroreflection map uses R. |
-| Scatter strength and color | Scalar [0,1], 0. RGB [0,1], (1,1,1) | Weight and albedo of the optional scattering extension. Strength uses A and color uses RGB. The reader declares the applicable thin-surface or volume model. |
-| Scatter anisotropy | Scalar (-1,1), 0 | Phase asymmetry for the scattering extension. Positive g is forward and zero is isotropic for the Henyey–Greenstein phase function. |
+| Property                          | Type, range and default                      | Meaning and combination                                                                                                                                                                                                                                                                         |
+|-----------------------------------|----------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Index of refraction               | Scalar ≥1, 1.5                               | Ordinary dielectric index relative to air. The stored compatibility value 0 denotes the imported unit-F₀ reflection convention and is distinct from an optical ratio.                                                                                                                           |
+| Specular strength                 | Scalar [0,1], 1                              | Weight the dielectric reflection contribution. The strength map uses A.                                                                                                                                                                                                                         |
+| Specular color                    | RGB ≥0, (1,1,1)                              | Dielectric reflection tint, multiplied by specular RGB. Apply the tint to dielectric F₀ before bounding reflectance and applying strength. In specular-glossiness it supplies F₀ directly.                                                                                                      |
+| Specular-glossiness               | Boolean, false                               | Select the diffuse plus RGB F₀ workflow. The specular-glossiness map carries specular RGB and gloss in A. Metalness is inactive.                                                                                                                                                                |
+| Glossiness                        | Scalar [0,1], 1                              | In specular-glossiness, evaluated perceptual roughness is `1 − glossiness × map.A`. Preserve the source expression when converting a gloss texture for another workflow.                                                                                                                        |
+| Coat                              | Scalar [0,1], 0                              | Weight of a separate upper dielectric lobe. The coat map uses R. A physical layer accounts for light crossing the coat to reach the substrate.                                                                                                                                                  |
+| Coat roughness                    | Scalar [0,1], 0                              | Perceptual roughness of the coat alone. The coat roughness map uses G.                                                                                                                                                                                                                          |
+| Coat normal and scale             | Tangent direction, (0,0,1). Signed scalar, 1 | Independently mapped coat shading direction with the same XY scaling rule. A missing coat map uses the unperturbed coat frame.                                                                                                                                                                  |
+| Sheen color                       | RGB [0,1], (0,0,0)                           | Color and weight of the grazing sheen lobe. Multiply by sheen RGB.                                                                                                                                                                                                                              |
+| Sheen roughness                   | Scalar [0,1], 0                              | Width control for sheen. The sheen roughness map uses A.                                                                                                                                                                                                                                        |
+| Anisotropy                        | Scalar [0,1], 0                              | Amount of elongated microfacet response. Map B modulates amount. Decode map RG from [0,1] to [-1,1] and normalize in the mapped tangent/bitangent plane. With no valid direction use +T and diagnose invalid bound input. With no map use +T and unit modulation.                               |
+| Anisotropy rotation               | Angle in radians, 0                          | Rotate the direction from +T toward +B for positive angles in its signed chart. A rotated or mirrored binding uses the effective chart.                                                                                                                                                         |
+| Iridescence                       | Scalar [0,1], 0                              | Blend weight between ordinary interface response and thin-film response. The iridescence map uses R.                                                                                                                                                                                            |
+| Film IOR                          | Scalar ≥1, 1.3                               | Refractive index of the film.                                                                                                                                                                                                                                                                   |
+| Film thickness at black and white | Two scalars ≥0 nm, 100 and 400               | Interpolate between endpoints by the film-thickness map's G. An unbound map uses the white endpoint. Zero physical thickness recovers the uncoated interface for this effect.                                                                                                                   |
+| Transmission                      | Scalar [0,1], 0                              | Weight of the dielectric specular transmission branch. The transmission map uses R. Fresnel governs interface reflection and transmission independently of coverage.                                                                                                                            |
+| Diffuse transmission and color    | Scalar [0,1], 0. RGB [0,1], (1,1,1)          | Redistribute the eligible diffuse share through the opposite hemisphere. Weight uses A and tint uses RGB.                                                                                                                                                                                       |
+| Thickness                         | Scalar ≥0 mesh-space m, 0                    | Material thickness for the slab approximation, multiplied by thickness G. Declare how placement maps that thickness to a world distance. In the implicit volume convention a positive authored factor identifies a closed boundary. A traced volume uses distance along the actual ray segment. |
+| Attenuation distance and color    | Scalar ≥0 world m, 0. RGB [0,1], (1,1,1)     | RGB transmittance after the named distance. Zero distance encodes no absorption. Apply Beer attenuation for actual or explicitly approximated traversal distance.                                                                                                                               |
+| Dispersion                        | Scalar ≥0, 0                                 | Controls wavelength-dependent refraction. Zero disables dispersion. Identify the wavelength model or RGB approximation used by the reader.                                                                                                                                                      |
+| Retroreflection                   | Scalar [0,1], 0                              | Weight for response concentrated back toward the source. The retroreflection map uses R.                                                                                                                                                                                                        |
+| Scatter strength and color        | Scalar [0,1], 0. RGB [0,1], (1,1,1)          | Weight and albedo of the optional scattering extension. Strength uses A and color uses RGB. The reader declares the applicable thin-surface or volume model.                                                                                                                                    |
+| Scatter anisotropy                | Scalar (-1,1), 0                             | Phase asymmetry for the scattering extension. Positive g is forward and zero is isotropic for the Henyey–Greenstein phase function.                                                                                                                                                             |
 
 #### Geometry, media and fibers
 
-| Property | Type, range and default | Meaning and combination |
-| --- | --- | --- |
-| Height and bump scale | Scalar height sample and signed metres per unit, 1 m per unit | Height is the linear height map's R. Zero sample is the reference height. Use the transformed chart and the world-space surface metric to evaluate the perturbation. An unbound height map contributes zero. |
-| Displacement steps | Integer [0,6], 0 | Zero selects shading-only bump. For supported subdivided triangles each step splits a triangle into four. Displace in world metres along the declared displacement direction. |
-| Interface IOR | Scalar ≥0, 0 | A positive value explicitly sets η_inside/η_outside. Zero selects the implicit IOR convention. |
-| Thin interface | Boolean, false | An optical sheet uses a declared thin-interface law. It has no persistent interior segment. |
-| Null interface | Boolean, false | Continue across the oriented boundary and update medium state without a surface scattering event. |
-| Explicit boundary media | Boolean, false | Enable independent inside and outside medium definitions. Preserve the side indicated by the outward geometric normal. |
-| Inside and outside absorption | Independent RGB coefficients ≥0 m⁻¹, both zero | Absorption per unit world distance. |
-| Inside and outside scattering | Independent RGB coefficients ≥0 m⁻¹, both zero | Out-scattering per unit world distance. Their sum with the corresponding absorption must be finite. |
-| Inside and outside phase g | Independent scalars (-1,1), both zero | Phase asymmetry in each medium, with positive g forward under the declared phase law. |
-| Boundary density and absorption spectrum | Optional typed references, unbound | A nonnegative dimensionless local density scales coefficients along the world-distance integral. Spectral absorption has coefficients per metre with a declared wavelength basis and RGB conversion. Readers declare supported combinations. |
-| Hair | Boolean, false | Select fiber scattering on eligible strand geometry. The hair model requires a strand frame and fiber IOR in [1,3]. Longitudinal angles use the plane perpendicular to the strand tangent. Azimuth rotates around the tangent. |
-| Hair absorption | RGB ≥0 per strand radius, (0.5447, 0.9061, 1.781) | Absorption by the fiber interior. |
-| Hair βₘ and βₙ | Two scalars [0.01,1], 0.3 each | Longitudinal and azimuthal fiber roughness respectively. |
-| Hair cuticle tilt | Angle [-90°,90°], 2° | Fiber scale orientation. Convert to radians for evaluation. |
+| Property                                 | Type, range and default                                       | Meaning and combination                                                                                                                                                                                                                      |
+|------------------------------------------|---------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Height and bump scale                    | Scalar height sample and signed metres per unit, 1 m per unit | Height is the linear height map's R. Zero sample is the reference height. Use the transformed chart and the world-space surface metric to evaluate the perturbation. An unbound height map contributes zero.                                 |
+| Displacement steps                       | Integer [0,6], 0                                              | Zero selects shading-only bump. For supported subdivided triangles each step splits a triangle into four. Displace in world metres along the declared displacement direction.                                                                |
+| Interface IOR                            | Scalar ≥0, 0                                                  | A positive value explicitly sets η_inside/η_outside. Zero selects the implicit IOR convention.                                                                                                                                               |
+| Thin interface                           | Boolean, false                                                | An optical sheet uses a declared thin-interface law. It has no persistent interior segment.                                                                                                                                                  |
+| Null interface                           | Boolean, false                                                | Continue across the oriented boundary and update medium state without a surface scattering event.                                                                                                                                            |
+| Explicit boundary media                  | Boolean, false                                                | Enable independent inside and outside medium definitions. Preserve the side indicated by the outward geometric normal.                                                                                                                       |
+| Inside and outside absorption            | Independent RGB coefficients ≥0 m⁻¹, both zero                | Absorption per unit world distance.                                                                                                                                                                                                          |
+| Inside and outside scattering            | Independent RGB coefficients ≥0 m⁻¹, both zero                | Out-scattering per unit world distance. Their sum with the corresponding absorption must be finite.                                                                                                                                          |
+| Inside and outside phase g               | Independent scalars (-1,1), both zero                         | Phase asymmetry in each medium, with positive g forward under the declared phase law.                                                                                                                                                        |
+| Boundary density and absorption spectrum | Optional typed references, unbound                            | A nonnegative dimensionless local density scales coefficients along the world-distance integral. Spectral absorption has coefficients per metre with a declared wavelength basis and RGB conversion. Readers declare supported combinations. |
+| Hair                                     | Boolean, false                                                | Select fiber scattering on eligible strand geometry. The hair model requires a strand frame and fiber IOR in [1,3]. Longitudinal angles use the plane perpendicular to the strand tangent. Azimuth rotates around the tangent.               |
+| Hair absorption                          | RGB ≥0 per strand radius, (0.5447, 0.9061, 1.781)             | Absorption by the fiber interior.                                                                                                                                                                                                            |
+| Hair βₘ and βₙ                           | Two scalars [0.01,1], 0.3 each                                | Longitudinal and azimuthal fiber roughness respectively.                                                                                                                                                                                     |
+| Hair cuticle tilt                        | Angle [-90°,90°], 2°                                          | Fiber scale orientation. Convert to radians for evaluation.                                                                                                                                                                                  |
 
 Bump changes the shading differential. For an oriented surface `P(u,v)`
 with height `h` and unit normal `N`, differentiate `P + hN` in the
@@ -3640,14 +3635,14 @@ explicit conversion. Range validation applies to the evaluated output.
 The Inspector presents exposed parameters and computed connections on one
 definition. Replacing a connection is an explicit edit.
 
-| Domain | Declared inputs and constraints |
-| --- | --- |
-| Asset or instance | Constants, exposed parameters, inherited bindings and explicit overrides. May fold independent expressions into a stored value. |
-| Observation | Explicit time in seconds, weather or other named Scene values, stable identity and seeds. Freeze a coherent snapshot for a replay or accumulation. |
-| Surface point | The requested pose, position space, chart, geometric or upstream shading frame, facing and interpolated attributes. UV-independent producers can evaluate without a UV set. |
-| Footprint | Derivatives or a declared alternative over the same signal domain. For an affine map `q = Ap + b`, transform derivatives with `A` only. Unknown footprint and zero footprint are distinct. |
-| Direction or view | Only the explicitly supplied ray, light direction or view projection. A secondary query with no screen projection cannot evaluate an implicit screen-space read. |
-| Displacement | Inputs available before visibility, conservative amplitude or bounds, and an evaluation rule for motion. Disallow dependencies on the final displaced hit or a later screen pass. |
+| Domain            | Declared inputs and constraints                                                                                                                                                            |
+|-------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Asset or instance | Constants, exposed parameters, inherited bindings and explicit overrides. May fold independent expressions into a stored value.                                                            |
+| Observation       | Explicit time in seconds, weather or other named Scene values, stable identity and seeds. Freeze a coherent snapshot for a replay or accumulation.                                         |
+| Surface point     | The requested pose, position space, chart, geometric or upstream shading frame, facing and interpolated attributes. UV-independent producers can evaluate without a UV set.                |
+| Footprint         | Derivatives or a declared alternative over the same signal domain. For an affine map `q = Ap + b`, transform derivatives with `A` only. Unknown footprint and zero footprint are distinct. |
+| Direction or view | Only the explicitly supplied ray, light direction or view projection. A secondary query with no screen projection cannot evaluate an implicit screen-space read.                           |
+| Displacement      | Inputs available before visibility, conservative amplitude or bounds, and an evaluation rule for motion. Disallow dependencies on the final displaced hit or a later screen pass.          |
 
 A material signal graph has acyclic dependencies among its outputs. Validate
 type, unit, space, required context and stage before publication. Keep failed
@@ -3691,14 +3686,14 @@ The surface's **material binding** selects the material or material instance
 for a section.
 An **image** can also be generated or rendered without a persistent asset.
 
-| Owner | Responsibility |
-| --- | --- |
-| Importer | Preserve the image payload and translate the source format's channel, coordinate and sampler conventions. |
-| TajsMaterials | Define signal meaning, binding overrides, required filtering and how evaluated values determine coverage, emission and scattering. |
-| Texture processing | Build and validate mip levels, channel layouts and encoded products for the requested interpretation. Serve non-material consumers such as UI as well. |
-| Texture streaming | Translate reader demand into level or tile requests and expose ready levels under shared admission and retirement rules. |
-| Visibility or ray provider | Supply the hit, coordinates and available footprint information for the sample. |
-| TajsLighting | Use the evaluated material response when estimating contributions. |
+| Owner                      | Responsibility                                                                                                                                         |
+|----------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Importer                   | Preserve the image payload and translate the source format's channel, coordinate and sampler conventions.                                              |
+| TajsMaterials              | Define signal meaning, binding overrides, required filtering and how evaluated values determine coverage, emission and scattering.                     |
+| Texture processing         | Build and validate mip levels, channel layouts and encoded products for the requested interpretation. Serve non-material consumers such as UI as well. |
+| Texture streaming          | Translate reader demand into level or tile requests and expose ready levels under shared admission and retirement rules.                               |
+| Visibility or ray provider | Supply the hit, coordinates and available footprint information for the sample.                                                                        |
+| TajsLighting               | Use the evaluated material response when estimating contributions.                                                                                     |
 
 For a roughness map, the texture sampler returns a filtered value. The
 material defines how that value changes the scattering lobe. The lighting
@@ -3931,11 +3926,11 @@ extent `(W,H)`, texel `(i,j)` is centered at `((i+0.5)/W, (j+0.5)/H)`.
 Address each integer tap independently on each axis. For positive extent `N`,
 use `mod(i,n) = i - n floor(i/n)` for negative as well as positive indices.
 
-| Address mode | Index used for a tap at `i` |
-| --- | --- |
-| Repeat | `mod(i,N)` |
-| Clamp | `clamp(i,0,N-1)` |
-| Mirror | Let `r = mod(i,2N)`. Use `r` if `r < N`, otherwise `2N-1-r`. |
+| Address mode | Index used for a tap at `i`                                  |
+|--------------|--------------------------------------------------------------|
+| Repeat       | `mod(i,N)`                                                   |
+| Clamp        | `clamp(i,0,N-1)`                                             |
+| Mirror       | Let `r = mod(i,2N)`. Use `r` if `r < N`, otherwise `2N-1-r`. |
 
 - **Nearest** fetches `(floor(q.x W), floor(q.y H))` before addressing.
   For shader parity, multiply in binary32 before taking the floor.
@@ -4133,13 +4128,13 @@ unchanged.
 
 ### Surface support by reader
 
-| Surface | Camera and selection | Shadows, rays and indirect lighting |
-| --- | --- | --- |
-| Opaque wall with paint | Resolve the wall hit and ordered layers. Preserve both editing targets. | Apply paint to response at the hit. Keep opaque blocking. |
-| Masked leaf or grass | Reject absent samples. A visible-surface pick uses the agreed mask and sample. | Continue through gaps. Declare differences in footprint, pose or coverage. |
-| Glass pane | Identify the boundary and any layers behind it needed for the requested result. State which layer a pick selects. | Distinguish transmission, absorption and refraction from a cutout. Report unsupported paths. |
-| Displaced or skinned surface | Use the evaluated pose and disclose approximations in picking or motion. | Supply matching bounds, deformation and acceleration or an identified substitute. |
-| Hair, lines, points or specialized volumes | Preserve source class and describe any conversion. | Declare support per query. Missing support cannot certify empty space. |
+| Surface                                    | Camera and selection                                                                                              | Shadows, rays and indirect lighting                                                          |
+|--------------------------------------------|-------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|
+| Opaque wall with paint                     | Resolve the wall hit and ordered layers. Preserve both editing targets.                                           | Apply paint to response at the hit. Keep opaque blocking.                                    |
+| Masked leaf or grass                       | Reject absent samples. A visible-surface pick uses the agreed mask and sample.                                    | Continue through gaps. Declare differences in footprint, pose or coverage.                   |
+| Glass pane                                 | Identify the boundary and any layers behind it needed for the requested result. State which layer a pick selects. | Distinguish transmission, absorption and refraction from a cutout. Report unsupported paths. |
+| Displaced or skinned surface               | Use the evaluated pose and disclose approximations in picking or motion.                                          | Supply matching bounds, deformation and acceleration or an identified substitute.            |
+| Hair, lines, points or specialized volumes | Preserve source class and describe any conversion.                                                                | Declare support per query. Missing support cannot certify empty space.                       |
 
 These are requirements for a provider claiming the corresponding support.
 Show unsupported combinations in planning, tools and captures. Inspect
@@ -4148,13 +4143,13 @@ difference between a camera sample, a pick and a secondary hit.
 
 ### What changes invalidate
 
-| Change | Reconsider | Preserve when still valid |
-| --- | --- | --- |
-| Placement, topology, pose or displacement | Old and new bounds, correspondence, ray structures, casters and motion | Unaffected placements and immutable source data |
-| UV chart, tangent, normal or roughness | Dependent shading, texture demand and history | Geometric intersections for a shading-only edit |
-| Mask, cutoff or opacity mapping | Camera, shadow and ray acceptance, including cached exclusions | Unchanged positions and compatible products |
-| Page or mip arrival | Resident bindings, actual selected surface, samples and affected history | Authored identity and unrelated readers |
-| View, origin or camera cut | Visibility, reprojection, temporal confidence and demand | Other views' cameras, histories and fixed readers |
+| Change                                    | Reconsider                                                               | Preserve when still valid                         |
+|-------------------------------------------|--------------------------------------------------------------------------|---------------------------------------------------|
+| Placement, topology, pose or displacement | Old and new bounds, correspondence, ray structures, casters and motion   | Unaffected placements and immutable source data   |
+| UV chart, tangent, normal or roughness    | Dependent shading, texture demand and history                            | Geometric intersections for a shading-only edit   |
+| Mask, cutoff or opacity mapping           | Camera, shadow and ray acceptance, including cached exclusions           | Unchanged positions and compatible products       |
+| Page or mip arrival                       | Resident bindings, actual selected surface, samples and affected history | Authored identity and unrelated readers           |
+| View, origin or camera cut                | Visibility, reprojection, temporal confidence and demand                 | Other views' cameras, histories and fixed readers |
 
 A signal used for displacement or coverage carries those dependencies even if
 it also supplies shading. The name of a texture slot alone cannot determine
@@ -4162,13 +4157,13 @@ the affected work.
 
 ### Material qualification and open choices
 
-| Reference control | Required comparison |
-| --- | --- |
-| Typed producers | Compare a constant 0.25, a resolved override, 0.5 × 0.5 and a linear float image filled with 0.25. An 8-bit code 64 yields 64/255 and carries its own quantization error. |
-| Coverage | Compute addressed integer texels and filtered alpha independently. With a two-texel ramp (0, 1), clamp and nearest, an offset of 0.25 moves UV 0.25 to the exact boundary at 0.5 and selects alpha 1. An effective alpha of 0.5 passes cutoff 0.5. Include values on both sides of cutoff, cutoff zero, clockwise and mirrored placement, missing UV, and a visible-surface pick through a hole. Compare coverage and winning identity before color. |
-| Frame and height | Use a mirrored chart and the signed directions `(0.6,0,±0.8)`. Test a metric ramp `h = 0.25x` with expected planar normal proportional to `(-0.25,0,1)`. Check actual displacement, bounds and hits separately. |
-| Surface scattering | Integrate the bare reference lobes with independent high-precision quadrature. Test roughness limits, grazing, anisotropy directions, IOR 1, equal media, normal incidence and total internal reflection. Verify simulated samples against the same integrals and masses. |
-| Emission and media | Compare scene-linear Y before exposure, Beer at zero and the attenuation distance, multiplicativity over adjacent segments and oriented boundary crossings. |
+| Reference control  | Required comparison                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+|--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Typed producers    | Compare a constant 0.25, a resolved override, 0.5 × 0.5 and a linear float image filled with 0.25. An 8-bit code 64 yields 64/255 and carries its own quantization error.                                                                                                                                                                                                                                                                            |
+| Coverage           | Compute addressed integer texels and filtered alpha independently. With a two-texel ramp (0, 1), clamp and nearest, an offset of 0.25 moves UV 0.25 to the exact boundary at 0.5 and selects alpha 1. An effective alpha of 0.5 passes cutoff 0.5. Include values on both sides of cutoff, cutoff zero, clockwise and mirrored placement, missing UV, and a visible-surface pick through a hole. Compare coverage and winning identity before color. |
+| Frame and height   | Use a mirrored chart and the signed directions `(0.6,0,±0.8)`. Test a metric ramp `h = 0.25x` with expected planar normal proportional to `(-0.25,0,1)`. Check actual displacement, bounds and hits separately.                                                                                                                                                                                                                                      |
+| Surface scattering | Integrate the bare reference lobes with independent high-precision quadrature. Test roughness limits, grazing, anisotropy directions, IOR 1, equal media, normal incidence and total internal reflection. Verify simulated samples against the same integrals and masses.                                                                                                                                                                            |
+| Emission and media | Compare scene-linear Y before exposure, Beer at zero and the attenuation distance, multiplicativity over adjacent segments and oriented boundary crossings.                                                                                                                                                                                                                                                                                          |
 
 Pin source and pose, material revision, seed, views, effective channels,
 footprints, sampled representation and approximation status. Set units,
@@ -4212,9 +4207,7 @@ single error limit is established for every signal, device and reader.
 ## TajsLighting
 
 **TajsLighting** defines which light contributes to a pixel and how to count
-each contribution once. **TajsGI** groups the indirect contributions.
-**TajsShadows** answers how much light gets through on a connection.
-**TajsPT** can integrate many contributions together in one path calculation.
+each contribution once. **TajsGI** groups the indirect contributions. **TajsShadows** answers how much light gets through on a connection. **TajsPT** can integrate many contributions together in one path calculation.
 
 Keep the contribution, method and implementation visible in diagnostics.
 For example, a direct light sample requires visibility. TajsShadows can
@@ -4224,12 +4217,12 @@ The map lookup and ray test can share one pass or run in separate passes.
 
 Consider a lamp beside a red wall and a glossy white floor.
 
-| What the floor shows | How TajsLighting accounts for it |
-| --- | --- |
-| Light from the lamp reaching the floor directly | Direct diffuse and direct specular, including the highlight from the lamp |
-| A shadow cast by a chair between the lamp and floor | TajsShadows determines how much of that direct light reaches the floor |
-| A soft red tint from light bouncing off the wall | TajsGI · indirect diffuse |
-| A glossy image of the lit wall | TajsGI · indirect specular |
+| What the floor shows                                | How TajsLighting accounts for it                                          |
+|-----------------------------------------------------|---------------------------------------------------------------------------|
+| Light from the lamp reaching the floor directly     | Direct diffuse and direct specular, including the highlight from the lamp |
+| A shadow cast by a chair between the lamp and floor | TajsShadows determines how much of that direct light reaches the floor    |
+| A soft red tint from light bouncing off the wall    | TajsGI · indirect diffuse                                                 |
+| A glossy image of the lit wall                      | TajsGI · indirect specular                                                |
 
 These names describe the result independently of the method. If TajsPT
 already includes the reflected wall, adding a separate reflection estimate
@@ -4245,14 +4238,14 @@ choose where to sample, another can trace those samples, and a third can
 reuse previous work. They can all be active at once. A fallback is just one
 possible relationship.
 
-| Relationship | What the composition must explain |
-| --- | --- |
-| Stages | What each stage produces and how the next stage uses it |
-| Shared work | Which consumers can reuse a query, sample or cache entry and when it expires |
-| Partition | Which regions, directions, distances or paths each technique covers |
-| Refinement | Which uncertain answers merit more work and how the refined answer replaces the old one |
-| Combination | How overlapping estimates are weighted so the same light is counted once |
-| Fallback | What constitutes a missing answer and what can supply it |
+| Relationship | What the composition must explain                                                       |
+|--------------|-----------------------------------------------------------------------------------------|
+| Stages       | What each stage produces and how the next stage uses it                                 |
+| Shared work  | Which consumers can reuse a query, sample or cache entry and when it expires            |
+| Partition    | Which regions, directions, distances or paths each technique covers                     |
+| Refinement   | Which uncertain answers merit more work and how the refined answer replaces the old one |
+| Combination  | How overlapping estimates are weighted so the same light is counted once                |
+| Fallback     | What constitutes a missing answer and what can supply it                                |
 
 Define supported combinations in code and expose meaningful controls in the
 editor. Let the user switch individual techniques on and off, inspect their
@@ -4278,14 +4271,14 @@ Count projected cosine, visibility, emission and each light path once.
 Geometric orientation separates reflection and transmission. Define medium
 entry, exit, extinction and transmittance for supported boundaries.
 
-| Contribution or operation | Responsibility |
-| --- | --- |
-| Direct light | Evaluate enabled lobes from declared emitters with consistent units, attenuation and sampling. Keep mesh emission and sampled emitter distributions consistent with the evaluated surface. |
-| [Direct shadows](#tajsshadows) | Supply visibility or transmittance for a direct light sample. |
-| [Indirect light](#tajsgi) | Account for diffuse and specular indirect contributions exactly once. |
-| TajsAO | Declare which unresolved ambient term is modulated. Avoid applying occlusion again to already integrated visibility. |
-| Environment | Control visible background and incident illumination separately. Account for celestial lights, emissive geometry and environment sampling without duplication. |
-| TajsPT | Integrate the requested path contributions for interactive or reference purposes. Preserve valid black samples and report actual work and convergence. |
+| Contribution or operation      | Responsibility                                                                                                                                                                             |
+|--------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Direct light                   | Evaluate enabled lobes from declared emitters with consistent units, attenuation and sampling. Keep mesh emission and sampled emitter distributions consistent with the evaluated surface. |
+| [Direct shadows](#tajsshadows) | Supply visibility or transmittance for a direct light sample.                                                                                                                              |
+| [Indirect light](#tajsgi)      | Account for diffuse and specular indirect contributions exactly once.                                                                                                                      |
+| TajsAO                         | Declare which unresolved ambient term is modulated. Avoid applying occlusion again to already integrated visibility.                                                                       |
+| Environment                    | Control visible background and incident illumination separately. Account for celestial lights, emissive geometry and environment sampling without duplication.                             |
+| TajsPT                         | Integrate the requested path contributions for interactive or reference purposes. Preserve valid black samples and report actual work and convergence.                                     |
 
 **Check the final sum.** For a complete breakdown, document where visible
 background, incident environment light, emission, transmission and media
@@ -4340,14 +4333,14 @@ receivers. A page is generated from current World data. The fact that its
 physical storage is still resident says nothing about whether it describes
 the current casters.
 
-| Stage | Responsibility |
-| --- | --- |
-| Project | Choose coverage and texel scale for a directional light across distance, a spot cone or the faces of a point light. Identify the projection revision and define sampling across boundaries. |
-| Request | Project eligible receivers and their filter footprints into the light's address space. Combine demand from views and other declared readers. Include neighbors required by filtering. |
-| Admit | TajsShadows prioritizes light-space coverage and defines acceptable substitutes. Shared resource management funds the physical pool and transition costs. |
-| Populate | Obtain all relevant casters from TajsGeometry, including off-screen blockers. Select sufficient detail for the light projection. Evaluate pose, sidedness and masks with the corresponding material inputs. |
-| Publish and sample | Expose complete pages with their validity, depth convention and filter support. Test receiver depth with a declared bias policy. Report missing neighbors and unsupported transmission. |
-| Retire | Withdraw stale mappings. Retain physical pages through the last submitted reader. Avoid reusing a slot for a new generation while an earlier mapping can still reach it. |
+| Stage              | Responsibility                                                                                                                                                                                              |
+|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Project            | Choose coverage and texel scale for a directional light across distance, a spot cone or the faces of a point light. Identify the projection revision and define sampling across boundaries.                 |
+| Request            | Project eligible receivers and their filter footprints into the light's address space. Combine demand from views and other declared readers. Include neighbors required by filtering.                       |
+| Admit              | TajsShadows prioritizes light-space coverage and defines acceptable substitutes. Shared resource management funds the physical pool and transition costs.                                                   |
+| Populate           | Obtain all relevant casters from TajsGeometry, including off-screen blockers. Select sufficient detail for the light projection. Evaluate pose, sidedness and masks with the corresponding material inputs. |
+| Publish and sample | Expose complete pages with their validity, depth convention and filter support. Test receiver depth with a declared bias policy. Report missing neighbors and unsupported transmission.                     |
+| Retire             | Withdraw stale mappings. Retain physical pages through the last submitted reader. Avoid reusing a slot for a new generation while an earlier mapping can still reach it.                                    |
 
 **Reuse.** Distinguish a camera movement that changes demand from a light
 movement that changes projection. If a projection scrolls, reuse only the
@@ -4408,19 +4401,18 @@ contributions and whether reflections need a dedicated implementation.
 
 Reconstruction estimates an image from samples and guides. Upscaling produces
 a higher-resolution image. Post-processing prepares the image for display.
-The host chooses where to present it and Graphics manages the output surface.
-**TajsScaler** is a provisional name for scaling research. The choice of
+The host chooses where to present it and Graphics manages the output surface. **TajsScaler** is a provisional name for scaling research. The choice of
 upscaler remains open.
 
 ### Reconstruction inputs and outputs
 
-| Operation | Evidence it consumes and produces |
-| --- | --- |
-| Progressive accumulation | Combine compatible observations of the same estimator, preserving weights and actual sample counts, including valid zero contributions. |
-| Spatial filtering | Use the current neighborhood and declared edge guides. Preserve validity and avoid averaging discrete IDs. |
-| Temporal reconstruction | Reproject an earlier result, test correspondence and signal validity, then combine with current evidence under a declared confidence policy. |
-| Upscaling | Reconstruct at a stated output grid from a known sample grid. Report any history, sharpening or additional signal processing. |
-| Frame generation | Synthesize an intermediate presentation from identified inputs. Keep its time and latency separate from World evaluation and rendered samples. |
+| Operation                | Evidence it consumes and produces                                                                                                              |
+|--------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| Progressive accumulation | Combine compatible observations of the same estimator, preserving weights and actual sample counts, including valid zero contributions.        |
+| Spatial filtering        | Use the current neighborhood and declared edge guides. Preserve validity and avoid averaging discrete IDs.                                     |
+| Temporal reconstruction  | Reproject an earlier result, test correspondence and signal validity, then combine with current evidence under a declared confidence policy.   |
+| Upscaling                | Reconstruct at a stated output grid from a known sample grid. Report any history, sharpening or additional signal processing.                  |
+| Frame generation         | Synthesize an intermediate presentation from identified inputs. Keep its time and latency separate from World evaluation and rendered samples. |
 
 A provider declares its input signal, grids and crop, pixel centers,
 projection, depth convention, motion units and direction, jitter handling,
@@ -4488,16 +4480,16 @@ candidate. Imported assets, benchmark fixtures and references also need checks.
 
 ### Reference hierarchy
 
-| Level | Question | Example of independent evidence |
-| --- | --- | --- |
-| L0 · Mathematics | Are units, signs, conditioning and precision correct? | Hand calculation, known identity or higher-precision solution |
-| L1 · Data | Did the intended information survive conversion? | Source corners, attributes, known texels and decoded channel ramps |
-| L2 · Geometry | What surface and coverage should this sample see? | Independent clipping, pixel area, depth, barycentric or finite-segment calculation |
-| L3 · Scattering | Does the material respond correctly? | Known limits, energy checks and independent integration of a lobe |
-| L4 · Lighting | Is the light contribution correct? | Analytic emitter, blocker, distance or environment fixture |
-| L5 · Transport | Does the physical solution converge to the expected answer? | Independently implemented integration with matched scene semantics |
-| L6 · Path Reference | Does the native control preserve qualified behavior? | Compare native raw output and convergence against lower-level controls |
-| L7 · Production | Is the delivered method acceptable for the workload? | Matched comparisons under motion, edits, resource pressure and a declared frame budget |
+| Level               | Question                                                    | Example of independent evidence                                                        |
+|---------------------|-------------------------------------------------------------|----------------------------------------------------------------------------------------|
+| L0 · Mathematics    | Are units, signs, conditioning and precision correct?       | Hand calculation, known identity or higher-precision solution                          |
+| L1 · Data           | Did the intended information survive conversion?            | Source corners, attributes, known texels and decoded channel ramps                     |
+| L2 · Geometry       | What surface and coverage should this sample see?           | Independent clipping, pixel area, depth, barycentric or finite-segment calculation     |
+| L3 · Scattering     | Does the material respond correctly?                        | Known limits, energy checks and independent integration of a lobe                      |
+| L4 · Lighting       | Is the light contribution correct?                          | Analytic emitter, blocker, distance or environment fixture                             |
+| L5 · Transport      | Does the physical solution converge to the expected answer? | Independently implemented integration with matched scene semantics                     |
+| L6 · Path Reference | Does the native control preserve qualified behavior?        | Compare native raw output and convergence against lower-level controls                 |
+| L7 · Production     | Is the delivered method acceptable for the workload?        | Matched comparisons under motion, edits, resource pressure and a declared frame budget |
 
 Use the [system map](#system-map) to locate a responsibility and these levels
 to test it. In the [courtyard example](#research-and-comparison), an incorrect
@@ -4514,13 +4506,13 @@ For example, verify the imported corner and normal, then the selected face,
 then the decoded signal and finally the lit pixel. Record the first point
 of disagreement. A later stage can accidentally cancel an earlier error.
 
-| Claim | Useful control | Failure to inject |
-| --- | --- | --- |
-| Exact identity or ordering | Known records with deliberately different contents, lifetimes and order | Reuse a slot or deliver an obsolete completion |
-| Numeric agreement | Analytic solution or independently derived higher-precision result with an error bound | Swap axes, alter a unit or transpose a non-symmetric matrix |
-| Conservative rejection | Exhaustive candidates on a bounded case, including boundaries and motion | Shrink a bound until it excludes a known hit |
-| Statistical estimate | Independent batches with known sampling rules, uncertainty and convergence checks | Drop valid zero samples or omit a selection probability |
-| Implementation actually used | Effective plan, executed work counters and observed result on the same input | Force fallback or skip a required pass |
+| Claim                        | Useful control                                                                         | Failure to inject                                           |
+|------------------------------|----------------------------------------------------------------------------------------|-------------------------------------------------------------|
+| Exact identity or ordering   | Known records with deliberately different contents, lifetimes and order                | Reuse a slot or deliver an obsolete completion              |
+| Numeric agreement            | Analytic solution or independently derived higher-precision result with an error bound | Swap axes, alter a unit or transpose a non-symmetric matrix |
+| Conservative rejection       | Exhaustive candidates on a bounded case, including boundaries and motion               | Shrink a bound until it excludes a known hit                |
+| Statistical estimate         | Independent batches with known sampling rules, uncertainty and convergence checks      | Drop valid zero samples or omit a selection probability     |
+| Implementation actually used | Effective plan, executed work counters and observed result on the same input           | Force fallback or skip a required pass                      |
 
 **Budget for the reference.** For a scalar with a fixed absolute tolerance
 T, let d be the measured absolute difference and u a defensible bound on
@@ -4580,13 +4572,13 @@ provider composition and starting residency. Set limits for the quantities
 that matter to that workload. A correct image at rest cannot settle the
 cost of editing or the behavior of competing views.
 
-| Workload | What the Experiment must bound or explain |
-| --- | --- |
-| Edit a hillside while a building imports | Input to brush preview, publication stalls, cancellation, peak worker memory, Undo and time to usable detail |
-| Walk, drive or teleport in Play | Frame-time tails, late collision, missing regions, recovery and demand from an independent observer |
-| Compare two Lab views | Shared backing, independent histories, contention, admission failures and the cost of each variant in isolation |
-| Run a frozen reference | Input completeness, convergence, time and memory to reach the declared uncertainty or stop condition |
-| Alternate cold and warm routes under pressure | Repeated loads, dropped requests, charge through retirement, time spent degraded and return to steady state |
+| Workload                                      | What the Experiment must bound or explain                                                                       |
+|-----------------------------------------------|-----------------------------------------------------------------------------------------------------------------|
+| Edit a hillside while a building imports      | Input to brush preview, publication stalls, cancellation, peak worker memory, Undo and time to usable detail    |
+| Walk, drive or teleport in Play               | Frame-time tails, late collision, missing regions, recovery and demand from an independent observer             |
+| Compare two Lab views                         | Shared backing, independent histories, contention, admission failures and the cost of each variant in isolation |
+| Run a frozen reference                        | Input completeness, convergence, time and memory to reach the declared uncertainty or stop condition            |
+| Alternate cold and warm routes under pressure | Repeated loads, dropped requests, charge through retirement, time spent degraded and return to steady state     |
 
 Record a small controlled case and an ordinary authored example for
 important claims. Include at least one adverse change, such as an import
@@ -4599,45 +4591,45 @@ measurements and decisions with the runs.
 These examples join several contracts. They describe what a useful check
 would establish, without claiming the current engine passes it.
 
-| Exercise | What must be distinguishable |
-| --- | --- |
-| Paint grass on one of two linked hillsides, move a tree, cut a path across a seam, scrub sunset and undo during a rebuild | Local and shared edits, recipe overrides, pending collision, caster motion, fog, reflection and rejection of obsolete work |
-| Import a facade, add a painted number and compare the wall in a mirror while a texture tile is missing | Native assets and overrides, decal receivers, off-screen evaluation, sampled fallback and limits on comparison |
-| Capture depth before a finer page arrives and color afterward | Protected matched inputs or an explicit difference in a live sequence, with the corresponding profiler submissions |
-| Open Project Settings separately, dock beside the Outliner and detach again | Valid destinations outside the Documents area, preserved settings context and unchanged project state |
-| Rearrange a Material Editor's preview and Inspector, dock the editor as a whole and return to Campus | Preserved internal layout, independent Scene Editor layout and one working material |
-| Select a chair in one viewport, browse materials, then move it in a second viewport of the same Scene | Shared entity selection, independent asset selection, cameras and debug outputs, and one undoable move |
-| Place two linked lamps, override one, edit the source, undo, save and reopen | Local versus shared changes, persistent identity and the containing Scene's camera and environment choices |
-| Move a chair in Campus, edit a material elsewhere, return to Campus and undo | The chair moves back, the material stays edited and project history shows both actions |
-| Drag a property through several values, save, undo, redo and reopen the project | One transaction, dirty state relative to the save, saved value on reopen and fresh Undo history |
-| Create and assign a material in one action, then try Undo from each affected document in separate runs | Both routes identify the same transaction, show every affected document and preserve unrelated edits. Redo restores creation and assignment together. |
-| Rename a Scene, move its folder, make it the startup Scene and save. Undo each action, then redo and reopen after saving | Reversible project settings and paths, stable Scene identity, intact references and a recoverable saved baseline |
-| Connect a panel to a nested Door, duplicate both placements, then unload and return to the original cell | Correct targets in each copy, no load from lookup and rejection of expired handles |
-| Add a local child, suppress an inherited component, remove the source member and undo | Preserved local edits, unresolved attachments and recovery only for the original identity |
-| Edit white to red, undo, edit to blue and finish the red cook last | Repeated revision numbers cannot authorize stale publication |
-| Stream a Door into physics, refine its geometry and texture separately, then move one of two cameras away | Independent readiness, retained shared backing and unchanged logical references |
-| Preview wind and one clip in two views, freeze time and move a camera | One shared preview clock, independent navigation, no physics step, gameplay event or dirty document |
-| Run the same Scene in Simulate and Play, then stop each | Animation and physics in both, gameplay only in Play, unchanged working state and restored editor controls |
-| Hide a building in one viewport, deactivate its Data Layer, then unload its cell | Local visibility, World participation and missing query coverage |
-| Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs |
-| Duplicate an Engine Content mesh into a project, customize its material and reopen | New project IDs, unchanged built-ins, retained dependency references and explicit reassignment |
-| Retire a built-in revision after preserving a run | The current Lab opens and the run uses its retained inputs or reports the missing requirement |
-| Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly | Unchanged standard inputs, changed dependencies, reference validity and separate run results |
-| Preserve an unsaved cutout test, change the mask, rerun and reproduce the original | Current versus retained inputs, independent expected coverage and a clear failure if recorded inputs are missing |
-| Import a mirrored animated cutout, change its material and reimport while older work finishes | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision |
-| Play an unsaved Scene, steer the player from an observer view, open a Door, stop and play again | Independent controls, read-only editor tools, intact working state and fresh gameplay state |
-| Play a Scene without a player or game rules | Working simulation and observation without an implicit controller, HUD or checkpoint menu |
-| Close an inventory preview while a load is pending, then reopen it | Independent World lifetimes, rejection of late results and uninterrupted use of shared assets in the game |
-| Raise a roof, change the facade and undo the reimport while products are becoming ready | One authored change, compatible bindings, affected shadows and GI across the street, and rejection of obsolete work |
-| Rename a mask, then edit its alpha and follow the change to a shadow | Traceable reasons for reuse and invalidation, affected readers and unchanged positions |
-| Disable one technique inside a lighting contribution in a minimal Scene and an authored world | Same controls, actual remaining stages, shared work, image change and measured cost |
-| Cross a cell boundary with an off-screen caster while another view stays fixed | World membership versus camera detail, shadow validity and frozen versus live captures |
-| Fly the observer away from a moving player, then request simulation at the destination | Uninterrupted player collision, visual demand alone on arrival and explicit additional simulation |
-| Unload a locked Door, unlock it remotely through its state owner and return | Same logical Door, correct lock state before activation and no command delivered to a replacement |
-| Deny a child page, overflow a request queue and replace a mip with a frame in flight | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement |
+| Exercise                                                                                                                  | What must be distinguishable                                                                                                                              |
+|---------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Paint grass on one of two linked hillsides, move a tree, cut a path across a seam, scrub sunset and undo during a rebuild | Local and shared edits, recipe overrides, pending collision, caster motion, fog, reflection and rejection of obsolete work                                |
+| Import a facade, add a painted number and compare the wall in a mirror while a texture tile is missing                    | Native assets and overrides, decal receivers, off-screen evaluation, sampled fallback and limits on comparison                                            |
+| Capture depth before a finer page arrives and color afterward                                                             | Protected matched inputs or an explicit difference in a live sequence, with the corresponding profiler submissions                                        |
+| Open Project Settings separately, dock beside the Outliner and detach again                                               | Valid destinations outside the Documents area, preserved settings context and unchanged project state                                                     |
+| Rearrange a Material Editor's preview and Inspector, dock the editor as a whole and return to Campus                      | Preserved internal layout, independent Scene Editor layout and one working material                                                                       |
+| Select a chair in one viewport, browse materials, then move it in a second viewport of the same Scene                     | Shared entity selection, independent asset selection, cameras and debug outputs, and one undoable move                                                    |
+| Place two linked lamps, override one, edit the source, undo, save and reopen                                              | Local versus shared changes, persistent identity and the containing Scene's camera and environment choices                                                |
+| Move a chair in Campus, edit a material elsewhere, return to Campus and undo                                              | The chair moves back, the material stays edited and project history shows both actions                                                                    |
+| Drag a property through several values, save, undo, redo and reopen the project                                           | One transaction, dirty state relative to the save, saved value on reopen and fresh Undo history                                                           |
+| Create and assign a material in one action, then try Undo from each affected document in separate runs                    | Both routes identify the same transaction, show every affected document and preserve unrelated edits. Redo restores creation and assignment together.     |
+| Rename a Scene, move its folder, make it the startup Scene and save. Undo each action, then redo and reopen after saving  | Reversible project settings and paths, stable Scene identity, intact references and a recoverable saved baseline                                          |
+| Connect a panel to a nested Door, duplicate both placements, then unload and return to the original cell                  | Correct targets in each copy, no load from lookup and rejection of expired handles                                                                        |
+| Add a local child, suppress an inherited component, remove the source member and undo                                     | Preserved local edits, unresolved attachments and recovery only for the original identity                                                                 |
+| Edit white to red, undo, edit to blue and finish the red cook last                                                        | Repeated revision numbers cannot authorize stale publication                                                                                              |
+| Stream a Door into physics, refine its geometry and texture separately, then move one of two cameras away                 | Independent readiness, retained shared backing and unchanged logical references                                                                           |
+| Preview wind and one clip in two views, freeze time and move a camera                                                     | One shared preview clock, independent navigation, no physics step, gameplay event or dirty document                                                       |
+| Run the same Scene in Simulate and Play, then stop each                                                                   | Animation and physics in both, gameplay only in Play, unchanged working state and restored editor controls                                                |
+| Hide a building in one viewport, deactivate its Data Layer, then unload its cell                                          | Local visibility, World participation and missing query coverage                                                                                          |
+| Compare the same fixture in an ordinary viewport and the Lab workspace, then capture several debug outputs                | Equivalent inputs, intentional overrides, numerical differences and unavailable outputs                                                                   |
+| Duplicate an Engine Content mesh into a project, customize its material and reopen                                        | New project IDs, unchanged built-ins, retained dependency references and explicit reassignment                                                            |
+| Retire a built-in revision after preserving a run                                                                         | The current Lab opens and the run uses its retained inputs or reports the missing requirement                                                             |
+| Author a correctness check and a benchmark on one Fixture, edit a project variant and rerun headlessly                    | Unchanged standard inputs, changed dependencies, reference validity and separate run results                                                              |
+| Preserve an unsaved cutout test, change the mask, rerun and reproduce the original                                        | Current versus retained inputs, independent expected coverage and a clear failure if recorded inputs are missing                                          |
+| Import a mirrored animated cutout, change its material and reimport while older work finishes                             | Source conversion, posed bounds, sampler and tangent interpretation, old versus current revision                                                          |
+| Play an unsaved Scene, steer the player from an observer view, open a Door, stop and play again                           | Independent controls, read-only editor tools, intact working state and fresh gameplay state                                                               |
+| Play a Scene without a player or game rules                                                                               | Working simulation and observation without an implicit controller, HUD or checkpoint menu                                                                 |
+| Close an inventory preview while a load is pending, then reopen it                                                        | Independent World lifetimes, rejection of late results and uninterrupted use of shared assets in the game                                                 |
+| Raise a roof, change the facade and undo the reimport while products are becoming ready                                   | One authored change, compatible bindings, affected shadows and GI across the street, and rejection of obsolete work                                       |
+| Rename a mask, then edit its alpha and follow the change to a shadow                                                      | Traceable reasons for reuse and invalidation, affected readers and unchanged positions                                                                    |
+| Disable one technique inside a lighting contribution in a minimal Scene and an authored world                             | Same controls, actual remaining stages, shared work, image change and measured cost                                                                       |
+| Cross a cell boundary with an off-screen caster while another view stays fixed                                            | World membership versus camera detail, shadow validity and frozen versus live captures                                                                    |
+| Fly the observer away from a moving player, then request simulation at the destination                                    | Uninterrupted player collision, visual demand alone on arrival and explicit additional simulation                                                         |
+| Unload a locked Door, unlock it remotely through its state owner and return                                               | Same logical Door, correct lock state before activation and no command delivered to a replacement                                                         |
+| Deny a child page, overflow a request queue and replace a mip with a frame in flight                                      | Required coverage, exact recovery versus actual page use, physical peak and last-reader retirement                                                        |
 | Share a texture between near and far views. Lower the far view's budget, reverse update order, then apply device pressure | The near view keeps funded detail until shared admission changes. Any loss is reported, shared backing is counted once and outstanding reads remain safe. |
-| Toggle a method off at startup and on → off → on during use | Requested and effective settings, exclusive work, retained shared inputs, history and release |
-| Translate a known scene far from the origin with two independent cameras | Local detail, world placement, ray endpoints, collision and motion continuity |
+| Toggle a method off at startup and on → off → on during use                                                               | Requested and effective settings, exclusive work, retained shared inputs, history and release                                                             |
+| Translate a known scene far from the origin with two independent cameras                                                  | Local detail, world placement, ray endpoints, collision and motion continuity                                                                             |
 
 ## Open and deferred work
 
