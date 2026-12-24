@@ -103,3 +103,15 @@ class TestSelectionTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("complete Windows-native CPU scope", error)
                 collect.assert_not_called()
+
+    def test_all_skipped_selection_exits_nonzero_while_mixed_pass_and_skip_succeeds(self):
+        all_skipped = {"status": "skipped", "cases": {"Core.Smoke": {"status": "skipped"}}}
+        with patch.object(cli, "test_result", return_value=all_skipped):
+            code, report, error = self.run_cli("test", "--filter", "^Core\\.Smoke$")
+        self.assertEqual(code, 1, error)
+        self.assertEqual(report["status"], "skipped")
+        mixed = {"status": "passed", "cases": {"Core.Smoke": {"status": "passed"}, "Render.Smoke": {"status": "skipped"}}}
+        with patch.object(cli, "test_result", return_value=mixed):
+            code, report, error = self.run_cli("test", "--suite", "regression")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(report["status"], "passed")

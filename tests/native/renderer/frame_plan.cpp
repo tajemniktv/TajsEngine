@@ -61,14 +61,23 @@ TEST(RendererFramePlan, VertexAttributesKeepSoftwarePrimary) {
 TEST(RendererFramePlan, RawVisibilityViewsRequireTriangleIds) {
     FrameAvailability world{};
     world.has_instances = true;
-    for (auto output : {Output::VisibilityRow, Output::PrimitiveId, Output::FaceOrientation, Output::PageResidency, Output::ClusterId,
-                        Output::ClusterHeight}) {
+    struct ExpectedPreview {
+        Output  output;
+        Product reads;
+    };
+    for (auto const [output, expected_reads] : {
+             ExpectedPreview{Output::VisibilityRow, Product::PrimitiveVisibility},
+             ExpectedPreview{Output::PrimitiveId, Product::PrimitiveVisibility},
+             ExpectedPreview{Output::FaceOrientation, Product::PrimitiveVisibility},
+             ExpectedPreview{Output::PageResidency, Product::PrimitiveVisibility | Product::RasterScene},
+             ExpectedPreview{Output::ClusterId, Product::PrimitiveVisibility | Product::RasterScene},
+             ExpectedPreview{Output::ClusterHeight, Product::PrimitiveVisibility | Product::RasterScene},
+         }) {
+        SCOPED_TRACE(static_cast<int>(output));
         auto       frame = geometry_fixture_options(output);
         auto const plan = make_frame_plan(frame, world);
         ASSERT_TRUE(plan.available());
-        EXPECT_EQ(plan.pass(Stage::Preview).reads, output == Output::PageResidency || cluster_output(output)
-                                                       ? Product::PrimitiveVisibility | Product::RasterScene
-                                                       : Product::PrimitiveVisibility);
+        EXPECT_EQ(plan.pass(Stage::Preview).reads, expected_reads);
         EXPECT_FALSE(plan.executes(Stage::Surface) || plan.executes(Stage::Lighting) || plan.executes(Stage::Materials));
         verify_dependencies(plan);
         auto check = [](FramePlan const& unavailable) {
@@ -79,9 +88,10 @@ TEST(RendererFramePlan, RawVisibilityViewsRequireTriangleIds) {
         auto mixed = world;
         mixed.has_nontriangles = true;
         check(make_frame_plan(frame, mixed));
-        world.ray_scene = RaySceneStatus::Populated;
+        auto ray_world = world;
+        ray_world.ray_scene = RaySceneStatus::Populated;
         frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
-        check(make_frame_plan(frame, world));
+        check(make_frame_plan(frame, ray_world));
     }
 }
 
@@ -431,9 +441,24 @@ TEST(RendererFramePlan, RejectUnsupportedPartitionsAndOverlappingWork) {
     EXPECT_THROW((void)plan.checked_writes(), std::logic_error);
 }
 
+void expect_reference_plan_invariants(FramePlan const& plan) {
+    EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
+    EXPECT_EQ(plan.output_product, Product::ReferenceRadiance);
+    EXPECT_FALSE(plan.path_uses_surface());
+    EXPECT_FALSE(plan.effective.visibility_buffer());
+    EXPECT_FALSE(plan.effective.secondary.active());
+    EXPECT_TRUE(plan.executes(Stage::Reference));
+    for (auto stage : {Stage::Surface, Stage::Denoise, Stage::Lighting, Stage::Occlusion, Stage::Probes, Stage::Reflections,
+                       Stage::Reconstruction, Stage::Upscaling, Stage::PresentationInputs, Stage::Composition}) {
+        EXPECT_FALSE(plan.executes(stage)) << static_cast<int>(stage);
+    }
+}
+
 TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     using namespace tajs;
-    FrameOptions frame;
+    // All nine radiance terms (background + 8 optional lobes), matching EveryContributionSubsetHasExactlyOneOwner.
+    constexpr unsigned all_reference_transport_terms = 511U;
+    FrameOptions       frame;
     frame.output = Output::PathReference;
     tajs::test::visibility_buffer.apply(frame);
     frame.indirect_debug = IndirectDebug::DiffuseWeights;
@@ -448,14 +473,13 @@ TEST(RendererFramePlan, ReferenceIsolatesTransportInputsAndSampling) {
     auto plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true});
     ASSERT_TRUE(plan.available());
     verify_dependencies(plan);
+    expect_reference_plan_invariants(plan);
     EXPECT_TRUE(plan.requested.visibility_buffer());
     EXPECT_FALSE(plan.requested.path_transport);
-    EXPECT_EQ(plan.primary.effective, Provider::SoftwarePrimary);
-    EXPECT_EQ(plan.output_product, Product::ReferenceRadiance);
-    EXPECT_EQ(plan.transport.paths, transport_terms(FrameOptions{}));
+    EXPECT_EQ(plan.transport.surface, 0U);
+    EXPECT_EQ(plan.transport.paths, all_reference_transport_terms);
     EXPECT_EQ(plan.effective.direct_light_sampling, scene::DirectLightSampling::Exhaustive);
     EXPECT_FALSE(plan.effective.shadow_receiver);
-    EXPECT_FALSE(plan.effective.secondary.active());
     auto const reasons = plan.fallback_reasons();
     EXPECT_TRUE(std::ranges::contains(reasons, FrameFallback::ReferenceSampling));
     EXPECT_TRUE(std::ranges::contains(reasons, FrameFallback::ReferenceDiagnostics));
@@ -728,20 +752,12 @@ void verify_reference_override() {
         .ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true, .presentation_inputs = true};
     auto const reference = make_frame_plan(requested, available);
     verify_dependencies(reference);
-    require(reference.primary.effective == Provider::SoftwarePrimary && !reference.path_uses_surface() &&
-                !reference.complex_path_transport && !reference.effective.visibility_buffer() &&
-                reference.output_product == Product::ReferenceRadiance && reference.executes(Stage::Reference) &&
-                !reference.executes(Stage::Surface) && !reference.executes(Stage::Denoise) && !reference.executes(Stage::Lighting) &&
-                !reference.executes(Stage::Occlusion) && !reference.executes(Stage::Probes) && !reference.executes(Stage::Reflections) &&
-                !reference.executes(Stage::Reconstruction) && !reference.executes(Stage::Upscaling) &&
-                !reference.executes(Stage::PresentationInputs),
-            "Reference must trace independent camera paths and bypass composable lighting and display reconstruction.");
+    expect_reference_plan_invariants(reference);
+    EXPECT_FALSE(reference.complex_path_transport);
     EXPECT_EQ(reference.requested.specular_indirect, SpecularIndirect::RayTraced);
     EXPECT_EQ(reference.requested.diffuse_indirect, DiffuseIndirect::Probes);
     EXPECT_FALSE(reference.effective.has_reflections() || reference.effective.uses_probes() || reference.effective.uses_screen_diffuse());
-    EXPECT_FALSE(reference.effective.secondary.active());
     EXPECT_EQ(reference.effective.indirect_ray_budget, 0U);
-    EXPECT_FALSE(reference.pass(Stage::Composition).required);
     require(reference.requested.reference_denoise && reference.requested.visibility_buffer() && reference.requested.frame_generation &&
                 reference.effective.reference_samples == 47 && reference.effective.reference_bounces == 4 &&
                 reference.effective.reference_samples_per_frame == 2,

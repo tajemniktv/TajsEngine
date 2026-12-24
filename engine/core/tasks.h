@@ -1,8 +1,11 @@
 #pragma once
-#include <future>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <future>
+#include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace tajs::core {
@@ -27,9 +30,31 @@ struct HostTasks {
 void parallel_invoke(unsigned count, std::function<void()> const& work);
 
 template <class F> auto async(Priority priority, F work) {
-    std::packaged_task<std::invoke_result_t<F>()> task(std::move(work));
-    auto                                          result = task.get_future();
-    if (!try_schedule(priority, [task = std::move(task)]() mutable noexcept { task(); })) {
+    using Result = std::invoke_result_t<F>;
+    std::promise<Result> promise;
+    auto                 result = promise.get_future();
+    std::optional<F>     callable(std::move(work));
+    // Destroy captured inputs before waking anyone waiting on the future.
+    if (!try_schedule(priority, [promise = std::move(promise), callable = std::move(callable)]() mutable noexcept {
+            try {
+                if constexpr (std::is_void_v<Result>) {
+                    (*callable)();
+                    callable.reset();
+                    promise.set_value();
+                } else if constexpr (std::is_lvalue_reference_v<Result>) {
+                    Result value = (*callable)();
+                    callable.reset();
+                    promise.set_value(value);
+                } else {
+                    Result value = (*callable)();
+                    callable.reset();
+                    promise.set_value(std::move(value));
+                }
+            } catch (...) {
+                callable.reset();
+                promise.set_exception(std::current_exception());
+            }
+        })) {
         throw std::runtime_error("Engine task queue full");
     }
     return result;

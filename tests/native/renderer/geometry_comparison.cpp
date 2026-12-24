@@ -880,9 +880,11 @@ TEST(RendererGeometryComparisonGpu, ObliqueNearPlaneCut) {
     }
 }
 
-TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
+void run_resident_hierarchy_cuts(bool measure_timing) {
     using namespace DirectX;
-    graphics::Device   device(test::validation());
+    graphics::Device device(test::validation());
+    if (measure_timing && (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps))
+        GTEST_SKIP() << "Direct queue timestamps are required.";
     renderer::Renderer gpu(device, test::shader_assets()), reference(device, test::shader_assets());
     gpu.resize(width, height);
     reference.resize(width, height);
@@ -898,7 +900,8 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
     options.mesh_cluster_culling = options.gpu_occlusion_culling = options.gpu_shadow_culling = options.ambient_occlusion = false;
     options.technique = renderer::Technique::Off;
     std::vector<unsigned char> resident(geometry.groups.size(), 1);
-    for (unsigned trial = 0; trial < 4; ++trial) {
+    unsigned const             trial_limit = measure_timing ? 2U : 4U;
+    for (unsigned trial = 0; trial < trial_limit; ++trial) {
         auto const tolerance = trial == 1 ? 1.F : 0.F;
         resident.front() = trial == 2 ? 0 : 1;
         auto publication = renderer::resident_geometry(geometry, focal, tolerance, resident);
@@ -947,9 +950,9 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
                 EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
                 EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
             }
-            // Compare against a preselected static cut. This isolates the GPU
-            // cost of selection and compaction, excluding CPU rebuilds and I/O.
-            if (trial < 2 && device.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps) {
+            if (measure_timing) {
+                // Compare against a preselected static cut. This isolates the GPU
+                // cost of selection and compaction, excluding CPU rebuilds and I/O.
                 options.capture_occlusion_counts = false;
                 Series selected{}, baked{};
                 for (unsigned n = 0; n < samples + 5; ++n) {
@@ -965,28 +968,34 @@ TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) {
                             (candidate ? selected : baked)[n - 5] = *frame->scene_gpu_ms();
                     }
                 }
-                std::cout << "resident GPU ms=" << median(selected) << " baked GPU ms=" << median(baked) << " ";
+                std::cout << "resident GPU ms=" << median(selected) << " baked GPU ms=" << median(baked)
+                          << " group cut distance=" << distance << " trial=" << trial << " groups=" << cut.size()
+                          << " triangles=" << mesh->indices.size() / 3 << '\n';
                 options.capture_occlusion_counts = true;
             }
-            std::cout << "group cut distance=" << distance << " trial=" << trial << " groups=" << cut.size()
-                      << " triangles=" << mesh->indices.size() / 3 << '\n';
         }
     }
-    // Exhaust the indirect row budget with instances outside the frustum.
-    // The remaining visible instance must render the leaf prefix exactly once.
-    auto const original = world.sections.front();
-    for (unsigned i = 0; i < 320; ++i) {
-        auto& copy = world.sections.emplace_back(original);
-        copy.id = 1000 + i;
-        test::set_translation(copy, {1000.F + float(i), 0, 0});
+    if (!measure_timing) {
+        // Exhaust the indirect row budget with instances outside the frustum.
+        // The remaining visible instance must render the leaf prefix exactly once.
+        auto const original = world.sections.front();
+        for (unsigned i = 0; i < 320; ++i) {
+            auto& copy = world.sections.emplace_back(original);
+            copy.id = 1000 + i;
+            test::set_translation(copy, {1000.F + float(i), 0, 0});
+        }
+        test::publish(gpu, world, false);
+        gpu.draw(world.camera, options);
+        ASSERT_EQ(gpu.capture_culling_counts(), std::vector<unsigned>{1U});
+        EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
+        EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
     }
-    test::publish(gpu, world, false);
-    gpu.draw(world.camera, options);
-    ASSERT_EQ(gpu.capture_culling_counts(), std::vector<unsigned>{1U});
-    EXPECT_EQ(gpu.capture_surface_ids().pixels, reference.capture_surface_ids().pixels);
-    EXPECT_EQ(gpu.capture_linear().pixels, reference.capture_linear().pixels);
     device.wait_idle();
 }
+
+TEST(RendererGeometryComparisonGpu, ResidentHierarchyMatchesCpuCuts) { run_resident_hierarchy_cuts(false); }
+
+TEST(RendererGeometryComparisonGpu, ResidentHierarchyCutTiming) { run_resident_hierarchy_cuts(true); }
 
 static void settle_pages(renderer::Renderer&, scene::Camera const&, renderer::FrameOptions const&);
 
@@ -5231,10 +5240,12 @@ TEST(RendererGeometryComparisonGpu, GeometryQualitySweep) {
                     if (!streaming)
                         pinned[step].resize(w * h);
                     unsigned changed = 0, common = 0, drift = 0;
+                    bool     finite_depth = true;
                     double   dz = 0, rgb = 0;
                     float    peak = 0;
                     for (unsigned i = 0; i < w * h; ++i) {
                         auto const d = depth.pixels[4 * i];
+                        finite_depth = finite_depth && std::isfinite(d);
                         if (!streaming)
                             pinned[step][i] = d;
                         else
@@ -5250,9 +5261,11 @@ TEST(RendererGeometryComparisonGpu, GeometryQualitySweep) {
                         auto const* c = color.pixels.data() + 4 * i;
                         rgb += std::abs(c[0] - baseline.red) + std::abs(c[1] - baseline.green) + std::abs(c[2] - baseline.blue);
                     }
+                    ASSERT_TRUE(finite_depth);
                     ASSERT_GT(common, 0U);
                     ASSERT_TRUE(std::isfinite(dz) && std::isfinite(rgb));
-                    EXPECT_EQ(drift, 0U);
+                    if (streaming)
+                        EXPECT_EQ(drift, 0U);
                     // Isolate geometry error against exact geometry at the same
                     // mip. A coarse texture alone changes the unlit RGB signal.
                     if (error == 1.F) {
@@ -5260,7 +5273,7 @@ TEST(RendererGeometryComparisonGpu, GeometryQualitySweep) {
                         EXPECT_LE(peak, .003F);
                         EXPECT_LE(rgb / (3 * common), .00015);
                     }
-                    if (!step || step == 1 || step == 6 || step == 11)
+                    if (!streaming && (step == 1 || step == 6 || step == 11))
                         EXPECT_EQ(pinned[step], pinned[0]);
                     std::cout << std::format(
                         "lod_sweep {} px={} stream={} step={} mip={} common={} xor={} mean_mm={:.5f} peak_mm={:.5f} rgb_mae={:.7f} depth_drift={}\n",

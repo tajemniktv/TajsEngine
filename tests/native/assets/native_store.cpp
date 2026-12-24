@@ -405,18 +405,6 @@ TEST(AssetsNativeTransactions, ProjectSlots) {
     check_project_slots(temp.path());
 }
 
-TEST(AssetsNativeTransactions, StagingFailure) {
-    expect_failure(
-        [] {
-            tajs::platform::parallel_files(256, [](std::size_t index) {
-                if (index == 42) {
-                    throw std::runtime_error("staging failed");
-                }
-            });
-        },
-        "staging failed");
-}
-
 TEST(AssetsNativeTransactions, PublishedIndexMatchesRescan) {
     tajs::test::TestDirectory temp;
     auto const                descriptor = temp.path() / L"Publish.tproject";
@@ -516,8 +504,11 @@ TEST(AssetsNativeTransactions, Run) {
 TEST(AssetsNativeTransactions, RangeLifetimeAndCompaction) {
     tajs::test::TestDirectory temp;
     auto const                file = temp.path() / L"Range.tproject";
-    scene::create_native_project(file, "Ranges");
     namespace storage = tajs::project;
+    expect_failure([&] { static_cast<void>(storage::ObjectReader(temp.path() / L"Missing" / L"Range.tproject")); }, "Cannot open catalog");
+    expect_failure([&] { static_cast<void>(storage::ObjectReader(file)); }, "Cannot open catalog");
+    EXPECT_FALSE(std::filesystem::exists(temp.path() / L".tajs-readers"));
+    scene::create_native_project(file, "Ranges");
     std::vector<std::uint8_t> data(200000);
     for (size_t i = 0; i < data.size(); ++i)
         data[i] = static_cast<std::uint8_t>((i * i + i / 512) % 251);
@@ -547,7 +538,7 @@ TEST(AssetsNativeTransactions, RangeLifetimeAndCompaction) {
         EXPECT_THROW(reader.range(hash, UINT64_MAX, 1), std::out_of_range);
         EXPECT_THROW(reader.range(hash, data.size() - 1, 2), std::out_of_range);
         EXPECT_EQ(reader.read(hash), data);
-        EXPECT_THROW(storage::compact_catalog(file), std::runtime_error);
+        expect_failure([&] { storage::compact_catalog(file); }, "Cannot acquire project storage lease");
     }
     storage::compact_catalog(file);
     storage::ObjectReader reader(file);

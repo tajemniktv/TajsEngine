@@ -61,12 +61,18 @@ fs::path packs(fs::path const& path, bool create = true) {
     return dir;
 }
 
-Handle lease(fs::path const& path, bool exclusive = false) {
+Handle lease(fs::path const& path, bool exclusive = false, bool create = false) {
+    if (!create && !present(path))
+        throw std::runtime_error("Cannot open catalog " + path_text(path));
     auto const file = path.parent_path() / L".tajs-readers";
     auto       handle = CreateFileW(file.c_str(), GENERIC_READ, exclusive ? 0 : FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
                                     FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        throw std::runtime_error("Cannot acquire project storage lease. Close all project readers before compaction.");
+    if (handle == INVALID_HANDLE_VALUE) {
+        auto const error = GetLastError();
+        if (error == ERROR_SHARING_VIOLATION)
+            throw std::runtime_error("Cannot acquire project storage lease. Close all project readers before compaction.");
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Cannot open project storage lease " + path_text(file));
+    }
     return Handle(handle);
 }
 
@@ -552,7 +558,7 @@ struct CatalogWrite::State {
     std::uint64_t next;
     State(fs::path const& target, bool create, std::uint64_t expected)
         : path(target), working(create ? path.parent_path() / (assets::asset_id_string(assets::new_asset_id()) + ".creating") : path),
-          pin(lease(path)), db(working, create), builder(path, db), next(expected + 1) {
+          pin(lease(path, false, create)), db(working, create), builder(path, db), next(expected + 1) {
         if (create) {
             db.exec(schema);
         } else {

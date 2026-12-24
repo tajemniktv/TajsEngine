@@ -11,6 +11,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import zlib
 
 
 TEXTURE_FIELD = "asset_inspector.material.base_color_texture"
@@ -581,12 +582,76 @@ execute("chair-reopen-and-check-overrides", [
     perform("title.close"), wait_for("modal.discard", "label", "Discard"), perform("modal.discard"),
 ])
 assert project_files() == saved_files, "Discarding a shared source edit changed the saved project"
+def decode_png_rgb(path):
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", path
+    cursor, header, payload = 8, None, bytearray()
+    while cursor < len(data):
+        length, = struct.unpack_from(">I", data, cursor)
+        kind = data[cursor + 4:cursor + 8]
+        chunk = data[cursor + 8:cursor + 8 + length]
+        crc, = struct.unpack_from(">I", data, cursor + 8 + length)
+        assert (zlib.crc32(kind + chunk) & 0xFFFFFFFF) == crc, (path, kind)
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"IDAT":
+            payload.extend(chunk)
+        elif kind == b"IEND":
+            break
+        cursor += length + 12
+    width, height, bits, color, compression, filtering, interlace = header
+    channels = {2: 3, 6: 4}[color]
+    assert bits == 8 and not (compression or filtering or interlace), header
+    stride = width * channels
+    raw = zlib.decompress(payload)
+    assert len(raw) == height * (stride + 1), (len(raw), width, height, channels)
+    rows, prior = [], bytearray(stride)
+    for y in range(height):
+        base = y * (stride + 1)
+        mode = raw[base]
+        row = bytearray(raw[base + 1:base + 1 + stride])
+        for i in range(stride):
+            left_byte = row[i - channels] if i >= channels else 0
+            up_byte = prior[i]
+            up_left = prior[i - channels] if i >= channels else 0
+            if mode == 1:
+                row[i] = (row[i] + left_byte) & 0xFF
+            elif mode == 2:
+                row[i] = (row[i] + up_byte) & 0xFF
+            elif mode == 3:
+                row[i] = (row[i] + ((left_byte + up_byte) >> 1)) & 0xFF
+            elif mode == 4:
+                p = left_byte + up_byte - up_left
+                pa, pb, pc = abs(p - left_byte), abs(p - up_byte), abs(p - up_left)
+                predictor = left_byte if pa <= pb and pa <= pc else (up_byte if pb <= pc else up_left)
+                row[i] = (row[i] + predictor) & 0xFF
+            elif mode != 0:
+                raise AssertionError(f"Unsupported PNG filter {mode}")
+        rows.append(row)
+        prior = row
+    return width, height, channels, rows
+
+
 capture = run / "chair-capture"
 report = run / "chair-capture.json"
 cli("--open", main, "--capture-dir", capture, "--capture-report", report,
     "--output", "base-color", "--technique", "filtered", "--size", "320x180")
 png, = capture.glob("*.png")
-header = png.read_bytes()[:24]
-assert header.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", header[16:]) == (320, 180), png
+width, height, channels, scanlines = decode_png_rgb(png)
+assert (width, height) == (320, 180), (width, height)
+left_neutral = left_cherry = right_neutral = right_cherry = 0
+for row in scanlines:
+    for x in range(width):
+        r, g, b = row[x * channels], row[x * channels + 1], row[x * channels + 2]
+        neutral = r >= 80 and max(r, g, b) - min(r, g, b) <= 3
+        cherry = r - g >= 60 and g > b
+        if x < width // 2:
+            left_neutral += neutral
+            left_cherry += cherry
+        else:
+            right_neutral += neutral
+            right_cherry += cherry
+assert left_neutral >= 100 and left_cherry == 0, (left_neutral, left_cherry)
+assert right_cherry >= 100 and right_neutral == 0, (right_cherry, right_neutral)
 assert read(report)["status"] == "success" and project_files() == saved_files
 print("PASS Chair Scene: local override, Undo/Redo, Cancel, Save, reopen, Discard source edit and base-color capture.", flush=True)

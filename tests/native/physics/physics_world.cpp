@@ -444,9 +444,9 @@ TEST(PhysicsWorld, ConcurrentWorldsShareJobBudgetWithoutSharingState) {
     }
 }
 
-TEST(PhysicsWorld, RigidWorkloadScalingAndSensorDelivery) {
+void run_rigid_workload_and_sensors(std::initializer_list<unsigned> populations, bool report_timings) {
     using namespace std::chrono;
-    for (unsigned count : {128U, 1024U, 4096U}) {
+    for (unsigned count : populations) {
         assets::AssetDatabase database;
         scene::SceneDocument  level;
         box(level, {0, -.5F, 0}, {120, 1, 120});
@@ -472,8 +472,14 @@ TEST(PhysicsWorld, RigidWorkloadScalingAndSensorDelivery) {
                     ASSERT_FALSE(events[j + count].entered);
                 }
             EXPECT_NEAR(world.body_position(count - 1).y, .375F, .05F);
-            std::ranges::sort(times);
-            std::cout << "bodies " << count << " sensors " << sensors << " median_us " << times[40] << " p95_us " << times[75] << '\n';
+            if (report_timings) {
+                std::ranges::sort(times);
+                std::cout << "bodies " << count << " sensors " << sensors << " median_us " << times[40] << " p95_us " << times[75] << '\n';
+            }
         }
     }
 }
+
+TEST(PhysicsWorld, RigidWorkloadScalingAndSensorDelivery) { run_rigid_workload_and_sensors({128U}, false); }
+
+TEST(PhysicsWorld, RigidWorkloadScaling) { run_rigid_workload_and_sensors({128U, 1024U, 4096U}, true); }

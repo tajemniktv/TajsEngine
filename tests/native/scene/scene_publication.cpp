@@ -5,6 +5,8 @@
 #include "engine/assets/engine_content.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -14,15 +16,52 @@ using namespace tajs;
 
 using tajs::test::require;
 
-bool half_changed(const std::vector<std::uint8_t>& before, const std::vector<std::uint8_t>& after, unsigned width, bool right) {
-    const std::size_t pitch = 4 * width;
-    const std::size_t start = right ? pitch / 2 : 0;
-    for (auto offset = start; offset < before.size(); offset += pitch) {
-        if (!std::equal(before.begin() + offset, before.begin() + offset + pitch / 2, after.begin() + offset)) {
-            return true;
+struct PixelRect {
+    unsigned x0, y0, x1, y1;
+};
+
+PixelRect project_front_rect(scene::Camera const& camera, unsigned width, unsigned height, float x_min, float x_max, float y_min,
+                             float y_max, float z_front) {
+    float const dz = z_front - camera.position.z;
+    float const half_tan_y = std::tan(camera.vertical_fov_degrees * 3.14159265358979323846F / 360.F);
+    float const half_tan_x = half_tan_y * (static_cast<float>(width) / static_cast<float>(height));
+    auto const  to_x = [&](float x) {
+        float const u = .5F + .5F * (x / (dz * half_tan_x));
+        return static_cast<unsigned>(std::clamp(std::lround(u * static_cast<float>(width)), 0L, static_cast<long>(width)));
+    };
+    auto const to_y = [&](float y) {
+        float const v = .5F - .5F * (y / (dz * half_tan_y));
+        return static_cast<unsigned>(std::clamp(std::lround(v * static_cast<float>(height)), 0L, static_cast<long>(height)));
+    };
+    return {to_x(x_min), to_y(y_max), to_x(x_max), to_y(y_min)};
+}
+
+struct RegionDelta {
+    unsigned changed_pixels = 0;
+    int      max_rgb_delta = 0;
+    bool     any_byte_changed = false;
+};
+
+RegionDelta compare_region(std::vector<std::uint8_t> const& before, std::vector<std::uint8_t> const& after, unsigned width, PixelRect rect,
+                           int rgb_noise_floor = 4) {
+    RegionDelta delta{};
+    for (unsigned y = rect.y0; y < rect.y1; ++y) {
+        for (unsigned x = rect.x0; x < rect.x1; ++x) {
+            auto const offset = (static_cast<std::size_t>(y) * width + x) * 4;
+            int        pixel_rgb = 0;
+            for (std::size_t c = 0; c < 3; ++c) {
+                pixel_rgb = std::max(pixel_rgb, std::abs(static_cast<int>(before[offset + c]) - static_cast<int>(after[offset + c])));
+            }
+            if (pixel_rgb > rgb_noise_floor) {
+                ++delta.changed_pixels;
+            }
+            delta.max_rgb_delta = std::max(delta.max_rgb_delta, pixel_rgb);
+            for (std::size_t c = 0; c < 4; ++c) {
+                delta.any_byte_changed = delta.any_byte_changed || before[offset + c] != after[offset + c];
+            }
         }
     }
-    return false;
+    return delta;
 }
 
 void check_roundtrip() {
@@ -82,14 +121,22 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     const auto original = capture();
     require(original.size() == 4 * width * height, "The initial capture has the wrong dimensions.");
 
+    PixelRect const right_half{width / 2, 0, width, height};
+    PixelRect const far_left_control{0, 0, 64, height};
+    PixelRect const initial_left_face = project_front_rect(camera, width, height, -1.7F, -.9F, -.4F, .4F, -.5F);
+
     library.set_material_parameter(left_material, "roughness", "0.95");
     const auto material_edit = renderer.set_world(scene::extract_render_world(document, library), true);
     require(material_edit.meshes_in_use == 1 && material_edit.instance_bytes == sizeof(renderer::InstanceData) &&
                 !material_edit.ray_tlas_rebuilt,
             "A material edit must only upload the edited instance.");
     const auto rougher = capture();
-    require(half_changed(original, rougher, width, false), "Roughness should change the edited box's lighting.");
-    require(!half_changed(original, rougher, width, true), "The second box's lighting should stay identical.");
+    auto const roughness_delta = compare_region(original, rougher, width, initial_left_face);
+    require(roughness_delta.changed_pixels >= 16 && roughness_delta.max_rgb_delta >= 8,
+            "Roughness should visibly change RGB shading on the edited left box.");
+    require(!compare_region(original, rougher, width, far_left_control).any_byte_changed,
+            "Editing the left box material must not perturb unrelated left-half background pixels.");
+    require(!compare_region(original, rougher, width, right_half).any_byte_changed, "The second box's lighting should stay identical.");
 
     scene::apply_property_edit(document, {left, "name", "Renamed"});
     const auto rename = renderer.set_world(scene::extract_render_world(document, library), true);
@@ -100,8 +147,14 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     require(moved.meshes_in_use == 1 && moved.instance_bytes == sizeof(renderer::InstanceData) && moved.ray_tlas_refitted &&
                 !moved.ray_blas_uploaded,
             "A transform edit with ray shadows should refit instances and preserve the mesh BLAS.");
-    auto const translated = capture();
-    require(half_changed(rougher, translated, width, false), "Moving the box should change the viewport.");
+    auto const      translated = capture();
+    PixelRect const vacated_lower = project_front_rect(camera, width, height, -1.7F, -.9F, -.45F, .15F, -.5F);
+    PixelRect const covered_upper = project_front_rect(camera, width, height, -1.7F, -.9F, .55F, 1.2F, -.5F);
+    require(compare_region(rougher, translated, width, vacated_lower).changed_pixels >= 16 &&
+                compare_region(rougher, translated, width, covered_upper).changed_pixels >= 16,
+            "Moving the left box +75 cm in Y must uncover its lower span and cover its predicted upper span.");
+    require(!compare_region(rougher, translated, width, far_left_control).any_byte_changed,
+            "Translating the left box in Y must not alter the far-left background control.");
 
     scene::apply_property_edit(document, {left, "transform.scale.y", "1.2"});
     const auto raster = renderer.set_world(scene::extract_render_world(document, library), false);
@@ -118,8 +171,13 @@ void run(const std::filesystem::path& assets, graphics::ValidationMode validate)
     EXPECT_TRUE(enable_ray.ray_tlas_rebuilt);
     EXPECT_TRUE(enable_ray.ray_blas_uploaded);
     EXPECT_GT(ray_bytes(), baseline);
-    auto const scaled = capture();
-    EXPECT_TRUE(half_changed(translated, scaled, width, false));
+    auto const      scaled = capture();
+    PixelRect const upper_growth = project_front_rect(camera, width, height, -1.7F, -.9F, 1.22F, 1.34F, -.5F);
+    PixelRect const lower_growth = project_front_rect(camera, width, height, -1.7F, -.9F, .16F, .28F, -.5F);
+    EXPECT_GT(compare_region(translated, scaled, width, upper_growth).changed_pixels +
+                  compare_region(translated, scaled, width, lower_growth).changed_pixels,
+              8U);
+    EXPECT_FALSE(compare_region(translated, scaled, width, far_left_control).any_byte_changed);
     auto const unchanged = renderer.set_world(scene::extract_render_world(document, library), true);
     EXPECT_FALSE(unchanged.ray_tlas_rebuilt);
     EXPECT_FALSE(unchanged.ray_blas_uploaded);

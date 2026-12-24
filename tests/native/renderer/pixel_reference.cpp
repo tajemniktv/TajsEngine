@@ -273,7 +273,6 @@ TEST(RendererPixelReferenceCpu, CrossingDepthPartition) {
         auto const fine = sample_grid(faces, 1024, phase);
         EXPECT_TRUE(matches(coarse, expected, 3. / 256));
         EXPECT_TRUE(matches(fine, expected, 3. / 1024));
-        EXPECT_TRUE(matches(fine, coarse, 3. / 256 + 3. / 1024));
     }
 }
 

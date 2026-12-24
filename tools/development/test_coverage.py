@@ -173,3 +173,29 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(report["failed_stage"], "source_identity_start")
             self.assertFalse(report["source_state_verified"])
             self.assertIsNone(report["revision"])
+
+    def test_build_prepares_render_fixture_with_isolated_profile_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            build, run_dir = tmp / "build", tmp / "run"
+            build.mkdir()
+            run_dir.mkdir()
+            (build / "CMakeCache.txt").write_text("TAJS_COVERAGE:BOOL=ON\nBUILD_TESTING:BOOL=ON\n", encoding="utf-8")
+            calls = []
+
+            def record_command(command, log, *, env=None):
+                calls.append((command, env))
+                if "--build" in command:
+                    raise RuntimeError("stop after build")
+
+            report = {"preset": "coverage"}
+            with (
+                patch.object(coverage, "llvm_tools", return_value=("llvm-profdata", "llvm-cov")),
+                patch.object(coverage, "run_command", side_effect=record_command),
+                self.assertRaisesRegex(RuntimeError, "stop after build"),
+            ):
+                coverage.run_coverage_steps(report, 4, [], build, run_dir, tmp / "coverage.lcov")
+            build_cmd, build_env = calls[1]
+            self.assertEqual(build_cmd[-3:], ["--target", "TajsEngine", "tajs_render_fixture"])
+            self.assertEqual(build_env["LLVM_PROFILE_FILE"], str(run_dir / "fixture-%p.profraw"))
+            self.assertNotIn("TAJS_COVERAGE_PROFILE_DIR", build_env)

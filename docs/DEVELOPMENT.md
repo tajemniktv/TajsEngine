@@ -1161,7 +1161,9 @@ space for the packs. Each 256-frame cycle turns, translates and cuts back.
 Use 115 frames for the initial Hidden Alley sweep or 24 for the short Moon
 turn. These exercise the configured renderer. The separate native
 `RendererGeometryComparisonGpu.ResidentHierarchyMatchesCpuCuts` fixture
-compares GPU hierarchy selection with a CPU-selected indexed control.
+compares GPU hierarchy selection with a CPU-selected indexed control, and
+`RendererGeometryComparisonGpu.ResidentHierarchyCutTiming` measures the paired
+GPU selection and compaction cost.
 
 ```powershell
 python tools/tajs.py benchmark motion --route hidden-alley --size 1920x1080 --frames 115 --warmups 20 --technique soft

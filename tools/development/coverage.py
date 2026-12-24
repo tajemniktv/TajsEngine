@@ -23,6 +23,8 @@ from .native_testing import build_directory, ctest_command, discover, test_resul
 
 SCOPE = "windows-native-cpu"
 TARGET = "TajsEngine"
+FIXTURE_TARGET = "tajs_render_fixture"
+BUILD_TARGETS = (TARGET, FIXTURE_TARGET)
 
 
 def cache_value(cache: Path, key: str) -> str:
@@ -177,7 +179,11 @@ def run_coverage_steps(report: dict, jobs: int, configure_args: list[str], build
         raise ValueError("Coverage requires a test-enabled instrumented build.")
     profdata, cov = llvm_tools(cache)
     report["stage"] = "build"
-    run_command(["cmake", "--build", str(build), "--parallel", str(jobs), "--target", TARGET], run_dir / "build.log")
+    env = os.environ.copy()
+    env.pop("TAJS_COVERAGE_PROFILE_DIR", None)
+    env["LLVM_PROFILE_FILE"] = str(run_dir / "fixture-%p.profraw")
+    run_command(["cmake", "--build", str(build), "--parallel", str(jobs), "--target", *BUILD_TARGETS],
+                run_dir / "build.log", env=env)
     manifest = build / "coverage-targets.tsv"
     shutil.copyfile(manifest, run_dir / manifest.name)
     objects = dict(line.split("\t", 1) for line in manifest.read_text(encoding="utf-8").splitlines() if line)
@@ -186,8 +192,6 @@ def run_coverage_steps(report: dict, jobs: int, configure_args: list[str], build
     report["binary"] = {"path": str(binary), "sha256": digest}
 
     report["stage"] = "discover"
-    env = os.environ.copy()
-    env.pop("TAJS_COVERAGE_PROFILE_DIR", None)
     env["LLVM_PROFILE_FILE"] = str(run_dir / "discovery-%p.profraw")
     command = ctest_command(build, ["native", "cpu"])
     tests = discover(command, env, evidence_dir=run_dir)
@@ -296,7 +300,7 @@ def collect_locked(scope: str, jobs: int, configure_args: list[str], preset: str
     published_junit = report_dir / "tests.xml"
     published_junit.unlink(missing_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=report_dir))
-    report: dict = {"schema_version": 2, "scope": scope, "preset": preset, "targets": [TARGET],
+    report: dict = {"schema_version": 2, "scope": scope, "preset": preset, "targets": list(BUILD_TARGETS),
                     "requested_tests": [], "passed_tests": [], "status": "unavailable",
                     "run_directory": str(run_dir), "coverage_kind": "cpu_source_lines",
                     "shader_coverage": "not_requested", "revision": None, "dirty": None,

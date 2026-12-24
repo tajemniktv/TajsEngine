@@ -4,9 +4,11 @@
 # measure cost and the fixtures that assess a reference or candidate explicit.
 string(JOIN "|" benchmark_tests
     "AudioSpatial[.]SilentWaveStreamBudget"
+    "PhysicsWorld[.]RigidWorkloadScaling"
     "RendererBenchmark(Hardware|Desktop)[.].+"
     "RendererDirectLightHardware[.]MatchedGpuBudget"
-    "RendererGeometryComparisonGpu[.](IndexedLodClustersAndPages|ScalarAndWaveFrustumMasks)"
+    "RendererGeometryComparisonGpu[.](FoliageImpostorQualification|IndexedLodClustersAndPages|ResidentHierarchyCutTiming|ScalarAndWaveFrustumMasks)"
+    "RendererGeometryHierarchyCpu[.]DetailHierarchyBudgetComparison"
     "RendererL4CostGpu[.]EnvironmentResponse"
     "RendererL4VisibilityGpu[.]ApertureCost"
     "RendererLightingFrameHardware[.](Interior|Exterior|FusionComparison)"
@@ -22,13 +24,14 @@ string(JOIN "|" benchmark_tests
 )
 string(JOIN "|" qualification_tests
     "AssetsL0Texture[.].+"
-    "AssetsL1Texture[.](ImportStoreReopenAndDecode16Bit|MetallicRoughnessRecipeUsesLinearEightBitChannels)"
+    "AssetsL1Texture[.](ImportStoreReopenAndDecode16Bit|LinearCapAndBc5PreservePerLevelHalfCodes|MetallicRoughnessRecipeUsesLinearEightBitChannels)"
     "AssetsL1Texture[.]NormalFilteringSeparatesReconstructionFromBlockEncoding"
+    "AssetsOfflineGeometry[.].+"
     "RendererAtmosphereViewGpu[.](HomogeneousFogAttenuatesOnlyUpToItsRange|MetricOpticalDepth)"
     "RendererCausticComparisonGpu[.]ClosedSlab"
     "RendererDirectLightHardware[.](AllHitProposalsUseReceiverSpaceAndFreshVisibility|MovingProposalReprojection)"
     "RendererDirectReservoirGpu[.]FreshAndReusedProposalsMatchExhaustiveVisibility"
-    "RendererGeometryComparisonGpu[.](FoliageImpostorQualification|GeometryQualitySweep|MovingCameraConsumesBoundedFeedback|MovingCameraTransfersDemandBetweenSurfaces|SharedDemandPreservesOffscreenCaster|SharedDemandFourWayReplacement)"
+    "RendererGeometryComparisonGpu[.](GeometryQualitySweep|MovingCameraConsumesBoundedFeedback|MovingCameraTransfersDemandBetweenSurfaces|SharedDemandPreservesOffscreenCaster|SharedDemandFourWayReplacement)"
     "RendererIndirectRouteGpu[.]IndirectProvidersAndCoverage"
     "RendererL[0-3][A-Za-z]+[.].+"
     "RendererL4(Aperture|Direct|Environment|Incident|Layers|Sky)(Gpu)?[.].+"
@@ -59,7 +62,9 @@ string(JOIN "|" long_tests
 )
 
 foreach(test IN LISTS tajs_discovered_tests)
-    if(test MATCHES "^Ecs")
+    if(test MATCHES "^Asset")
+        set(subsystem assets)
+    elseif(test MATCHES "^Ecs")
         set(subsystem ecs)
     elseif(test MATCHES "^Ui")
         set(subsystem ui)

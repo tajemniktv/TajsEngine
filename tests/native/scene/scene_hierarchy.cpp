@@ -171,6 +171,17 @@ void verify_level_io() {
     near_matrix(EntityTransforms(reopened.get<tajs::assets::SceneAsset>()->graph).world(0), transforms.world(0),
                 "Hierarchy transforms must survive save and reopen.");
 
+    auto                  reordered = document;
+    auto const            removable = add(reordered, {5, 6, 7}, 17);
+    std::vector<EntityId> reversed(reordered.entities().begin(), reordered.entities().end());
+    std::ranges::reverse(reversed);
+    reordered.reorder(reversed);
+    remove_entity(reordered, removable);
+    auto const unused = allocate_entity_id(reordered);
+    auto       roundtripped = tajs::test::scene_from_bytes(tajs::test::scene_bytes(id, "Reordered", reordered));
+    require(std::ranges::equal(reordered.entities(), roundtripped.entities()) && allocate_entity_id(roundtripped) > unused,
+            "Reordering, deletion, and issued unused entity IDs must survive save and reopen.");
+
     const auto reject = [&](SceneDocument invalid) {
         bool rejected = false;
         try {

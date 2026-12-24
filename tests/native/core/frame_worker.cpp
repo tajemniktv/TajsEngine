@@ -116,6 +116,17 @@ TEST(CoreFrameWorker, WindowOwnerServicesSentMessagesThroughThreadExit) {
 
 TEST(CoreFrameWorker, NestedFileJobsPublishAfterJoinAndForwardFailure) {
     using namespace tajs::core;
+    // Direct external-caller dispatch as well as nested engine-worker dispatch
+    // must propagate the exact thrown exception rather than losing or wrapping it.
+    try {
+        tajs::platform::parallel_files(256, [](size_t index) {
+            if (index == 42)
+                throw std::runtime_error("staging failed");
+        });
+        FAIL() << "Expected parallel_files to rethrow the worker exception";
+    } catch (std::runtime_error const& error) {
+        EXPECT_NE(std::string_view(error.what()).find("staging failed"), std::string_view::npos) << error.what();
+    }
     auto owner = std::this_thread::get_id();
     auto result = async(Priority::Interactive, [owner] {
         if (owner == std::this_thread::get_id())
@@ -131,7 +142,33 @@ TEST(CoreFrameWorker, NestedFileJobsPublishAfterJoinAndForwardFailure) {
                 throw std::runtime_error("File failure");
         });
     });
-    EXPECT_THROW(failure.get(), std::runtime_error);
+    try {
+        failure.get();
+        FAIL() << "Expected nested parallel_files failure to reach the future";
+    } catch (std::runtime_error const& error) {
+        EXPECT_NE(std::string_view(error.what()).find("File failure"), std::string_view::npos) << error.what();
+    }
+}
+
+TEST(CoreFrameWorker, AsyncReleasesCapturesBeforeSignalingFuture) {
+    using namespace tajs::core;
+    for (int trial = 0; trial < 32; ++trial) {
+        auto       input = std::make_shared<int>(trial);
+        auto const observed = std::weak_ptr(input);
+        auto       value = async(Priority::Interactive, [captured = std::move(input)] { return *captured + 1; });
+        EXPECT_EQ(value.get(), trial + 1);
+        EXPECT_TRUE(observed.expired());
+
+        auto       failing_input = std::make_shared<int>(trial);
+        auto const failing_observed = std::weak_ptr(failing_input);
+        auto       failing = async(Priority::Background, [captured = std::move(failing_input)]() -> int {
+            if (*captured >= 0)
+                throw std::runtime_error("boom");
+            return 0;
+        });
+        EXPECT_THROW(failing.get(), std::runtime_error);
+        EXPECT_TRUE(failing_observed.expired());
+    }
 }
 
 TEST(CoreFrameWorker, SaturationRejectsBackgroundWithoutBlockingSimulationAdmission) {

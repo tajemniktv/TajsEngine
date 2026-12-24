@@ -110,7 +110,7 @@ def tests(args: argparse.Namespace) -> int:
         counts = Counter(case["status"] for case in report["tests"].get("cases", {}).values())
         print(f"{args.command} {report['status']} {dict(counts)}")
         print(run_dir / "result.json")
-    return {"passed": 0, "skipped": 0, "interrupted": 130}.get(report["status"], 1)
+    return {"passed": 0, "interrupted": 130}.get(report["status"], 1)
 
 
 def add_build_options(parser: argparse.ArgumentParser, default: str = "development") -> None:

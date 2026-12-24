@@ -317,7 +317,7 @@ std::size_t metadata_bytes(DetailHierarchyCandidate const& candidate, bool dag) 
 
 std::vector<CutMeasurement> measure_policy(DetailHierarchyCandidate const& candidate, MeshAsset const& mesh,
                                            std::span<std::vector<Sample> const> reference, ProjectionVolume volume, bool dag, bool spatial,
-                                           bool bound_trials) {
+                                           std::size_t trial_limit) {
     auto const&        geometry = candidate.geometry;
     std::vector<float> thresholds{0.F};
     for (auto const& op : candidate.replacements)
@@ -325,10 +325,9 @@ std::vector<CutMeasurement> measure_policy(DetailHierarchyCandidate const& candi
     std::ranges::sort(thresholds);
     auto const tail = std::ranges::unique(thresholds);
     thresholds.erase(tail.begin(), tail.end());
-    // Imported assets may have thousands of distinct cuts. Sweep deterministic
-    // quantiles of each candidate's available thresholds, including both ends.
-    constexpr std::size_t trial_limit = 32;
-    if (bound_trials && thresholds.size() > trial_limit) {
+    // Imported assets and regression checks bound the sampled quantiles while
+    // always keeping both endpoints (exact full cut and coarsest cut).
+    if (trial_limit > 1 && thresholds.size() > trial_limit) {
         std::vector<float> bounded;
         for (std::size_t i = 0; i < trial_limit; ++i)
             bounded.push_back(thresholds[i * (thresholds.size() - 1) / (trial_limit - 1)]);
@@ -388,7 +387,8 @@ void print_comparison(std::string_view fixture, std::string_view topology, std::
     }
     std::fputs(result.c_str(), stdout);
 }
-void compare_hierarchies(std::string_view name, std::shared_ptr<MeshAsset const> const& source, ProjectionVolume volume, bool synthetic) {
+void compare_hierarchies(std::string_view name, std::shared_ptr<MeshAsset const> const& source, ProjectionVolume volume, bool synthetic,
+                         bool report_budgets) {
     using Clock = std::chrono::steady_clock;
     SCOPED_TRACE(name);
     std::array<std::vector<Sample>, views.size()> reference;
@@ -406,10 +406,11 @@ void compare_hierarchies(std::string_view name, std::shared_ptr<MeshAsset const>
         EXPECT_EQ(overdraw.missing + overdraw.extra, 0U);
         EXPECT_GT(overdraw.changed_hits, 0U);
     }
-    auto const start = Clock::now();
-    auto const baseline = forest_replacements(assets::cook_virtual_geometry(source));
-    auto const baseline_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    auto const source_bytes = assets::mesh_geometry_bytes(*source) + source->indices.size() / 3 * sizeof(unsigned);
+    auto const        start = Clock::now();
+    auto const        baseline = forest_replacements(assets::cook_virtual_geometry(source));
+    auto const        baseline_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    auto const        source_bytes = assets::mesh_geometry_bytes(*source) + source->indices.size() / 3 * sizeof(unsigned);
+    std::size_t const trial_limit = !report_budgets ? 3 : (synthetic ? 0 : 32);
     for (unsigned alternative = 0; alternative < 3; ++alternative) {
         bool const spatial = alternative == 0, dag = alternative == 2;
         auto const topology = spatial ? "spatial-forest" : dag ? "group-dag" : "adjacency-forest";
@@ -422,7 +423,7 @@ void compare_hierarchies(std::string_view name, std::shared_ptr<MeshAsset const>
         auto const  trial_ms = std::chrono::duration<double, std::milli>(Clock::now() - started_trial).count();
         ASSERT_TRUE(candidate.geometry.mesh);
         ASSERT_NO_FATAL_FAILURE(check_replacements(candidate, *source, synthetic && dag));
-        auto const measurements = measure_policy(candidate, *source, reference, volume, dag, spatial, !synthetic);
+        auto const measurements = measure_policy(candidate, *source, reference, volume, dag, spatial, trial_limit);
         ASSERT_FALSE(measurements.empty());
         EXPECT_EQ(measurements.front().quality.changed_hits, 0U);
         EXPECT_DOUBLE_EQ(measurements.front().quality.depth_rms_m, 0.);
@@ -438,17 +439,24 @@ void compare_hierarchies(std::string_view name, std::shared_ptr<MeshAsset const>
                 EXPECT_FALSE(std::ranges::contains(missing, sibling));
             EXPECT_TRUE(boundary(candidate.geometry, missing) == boundary(candidate.geometry, select_cut(candidate, 0.F)));
         }
-        auto const metadata = metadata_bytes(candidate, dag);
-        auto const cooked_bytes = metadata + assets::mesh_geometry_bytes(*candidate.geometry.mesh) +
-                                  candidate.geometry.source_triangles.size() * sizeof(unsigned);
-        print_comparison(name, topology, metadata, cooked_bytes, spatial ? baseline_ms : trial_ms, measurements, source_bytes);
+        if (report_budgets) {
+            auto const metadata = metadata_bytes(candidate, dag);
+            auto const cooked_bytes = metadata + assets::mesh_geometry_bytes(*candidate.geometry.mesh) +
+                                      candidate.geometry.source_triangles.size() * sizeof(unsigned);
+            print_comparison(name, topology, metadata, cooked_bytes, spatial ? baseline_ms : trial_ms, measurements, source_bytes);
+        }
     }
 }
 } // namespace
 
 TEST(RendererGeometryHierarchyCpu, ComparesDetailHierarchiesAtCommonBudgets) {
-    ASSERT_NO_FATAL_FAILURE(compare_hierarchies("perforated-panel", perforated_panel(false), {}, true));
-    ASSERT_NO_FATAL_FAILURE(compare_hierarchies("thin-shell", perforated_panel(true), {}, true));
+    ASSERT_NO_FATAL_FAILURE(compare_hierarchies("perforated-panel", perforated_panel(false), {}, true, false));
+    ASSERT_NO_FATAL_FAILURE(compare_hierarchies("thin-shell", perforated_panel(true), {}, true, false));
+}
+
+TEST(RendererGeometryHierarchyCpu, DetailHierarchyBudgetComparison) {
+    ASSERT_NO_FATAL_FAILURE(compare_hierarchies("perforated-panel", perforated_panel(false), {}, true, true));
+    ASSERT_NO_FATAL_FAILURE(compare_hierarchies("thin-shell", perforated_panel(true), {}, true, true));
 }
 
 TEST(RendererGeometryHierarchyCpu, KeepsIndexedBoundariesAtSplitWedges) {
@@ -520,7 +528,7 @@ TEST(RendererGeometryHierarchyCpu, DISABLED_LabHierarchy) {
         ProjectionVolume const volume{{(lo.x + hi.x) * .5F, (lo.y + hi.y) * .5F, (lo.z + hi.z) * .5F}, diameter * 1.15F};
         auto const name = std::format("lab-section[{}] {}#{}, {} triangles", index, mesh->source_mesh_name, mesh->source_primitive_index,
                                       mesh->indices.size() / 3);
-        ASSERT_NO_FATAL_FAILURE(compare_hierarchies(name, mesh, volume, false));
+        ASSERT_NO_FATAL_FAILURE(compare_hierarchies(name, mesh, volume, false, true));
     }
 }
 } // namespace tajs::test
