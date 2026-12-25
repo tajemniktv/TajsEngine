@@ -75,12 +75,11 @@ void Workspace::State::surface(DrawList& out, Box b, Color color, bool const out
     out.rectangle(b, color, std::min(editor_theme.panel_radius, std::min(b.width, b.height) * .28F), stroke);
 }
 
-void Workspace::State::caption(DrawList& out, Box b, std::wstring_view const value, Color color, bool const heading,
+void Workspace::State::caption(DrawList& out, Box b, std::wstring_view const value, StyleRef const& style, Color color,
                                TextOverflow overflow) {
-    if (b.width > 0.0F && b.height > 0.0F && !value.empty()) {
+    if (b.width > 0.0F && b.height > 0.0F && !value.empty() && style) {
         out.push_clip(b);
-        out.text(b, value, heading ? editor_theme.heading_font_size : editor_theme.control_font_size, color, heading, Font::Interface,
-                 overflow);
+        out.text(b, value, style, color, overflow);
         out.pop_clip();
     }
 }
@@ -89,19 +88,18 @@ void Workspace::State::draw_icon(DrawList& out, Box b, Icon icon, Color color, f
     if (icon == Icon::None) {
         return;
     }
-    auto const glyph = static_cast<wchar_t>(icon);
-    out.text(b, std::wstring_view(&glyph, 1ULL), size, color, false, Font::Symbol);
+    out.symbol(b, static_cast<wchar_t>(icon), size, color);
 }
 
 void Workspace::State::style_button(Item& item, Icon icon, bool active, bool icon_only, bool quiet, bool dropdown) {
-    auto const [left, trailing] = ui::style_button(item, editor_theme,
+    auto const [left, trailing] = ui::style_button(item, *ui_style,
                                                    {.active = active,
                                                     .quiet = quiet,
                                                     .icon_only = icon_only,
                                                     .icon = static_cast<wchar_t>(icon),
                                                     .disclosure = dropdown ? static_cast<wchar_t>(Icon::ChevronDown) : L'\0'});
-    if (!item.label.empty() &&
-        (icon_only || TextLine(item.label, item.placement.height).width() > item.placement.width - left - trailing)) {
+    if (!item.label.empty() && (icon_only || TextLine(item.label, item.placement.height, ui_style->role(TextRole::Control)).width() >
+                                                 item.placement.width - left - trailing)) {
         tooltips.try_emplace(item.id, item.label);
     }
 }
@@ -114,11 +112,43 @@ Workspace::State::Item& Workspace::State::region(Item& parent, std::string id, R
 
 Workspace::State::Item& Workspace::State::label(Item& parent, std::string id, Box b, std::wstring value, Color color, bool heading,
                                                 TextOverflow overflow) {
-    auto item = node(std::move(id), Role::Label, b, std::move(value));
-    item.on_paint = [color, heading, overflow](Item const& self, DrawList& out) {
-        caption(out, self.bounds, self.label, color, heading, overflow);
+    return label_role(parent, std::move(id), b, std::move(value), heading ? TextRole::Heading : TextRole::Control, color, overflow);
+}
+
+Workspace::State::Item& Workspace::State::label_role(Item& parent, std::string id, Box b, std::wstring value, TextRole role, Color color,
+                                                     TextOverflow overflow) {
+    auto       item = node(std::move(id), Role::Label, b, std::move(value));
+    auto const style = ui_style->role(role);
+    item.text_style = style;
+    item.on_paint = [style, color, overflow](Item const& self, DrawList& out) {
+        caption(out, self.bounds, self.label, style, color, overflow);
     };
     return parent.add(std::move(item));
+}
+
+void Workspace::State::refresh_ui_style(bool force) {
+    auto const gen = ui::font_catalog_generation();
+    auto const sys = ui::system_text_scale();
+    if (!force && ui_style && style_generation == gen && style_system_scale == sys) {
+        return;
+    }
+    ui_style = ui::make_shared_ui_style(editor_theme, typography_profile, sys);
+    style_generation = gen;
+    style_system_scale = sys;
+    controls.set_style(ui_style);
+    request(true);
+}
+
+WorkspaceChromeMetrics Workspace::State::chrome_metrics() const noexcept {
+    auto const&            st = *ui_style;
+    WorkspaceChromeMetrics m;
+    m.title_height = static_cast<int>(std::lround(st.caption_height(window_caption_height)));
+    m.document_tabs_height = std::max(WorkspaceLayout::document_tabs_height, static_cast<int>(std::ceil(st.control_height())) + 14);
+    m.dock_tabs_height = std::max(WorkspaceLayout::dock_tabs_height, static_cast<int>(std::ceil(st.control_height())) + 4);
+    m.drawer_tab_height = std::max(WorkspaceLayout::drawer_tab_height, static_cast<int>(std::ceil(st.control_height())) + 7);
+    m.status_height = std::max(WorkspaceLayout::status_height, static_cast<int>(std::ceil(st.line_height(TextRole::Control))) + 8);
+    m.gap = std::max(5, static_cast<int>(std::lround(st.section_gap() - 1.F)));
+    return m;
 }
 
 Workspace::State::Item& Workspace::State::button(Item& parent, std::string id, Box b, std::wstring title, std::function<void()> activate,
@@ -156,8 +186,9 @@ Workspace::State::Item& Workspace::State::command(Item& parent, Box b, std::wstr
 }
 
 Workspace::State::State(platform::Window& target)
-    : window(target),
-      controls(tree, editor_theme, [this](bool layout_changed) { request(layout_changed); },
+    : window(target), ui_style(ui::make_shared_ui_style(editor_theme, typography_profile)), style_generation(ui::font_catalog_generation()),
+      style_system_scale(ui::system_text_scale()),
+      controls(tree, ui_style, [this](bool layout_changed) { request(layout_changed); },
                {.read = [&target] { return platform::read_clipboard_text(target.handle()); },
                 .write = [&target](std::wstring_view value) { return platform::write_clipboard_text(target.handle(), value); }}),
       popup_menu(tree, controls, pending_focus, [this] { request(); }) {}
@@ -476,40 +507,47 @@ std::wstring Workspace::State::save_label() const {
 }
 
 void Workspace::State::build_header(Item& root) {
-    auto& title = add_window_caption(root, window, width, L"TajsEngine", 149.F);
+    auto const  chrome = chrome_metrics();
+    float const cap_h = static_cast<float>(chrome.title_height);
+    float const ctrl_h = ui_style->control_height();
+    float const ctrl_y = std::max(0.F, (cap_h - ctrl_h) * .5F);
+    auto&       title = add_window_caption(root, window, width, L"TajsEngine", *ui_style, 149.F);
     for (auto const& child : title.children) {
         if (child->role == Role::Button) {
             tooltips[child->id] = child->label;
         }
     }
     if (width >= history_toolbar_width) {
-        auto& undo = command(title, {.x = 171.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo);
+        auto& undo = command(title, {.x = 171.0F, .y = ctrl_y, .width = 32.0F, .height = ctrl_h}, L"Undo", Action::Undo);
         style_button(undo, Icon::Undo, false, true, true);
-        auto& redo = command(title, {.x = 206.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo);
+        auto& redo = command(title, {.x = 206.0F, .y = ctrl_y, .width = 32.0F, .height = ctrl_h}, L"Redo", Action::Redo);
         style_button(redo, Icon::Redo, false, true, true);
     }
     bool const  compact = width < compact_title_width;
     float const focus_width = compact ? 46.F : 105.F;
     float const settings_x = width - window_caption_buttons_width(window) - 36.F;
     float const controls = settings_x - focus_width - 6.F;
-    auto const  name_width = TextLine(project_name, 27.0F).width() + 4.0F;
+    auto const  name_width = TextLine(project_name, cap_h, ui_style->role(TextRole::Control)).width() + 4.0F;
     float const label_x = std::max(width >= history_toolbar_width ? 248.F : 171.F, (width - name_width) / 2.0F);
     if (controls > label_x + 70.0F) {
-        label(title, "title.project", {.x = label_x, .y = 0.0F, .width = controls - label_x - 8.0F, .height = window_caption_height},
-              project_name, muted);
+        label(title, "title.project", {.x = label_x, .y = 0.0F, .width = controls - label_x - 8.0F, .height = cap_h}, project_name, muted);
     }
-    style_button(command(title, {.x = controls, .y = 8.0F, .width = focus_width, .height = 28.0F}, L"Focus view",
+    style_button(command(title, {.x = controls, .y = ctrl_y, .width = focus_width, .height = ctrl_h}, L"Focus view",
                          Action::ToggleViewportFocus, true, focus_viewport),
                  Icon::Focus, focus_viewport, compact);
-    style_button(button(title, "title.preferences", {.x = settings_x, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
+    style_button(button(title, "title.preferences", {.x = settings_x, .y = ctrl_y, .width = 30.0F, .height = ctrl_h}, L"Settings",
                         [this] { send({.action = Action::Preferences}); }),
                  Icon::Settings, active_tab() && active_tab()->document.kind == scene::DocumentKind::ProjectSettings, true, true);
     build_document_tabs(root);
 }
 
 void Workspace::State::build_document_tabs(Item& root) {
-    auto& tabs = region(root, "workspace.documents", Role::TabList, {.x = 7.F, .y = 48.F, .width = width - 14.F, .height = 31.F},
-                        L"Documents", header);
+    auto const  chrome = chrome_metrics();
+    float const tab_strip_y = static_cast<float>(chrome.title_height) + 4.F;
+    float const tab_strip_h = std::max(31.F, static_cast<float>(chrome.document_tabs_height) - 11.F);
+    float const tab_btn_h = std::max(27.F, tab_strip_h - 4.F);
+    auto&       tabs = region(root, "workspace.documents", Role::TabList,
+                              {.x = 7.F, .y = tab_strip_y, .width = width - 14.F, .height = tab_strip_h}, L"Documents", header);
     tabs.clip_children = true;
     constexpr float margin = 4.F, min_tab = 108.F, max_tab = 176.F, close_width = 24.F;
     constexpr float action_width = 32.F;
@@ -525,7 +563,7 @@ void Workspace::State::build_document_tabs(Item& root) {
         auto const  active = tab.view == active_view;
         auto const  title = tab.title + (tab_dirty(tab) ? L" *" : L"");
         auto&       handle = button(
-            tabs, key("document.tab", tab.view), {.x = x, .y = 2.F, .width = tab_width - close_width - margin, .height = 27.F}, title,
+            tabs, key("document.tab", tab.view), {.x = x, .y = 2.F, .width = tab_width - close_width - margin, .height = tab_btn_h}, title,
             [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Activate, view, document}); }, true, active,
             Role::Tab);
         style_button(handle, Icon::None, active, false, true);
@@ -536,7 +574,7 @@ void Workspace::State::build_document_tabs(Item& root) {
                                                      }}});
         });
         style_button(button(tabs, key("document.close", tab.view),
-                            {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = 27.F},
+                            {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = tab_btn_h},
                             L"Close " + tab.title,
                             [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Close, view, document}); }),
                      Icon::Close, active, true, true);
@@ -1001,7 +1039,7 @@ void Workspace::State::build_viewport(Item& root) {
         output_button.value = output;
         tooltips[output_button.id] =
             shortcut_hint(Action::ViewModeMenu, L"Choose viewport output. " + std::wstring(view_catalog::hint(frame.output).legend));
-        output_button.on_paint = [](Item const& self, DrawList& out) {
+        output_button.on_paint = [style = ui_style->role(TextRole::Control)](Item const& self, DrawList& out) {
             auto const b = self.bounds;
             if (self.hovered || self.focused) {
                 surface(out, b, selected, self.focused);
@@ -1009,8 +1047,8 @@ void Workspace::State::build_viewport(Item& root) {
             draw_icon(out, {.x = b.x + 4.0F, .y = b.y, .width = 22.0F, .height = b.height}, Icon::Image);
             draw_icon(out, {.x = b.right() - 24.0F, .y = b.y, .width = 21.0F, .height = b.height}, Icon::ChevronDown, muted, 13.0F);
             Box const   title{.x = b.x + 30.0F, .y = b.y, .width = b.width - 56.0F, .height = b.height};
-            auto const& display = TextLine(self.label, b.height).width() <= title.width ? self.label : self.value;
-            caption(out, title, display);
+            auto const& display = TextLine(self.label, b.height, style).width() <= title.width ? self.label : self.value;
+            caption(out, title, display, style);
         };
 
         auto& tools =
@@ -1098,16 +1136,18 @@ void Workspace::State::build_viewport(Item& root) {
             tooltips[retry.id] = pipeline_status;
         }
     }
-    float next_warning = fallback_top;
+    float      next_warning = fallback_top;
+    auto const warning_style = ui_style->role(TextRole::Control);
     for (std::size_t i = 0; i < fallback.size(); ++i) {
         auto const& message = fallback[i];
-        float const height = std::ceil(measure_text(message, fallback_width - 18.F, editor_theme.control_font_size).height) + 12.F;
+        float const height =
+            std::ceil(measure_text(message, std::max(1.F, fallback_width - 18.F), warning_style, TextOverflow::Wrap).height) + 12.F;
         auto& chip = label(root, i == 0 ? "viewport.fallback" : key("viewport.fallback", i), {left, next_warning, fallback_width, height},
                            message, warning);
-        chip.on_paint = [](Item const& self, DrawList& out) {
+        chip.on_paint = [warning_style](Item const& self, DrawList& out) {
             auto const b = self.bounds;
             surface(out, b, viewport_overlay, true);
-            caption(out, {b.x + 9.F, b.y + 6.F, b.width - 18.F, b.height - 12.F}, self.label, warning, false, TextOverflow::Wrap);
+            caption(out, {b.x + 9.F, b.y + 6.F, b.width - 18.F, b.height - 12.F}, self.label, warning_style, warning, TextOverflow::Wrap);
         };
         next_warning += height + gap;
     }
@@ -1230,13 +1270,13 @@ void Workspace::State::build_viewport(Item& root) {
                                     : bottom_row;
         auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = samples_y, .width = sample_width, .height = band},
                               sample_progress);
-        samples.on_paint = [](Item const& self, DrawList& out) {
+        samples.on_paint = [heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
             if (self.label.empty()) {
                 return;
             }
             auto const b = self.bounds;
             surface(out, b, viewport_overlay, true);
-            caption(out, {.x = b.x + 12.0F, .y = b.y, .width = b.width - 24.0F, .height = b.height}, self.label, text, true);
+            caption(out, {.x = b.x + 12.0F, .y = b.y, .width = b.width - 24.0F, .height = b.height}, self.label, heading_style, text);
         };
     }
 }
@@ -1254,8 +1294,9 @@ Workspace::State::Box Workspace::State::dock_preview_bounds(DockPanel panel, ui:
     auto floating = floating_panels;
     floating.reset(static_cast<unsigned>(panel));
     RECT const client{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    auto const chrome = chrome_metrics();
     auto const predicted =
-        workspace_layout(client, docks, false, floating, detached_document ? detached_dock_top : WorkspaceLayout::dock_top);
+        workspace_layout(client, docks, false, floating, detached_document ? chrome.title_height + 4 : chrome.dock_top(), chrome);
     auto area = dock_panel_region(predicted, panel);
     for (auto const* column : {&predicted.left_dock, &predicted.right_dock, &predicted.bottom_dock}) {
         if (column->active == panel) {
@@ -1267,7 +1308,9 @@ Workspace::State::Box Workspace::State::dock_preview_bounds(DockPanel panel, ui:
 }
 
 bool Workspace::State::document_drag_out(Point point) const {
-    return point.y < 38.F || point.y > 89.F || point.x < 0.F || point.x >= width;
+    auto const chrome = chrome_metrics();
+    return point.y < static_cast<float>(chrome.title_height) - 6.F || point.y > static_cast<float>(chrome.dock_top()) + 3.F ||
+           point.x < 0.F || point.x >= width;
 }
 
 void Workspace::State::bind_document_tab_drag(Item& item, DocumentTab const& tab) {
@@ -1353,8 +1396,9 @@ void Workspace::State::paint_drag_preview(DrawList& out) const {
     if (preview.asset) {
         paint_asset_preview(out, {card.x + 5.F, card.y + 5.F, 42.F, 42.F}, preview.asset, Icon::Box, 21.F);
     }
-    caption(out, {card.x + inset, card.y + 4.F, card.width - inset - 8.F, 23.F}, preview.title, text, true);
-    caption(out, {card.x + inset, card.y + 27.F, card.width - inset - 8.F, 22.F}, preview.action, preview.color);
+    caption(out, {card.x + inset, card.y + 4.F, card.width - inset - 8.F, 23.F}, preview.title, ui_style->role(TextRole::Heading), text);
+    caption(out, {card.x + inset, card.y + 27.F, card.width - inset - 8.F, 22.F}, preview.action, ui_style->role(TextRole::Control),
+            preview.color);
 }
 
 void Workspace::State::place_panel(DockPanel panel, std::optional<DockSide> side, std::optional<DockPanel> before) {
@@ -1489,8 +1533,10 @@ void Workspace::State::build_chrome(Item& root) {
 }
 
 void Workspace::State::build_status(Item& root) {
-    auto& footer =
-        region(root, "workspace.status", Role::Group, {.x = 0.0F, .y = height - 27.0F, .width = width, .height = 27.0F}, L"Status", header);
+    auto const  chrome = chrome_metrics();
+    float const status_h = static_cast<float>(chrome.status_height);
+    auto& footer = region(root, "workspace.status", Role::Group, {.x = 0.0F, .y = height - status_h, .width = width, .height = status_h},
+                          L"Status", header);
     footer.on_paint = [](Item const& self, DrawList& out) {
         out.rectangle(self.bounds, header);
         out.rectangle({.x = 0.0F, .y = self.bounds.y, .width = self.bounds.width, .height = 1.0F}, border);
@@ -1500,21 +1546,21 @@ void Workspace::State::build_status(Item& root) {
     float const message_width = std::max(0.0F, width - (capture_pending ? 421.0F : offer ? 434.F : 310.0F));
     if (offer) {
         button(
-            footer, "status.place", {14.F + message_width, 2.F, 118.F, 23.F}, L"Place in Scene",
+            footer, "status.place", {14.F + message_width, 2.F, 118.F, status_h - 4.F}, L"Place in Scene",
             [this, id = imported_asset] { send_asset({.action = AssetAction::Place, .asset = id}); }, command_available(Action::AddMenu));
     }
     if (!import_progress.empty()) {
-        ui::task_progress(footer, "import.progress", {14.F, 1.F, message_width, 25.F}, editor_theme, import_progress, std::nullopt,
+        ui::task_progress(footer, "import.progress", {14.F, 1.F, message_width, status_h - 2.F}, *ui_style, import_progress, std::nullopt,
                           cancel_import);
     } else {
-        label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = 27.0F}, status, muted);
+        label(footer, "status.message", {.x = 14.0F, .y = 0.0F, .width = message_width, .height = status_h}, status, muted);
     }
     if (capture_pending) {
-        button(footer, "status.capture.cancel", {14.F + message_width, 2.F, 104.F, 23.F}, L"Cancel export",
+        button(footer, "status.capture.cancel", {14.F + message_width, 2.F, 104.F, status_h - 4.F}, L"Cancel export",
                [this] { send({.action = Action::CancelCapture}); });
     }
     auto const save_status = unsaved_actions ? std::format(L"Unsaved ({})", unsaved_actions) : L"Saved";
-    Box const  save_bounds{width - 293.F, 1.F, 106.F, 25.F};
+    Box const  save_bounds{width - 293.F, 1.F, 106.F, status_h - 2.F};
     if (detached_panel) {
         label(footer, "status.save", save_bounds, save_status, unsaved_actions ? warning : muted);
     } else {
@@ -1522,17 +1568,19 @@ void Workspace::State::build_status(Item& root) {
                      unsaved_actions > 0, false, true, true);
         tooltips["status.save"] = L"Project actions and save status";
     }
-    label(footer, "status.utilization", {.x = width - 183.0F, .y = 0.0F, .width = 176.0F, .height = 27.0F},
+    label(footer, "status.utilization", {.x = width - 183.0F, .y = 0.0F, .width = 176.0F, .height = status_h},
           std::format(L"GPU {}  \u00b7  CPU {}", percentage(system_load.gpu), percentage(system_load.cpu)), muted);
 }
 
 void Workspace::State::build_detached_header(Item& root) {
-    auto& caption = add_window_caption(root, window, width, {});
+    auto& caption = add_window_caption(root, window, width, {}, *ui_style);
     for (auto const& child : caption.children) {
         tooltips[child->id] = child->label;
     }
-    auto const tab_width = std::clamp(width - window_caption_buttons_width(window) - 48.F, 0.F, 230.F);
-    Box const  bounds{8.F, 7.F, tab_width, 29.F};
+    float const cap_h = caption.placement.height;
+    float const tab_h = std::min(cap_h - 8.F, ui_style->control_height() + 1.F);
+    auto const  tab_width = std::clamp(width - window_caption_buttons_width(window) - 48.F, 0.F, 230.F);
+    Box const   bounds{8.F, std::max(2.F, (cap_h - tab_h) * .5F), tab_width, tab_h};
     if (detached_panel) {
         auto const panel = *detached_panel;
         auto& tab = button(caption, panel_tab_id(panel), bounds, pane_names[static_cast<unsigned>(panel)], [] {}, true, true, Role::Tab);
@@ -1554,10 +1602,11 @@ void Workspace::State::open_menu(std::string id, Box anchor, std::vector<MenuIte
 void Workspace::State::close_menu() { popup_menu.close(); }
 
 void Workspace::State::build_menu(Item& root) {
-    popup_menu.build(root, {.width = width, .height = height}, [this](Item& row, MenuItem const& entry) {
+    auto const menu_style = ui_style->role(TextRole::Control);
+    popup_menu.build(root, {.width = width, .height = height}, [this, menu_style](Item& row, MenuItem const& entry) {
         style_button(row, Icon::None, false, false, true);
         if (entry.thumbnail) {
-            row.on_paint = [thumbnail = entry.thumbnail](Item const& self, DrawList& out) {
+            row.on_paint = [thumbnail = entry.thumbnail, menu_style](Item const& self, DrawList& out) {
                 auto const bounds = self.bounds;
                 auto const side = bounds.height - 6.F;
                 if (self.focused || self.hovered) {
@@ -1565,12 +1614,12 @@ void Workspace::State::build_menu(Item& root) {
                 }
                 thumbnail(out, {.x = bounds.x + 4.F, .y = bounds.y + 3.F, .width = side, .height = side});
                 caption(out, {.x = bounds.x + side + 13.F, .y = bounds.y, .width = bounds.width - side - 18.F, .height = bounds.height},
-                        self.label, self.enabled ? text : muted);
+                        self.label, menu_style, self.enabled ? text : muted);
             };
             tooltips[row.id] = row.label;
         } else {
             if (row.label.find(L'\t') != std::wstring::npos) {
-                row.on_paint = [](Item const& self, DrawList& out) {
+                row.on_paint = [menu_style](Item const& self, DrawList& out) {
                     auto const bounds = self.bounds;
                     if (self.hovered || self.focused) {
                         out.rectangle(bounds, selected, 7.F, self.focused ? accent : Color{.a = 0.F});
@@ -1582,17 +1631,17 @@ void Workspace::State::build_menu(Item& root) {
                     Box const  content{
                         .x = bounds.x + 10.F, .y = bounds.y, .width = std::max(0.F, bounds.width - 20.F), .height = bounds.height};
                     auto const      foreground = self.enabled ? text : ui::rgb(0x777f9d);
-                    auto const      hint_width = std::ceil(TextLine(hint, content.height).width());
-                    auto const      minimum_title = std::min(72.F, TextLine(title, content.height).width());
+                    auto const      hint_width = std::ceil(TextLine(hint, content.height, menu_style).width());
+                    auto const      minimum_title = std::min(72.F, TextLine(title, content.height, menu_style).width());
                     constexpr float gap = 16.F;
                     if (hint.empty() || content.width < minimum_title + gap + hint_width) {
-                        caption(out, content, title, foreground);
+                        caption(out, content, title, menu_style, foreground);
                         return;
                     }
                     caption(out, {.x = content.x, .y = content.y, .width = content.width - hint_width - gap, .height = content.height},
-                            title, foreground);
+                            title, menu_style, foreground);
                     caption(out, {.x = content.right() - hint_width, .y = content.y, .width = hint_width, .height = content.height}, hint,
-                            self.enabled ? muted : foreground);
+                            menu_style, self.enabled ? muted : foreground);
                 };
             }
             if (!entry.tooltip.empty()) {
@@ -1603,6 +1652,7 @@ void Workspace::State::build_menu(Item& root) {
 }
 
 void Workspace::State::arrange_workspace() {
+    refresh_ui_style(false);
     if (!rebuild) {
         return;
     }
@@ -1614,14 +1664,16 @@ void Workspace::State::arrange_workspace() {
     asset_drop_targets.clear();
     asset_drop_folders.clear();
     RECT const  client{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
+    auto const  chrome = chrome_metrics();
+    int const   detached_top = chrome.title_height + 4;
     auto const* tab = active_tab();
     bool const  settings = tab && tab->document.kind == scene::DocumentKind::ProjectSettings;
     auto        visible = layout;
     if (settings) {
         visible.outliner_visible = visible.details_visible = false;
     }
-    regions_ = workspace_layout(client, visible, focus_viewport, floating_panels,
-                                detached_document ? detached_dock_top : WorkspaceLayout::dock_top);
+    regions_ =
+        workspace_layout(client, visible, focus_viewport, floating_panels, detached_document ? detached_top : chrome.dock_top(), chrome);
     if (settings && !detached_document && regions_.bottom_dock.active &&
         box(regions_.viewport_frame).height < WorkspaceLayout::minimum_viewport_height) {
         // A minimum-height drawer can otherwise leave only the Settings header.
@@ -1631,15 +1683,17 @@ void Workspace::State::arrange_workspace() {
         for (unsigned i = 0; i < drawer.count; ++i) {
             excluded.set(static_cast<unsigned>(drawer.panels[i]));
         }
-        regions_ = workspace_layout(client, visible, focus_viewport, excluded);
+        regions_ = workspace_layout(client, visible, focus_viewport, excluded, chrome.dock_top(), chrome);
     }
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
+    root.style = ui_style;
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
+    float const status_h = static_cast<float>(chrome.status_height);
     if (detached_panel) {
         regions_ = {};
         build_detached_header(root);
-        constexpr float top = detached_dock_top;
-        Box const       area{3.F, top, width - 6.F, height - top - 30.F};
+        float const top = static_cast<float>(detached_top);
+        Box const   area{3.F, top, width - 6.F, std::max(0.F, height - top - status_h - 3.F)};
         switch (*detached_panel) {
             case DockPanel::Outliner:
                 build_outliner(root, area);
@@ -1648,7 +1702,7 @@ void Workspace::State::arrange_workspace() {
                 build_details(root, area);
                 break;
             case DockPanel::Content:
-                regions_.assets = {3, static_cast<LONG>(top), client.right - 3, client.bottom - 30};
+                regions_.assets = {3, detached_top, client.right - 3, client.bottom - chrome.status_height - 3};
                 build_content(root, area);
                 build_reference_results(root);
                 break;
@@ -1661,8 +1715,8 @@ void Workspace::State::arrange_workspace() {
         }
     } else if (detached_document && settings) {
         build_detached_header(root);
-        constexpr float top = detached_dock_top;
-        Box const       bounds{3.F, top, width - 6.F, height - top - 30.F};
+        float const top = static_cast<float>(detached_top);
+        Box const   bounds{3.F, top, width - 6.F, std::max(0.F, height - top - status_h - 3.F)};
         if (tab->project_settings && tab->project_settings_state->project_selected) {
             build_project_settings_document(root, bounds, *tab);
         } else if (preferences_view) {
@@ -1671,8 +1725,8 @@ void Workspace::State::arrange_workspace() {
     } else if (detached_document && !active_document(scene::DocumentKind::Scene)) {
         if (tab) {
             build_detached_header(root);
-            constexpr float top = detached_dock_top;
-            build_asset_document(root, {3.F, top, width - 6.F, height - top - 30.F}, *tab);
+            float const top = static_cast<float>(detached_top);
+            build_asset_document(root, {3.F, top, width - 6.F, std::max(0.F, height - top - status_h - 3.F)}, *tab);
         }
     } else {
         if (detached_document) {
@@ -1743,13 +1797,18 @@ void Workspace::State::arrange_workspace() {
 Workspace::Workspace(platform::Window& window) : state_(std::make_unique<State>(window)) {}
 Workspace::~Workspace() = default;
 
-void Workspace::resize(float const w, float const h) {
+void Workspace::resize(float const w, float const h, float const dpi) {
     auto& s = *state_;
-    if (w == s.width && h == s.height) {
+    s.refresh_ui_style(false);
+    bool const dpi_changed = std::isfinite(dpi) && dpi > 0.F && dpi != s.dpi_scale;
+    if (w == s.width && h == s.height && !dpi_changed) {
         return;
     }
     s.width = w;
     s.height = h;
+    if (std::isfinite(dpi) && dpi > 0.F) {
+        s.dpi_scale = dpi;
+    }
     s.request();
 }
 
@@ -1784,17 +1843,18 @@ DrawList const& Workspace::draw_list() {
         s.paint_drag_preview(s.draws);
         if (auto const* hover = s.tree.hovered(); !s.drag_card && hover && s.tooltip_visible && hover->id == s.hovered_tooltip) {
             if (auto const tip = s.tooltips.find(hover->id); tip != s.tooltips.end()) {
-                float const width =
-                    std::max(18.0F, std::min(s.width - 8.0F, std::clamp(TextLine(tip->second, 27.0F).width() + 14.0F, 80.0F, 450.0F)));
-                float const height =
-                    std::min(std::max(1.0F, s.height - 8.0F), measure_text(tip->second, width - 14.0F, 13.0F).height + 12.0F);
+                auto const  tip_style = s.ui_style->role(TextRole::Control);
+                float const width = std::max(
+                    18.0F, std::min(s.width - 8.0F, std::clamp(TextLine(tip->second, 27.0F, tip_style).width() + 14.0F, 80.0F, 450.0F)));
+                float const      height = std::min(std::max(1.0F, s.height - 8.0F),
+                                                   measure_text(tip->second, width - 14.0F, tip_style, TextOverflow::Wrap).height + 12.0F);
                 State::Box const b{.x = std::clamp(hover->bounds.x, 4.0F, std::max(4.0F, s.width - width - 4.0F)),
                                    .y = std::clamp(hover->bounds.bottom() + 4.0F, 4.0F, std::max(4.0F, s.height - height - 4.0F)),
                                    .width = width,
                                    .height = height};
                 State::surface(s.draws, b, State::header, true);
                 State::caption(s.draws, {.x = b.x + 7.0F, .y = b.y + 6.0F, .width = b.width - 14.0F, .height = b.height - 12.0F},
-                               tip->second, State::text, false, TextOverflow::Wrap);
+                               tip->second, tip_style, State::text, TextOverflow::Wrap);
             }
         }
         s.tree.clear_dirty(Dirty::Paint);
@@ -2019,6 +2079,13 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     }
     s.project_open = project_open;
     s.keybindings = preferences.keybindings;
+    auto const next_profile = preferences.typography_profile();
+    if (s.typography_profile != next_profile) {
+        s.typography_profile = next_profile;
+        s.refresh_ui_style(true);
+    } else {
+        s.refresh_ui_style(false);
+    }
     if (update_title) {
         s.update_title();
     }
@@ -2279,7 +2346,8 @@ void Workspace::dock_panel(DockPanel panel, DockSide side) { state_->place_panel
 bool Workspace::document_drop_target(core::Point screen) const {
     auto const& s = *state_;
     auto const  point = s.window.client_point(screen);
-    return point && !s.modal && !s.popup_menu.open() && point->y >= WorkspaceLayout::toolbar_height && point->y < WorkspaceLayout::dock_top;
+    auto const  chrome = s.chrome_metrics();
+    return point && !s.modal && !s.popup_menu.open() && point->y >= chrome.title_height && point->y < chrome.dock_top();
 }
 
 std::optional<core::Rect> Workspace::window_dock_preview(core::Point screen, std::optional<DockPanel> panel) {

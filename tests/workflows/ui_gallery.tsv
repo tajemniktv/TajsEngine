@@ -156,3 +156,18 @@ perform	table.data	focus
 key	End
 assert	table.row.3	focused	true
 assert	table.row.3.1	label	Mesh
+click	gallery.page.typography
+assert	type.a.heading	role	label
+assert	type.b.heading	role	label
+click	type.scale.1
+click	type.density.0
+click	type.optical.1
+perform	type.b.text	focus
+key	M	ctrl+shift
+assert	type.b.text	focused	true
+key	M	ctrl+shift
+assert	type.b.text	focused	true
+click	type.swap
+click	type.reset
+assert	type.a.heading	role	label
+assert	type.b.heading	role	label

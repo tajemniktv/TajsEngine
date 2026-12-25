@@ -10,8 +10,6 @@ namespace tajs::ui {
 namespace {
 constexpr auto  search_field = "menu.search";
 constexpr auto  back_entry = "menu.group.back";
-constexpr float row_height = 28.0F;
-constexpr float preview_row_height = 52.0F;
 constexpr float maximum_list_height = 360.0F;
 // InputEvent uses the platform virtual-key codes.
 constexpr std::uint32_t enter = 0x0d, escape = 0x1b, end_key = 0x23, home = 0x24, up = 0x26, down = 0x28;
@@ -20,17 +18,24 @@ void group_entries(std::vector<MenuItem>& entries) {
     auto before = [](MenuItem const& a, MenuItem const& b) {
         return a.starred != b.starred ? a.starred : a.section_order < b.section_order;
     };
-    if (!std::ranges::is_sorted(entries, before))
+    if (!std::ranges::is_sorted(entries, before)) {
         std::stable_sort(entries.begin(), entries.end(), before);
+    }
 }
-constexpr float heading_height = 23.F;
 std::wstring_view section(MenuItem const& item) { return item.starred ? L"Starred" : item.section; }
 bool begins_section(MenuItem const& item, std::wstring_view& prior) {
     auto const current = section(item);
     auto const previous = std::exchange(prior, current);
     return !current.empty() && current != previous;
 }
-float item_height(MenuItem const& item) { return item.thumbnail ? preview_row_height : row_height; }
+float menu_row_height(UiStyle const& style) { return style.control_height(); }
+float menu_preview_row_height(UiStyle const& style) { return std::max(52.F, style.control_height() + 24.F); }
+float menu_heading_height(UiStyle const& style) {
+    return std::max(23.F, std::ceil(style.line_height(TextRole::Caption) + 2.F * style.metrics.min_padding_y));
+}
+float item_height(MenuItem const& item, UiStyle const& style) {
+    return item.thumbnail ? menu_preview_row_height(style) : menu_row_height(style);
+}
 
 bool contains_word(std::wstring_view value, std::wstring_view word) {
     return std::ranges::search(value, word, [](wchar_t first, wchar_t second) {
@@ -159,17 +164,28 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
         return InputReply::Handled;
     };
     root.add(std::move(backdrop));
+    auto const&  ui_style = controls_.style();
+    auto const&  theme = ui_style.theme;
+    float const  row_height = menu_row_height(ui_style);
+    float const  heading_height = menu_heading_height(ui_style);
+    float const  search_height = ui_style.inspector_row_height();
+    auto const   control_style = ui_style.role(TextRole::Control);
+    auto const   caption_style = ui_style.role(TextRole::Caption);
+    auto const   body_style = ui_style.role(TextRole::Body);
+    RoleOverride star_over{.em_dip = 16.F};
+    auto const   star_style = ui_style.override_role(TextRole::Body, star_over);
+
     std::vector<MenuItem const*> visible;
     std::wstring_view            prior;
     float                        content = 0.0F;
     for (auto const& item : entries_) {
         if (matches(item)) {
             visible.push_back(&item);
-            content += item_height(item) + (begins_section(item, prior) ? heading_height : 0.F);
+            content += item_height(item, ui_style) + (begins_section(item, prior) ? heading_height : 0.F);
         }
     }
     auto const width = std::min(330.0F, viewport_size.width - 14.0F);
-    auto const filter_height = searchable_ ? 31.0F : 0.0F;
+    auto const filter_height = searchable_ ? search_height + 5.0F : 0.0F;
     content = std::max(row_height, content);
     auto const shown = std::min({maximum_list_height, content, std::max(row_height, viewport_size.height - filter_height - 24.0F)});
     auto const height = shown + filter_height + 10.0F;
@@ -178,12 +194,11 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
     auto&      popup = root.add(control_widget(id_, Role::Menu, {.x = x, .y = y, .width = width, .height = height}, L"Commands"));
     popup.block_input = true;
     popup.trap_focus = true;
-    auto const& theme = controls_.theme();
     popup.on_paint = [fill = theme.panel, border = theme.border](Widget const& self, DrawList& out) {
         out.rectangle(self.bounds, fill, 9.0F, border);
     };
     if (searchable_) {
-        auto search = control_widget(search_field, Role::TextField, {.x = 6.0F, .y = 5.0F, .width = width - 12.0F, .height = 26.0F},
+        auto search = control_widget(search_field, Role::TextField, {.x = 6.0F, .y = 5.0F, .width = width - 12.0F, .height = search_height},
                                      L"Search commands");
         controls_.bind_text(
             search, search_,
@@ -201,7 +216,9 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
     if (visible.empty()) {
         auto& label = list.add(
             control_widget("menu.empty", Role::Label, {.x = 5.0F, .width = body.width - 10.0F, .height = row_height}, L"No matches"));
-        label.on_paint = [color = theme.muted](Widget const& self, DrawList& out) { out.text(self.bounds, self.label, 13.0F, color); };
+        label.on_paint = [color = theme.muted, control_style](Widget const& self, DrawList& out) {
+            out.text(self.bounds, self.label, control_style, color);
+        };
     }
     prior = {};
     float next_y = -offset_;
@@ -212,12 +229,14 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
                 auto& heading = list.add(control_widget(entry.id + ".section", Role::Label,
                                                         {.x = 5.F, .y = next_y, .width = body.width - 18.F, .height = heading_height},
                                                         std::wstring(prior)));
-                heading.on_paint = [theme](Widget const& self, DrawList& out) { out.text(self.bounds, self.label, 12.F, theme.accent); };
+                heading.on_paint = [theme, caption_style](Widget const& self, DrawList& out) {
+                    out.text(self.bounds, self.label, caption_style, theme.accent);
+                };
             }
             next_y += heading_height;
         }
         auto const y = next_y;
-        auto const height = item_height(entry);
+        auto const height = item_height(entry, ui_style);
         next_y += height;
         if (y >= shown) {
             break;
@@ -238,8 +257,9 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
                                        (entry.starred ? L"Unstar " : L"Star ") + entry.label);
             bind_button(star, [this, id = entry.id] {
                 auto item = std::ranges::find(entries_, id, &MenuItem::id);
-                if (item == entries_.end() || !item->set_starred)
+                if (item == entries_.end() || !item->set_starred) {
                     return;
+                }
                 item->starred = !item->starred;
                 auto       notify = item->set_starred;
                 bool const starred = item->starred;
@@ -248,10 +268,11 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
                 notify(starred);
                 invalidate_();
             });
-            star.on_paint = [theme, starred = entry.starred](Widget const& self, DrawList& out) {
-                if (self.focused || self.hovered)
+            star.on_paint = [theme, star_style, starred = entry.starred](Widget const& self, DrawList& out) {
+                if (self.focused || self.hovered) {
                     out.rectangle(self.bounds, theme.selection, 5.F, theme.accent);
-                out.text(self.bounds, starred ? L"\u2605" : L"\u2606", 16.F, starred ? theme.accent : theme.muted);
+                }
+                out.text(self.bounds, starred ? L"\u2605" : L"\u2606", star_style, starred ? theme.accent : theme.muted);
             };
             list.add(std::move(star));
         }
@@ -277,12 +298,11 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
         if (style_entry) {
             style_entry(row, entry);
         } else {
-            row.on_paint = [theme](Widget const& item, DrawList& out) {
+            row.on_paint = [theme, body_style](Widget const& item, DrawList& out) {
                 if (item.focused || item.hovered) {
                     out.rectangle(item.bounds, theme.selection, 6.0F, item.focused ? theme.accent : theme.border);
                 }
-                out.text(item.bounds, item.label, theme.font_size, item.enabled ? theme.text : theme.muted, false, Font::Interface,
-                         TextOverflow::Ellipsis);
+                out.text(item.bounds, item.label, body_style, item.enabled ? theme.text : theme.muted, TextOverflow::Ellipsis);
             };
         }
         list.add(std::move(row));
@@ -295,17 +315,20 @@ bool PopupMenu::navigate(std::uint32_t key) {
         MenuItem const* entry;
         float           top;
     };
+    auto const&        ui_style = controls_.style();
+    float const        heading_height = menu_heading_height(ui_style);
     std::vector<Match> enabled;
     std::wstring_view  prior;
     float              top = 0.0F;
     for (auto const& entry : entries_) {
         if (matches(entry)) {
-            if (begins_section(entry, prior))
+            if (begins_section(entry, prior)) {
                 top += heading_height;
+            }
             if (entry.enabled) {
                 enabled.push_back({&entry, top});
             }
-            top += item_height(entry);
+            top += item_height(entry, ui_style);
         }
     }
     if (enabled.empty()) {
@@ -326,7 +349,7 @@ bool PopupMenu::navigate(std::uint32_t key) {
     auto const  chosen = enabled[index];
     auto const* list = tree_.find("menu.items");
     auto const  visible_height = list ? list->bounds.height : maximum_list_height;
-    auto const  first_visible = chosen.top + std::min(0.0F, item_height(*chosen.entry) - visible_height);
+    auto const  first_visible = chosen.top + std::min(0.0F, item_height(*chosen.entry, ui_style) - visible_height);
     offset_ = std::clamp(offset_, std::max(0.0F, first_visible), chosen.top);
     pending_focus_ = chosen.entry->id;
     invalidate_();

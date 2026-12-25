@@ -59,6 +59,10 @@ Widget& add_modal_dialog(Widget& root, std::string id, Rect viewport, Rect dialo
     return root.add(std::move(item));
 }
 
+Widget& add_modal_dialog(Widget& root, std::string id, Rect viewport, Rect dialog, std::wstring title, UiStyle const& style) {
+    return add_modal_dialog(root, std::move(id), viewport, dialog, std::move(title), style.theme);
+}
+
 void bind_disclosure(Widget& widget, std::function<void(bool)> expand) {
     bind_disclosure(widget, widget.value == L"Expanded", std::move(expand));
 }

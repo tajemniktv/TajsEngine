@@ -183,12 +183,16 @@ struct Workspace::State {
     static void surface(ui::DrawList& out, Box b, Color color, bool outline = false);
     static void draw_icon(ui::DrawList& out, Box b, Icon icon, Color color = text, float size = 16);
     void style_button(Item& item, Icon icon, bool active = false, bool icon_only = false, bool quiet = false, bool dropdown = false);
-    static void caption(ui::DrawList& out, Box b, std::wstring_view value, Color color = text, bool heading = false,
+    static void caption(ui::DrawList& out, Box b, std::wstring_view value, ui::StyleRef const& style, Color color = text,
                         ui::TextOverflow overflow = ui::TextOverflow::Ellipsis);
     static std::string key(std::string_view group, std::size_t id);
     static Item& region(Item& parent, std::string id, ui::Role role, Box b, std::wstring name = {}, Color color = panel);
-    static Item& label(Item& parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false,
-                       ui::TextOverflow overflow = ui::TextOverflow::Ellipsis);
+    Item& label(Item& parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false,
+                ui::TextOverflow overflow = ui::TextOverflow::Ellipsis);
+    Item& label_role(Item& parent, std::string id, Box b, std::wstring value, ui::TextRole role, Color color = text,
+                     ui::TextOverflow overflow = ui::TextOverflow::Ellipsis);
+    void refresh_ui_style(bool force = false);
+    [[nodiscard]] WorkspaceChromeMetrics chrome_metrics() const noexcept;
     Item& button(Item& parent, std::string id, Box b, std::wstring title, std::function<void()> activate, bool enabled = true,
                  bool active = false, ui::Role role = ui::Role::Button, std::wstring value = {});
     Item& command(Item& parent, Box b, std::wstring title, Action action, bool enabled = true, bool active = false);
@@ -321,6 +325,10 @@ struct Workspace::State {
     void flush_edit();
 
     platform::Window&                                             window;
+    ui::TypographyProfile                                         typography_profile;
+    std::shared_ptr<ui::UiStyle const>                            ui_style;
+    std::uint64_t                                                 style_generation = 0;
+    float                                                         style_system_scale = 1.F;
     ui::Tree                                                      tree;
     ui::Controls                                                  controls;
     ui::DrawList                                                  draws;
@@ -331,7 +339,7 @@ struct Workspace::State {
     WorkspaceLayout                                               regions_;
     WorkspacePreferences                                          layout;
     WorkspaceCommandSink                                          command_sink;
-    float                                                         width = 0, height = 0;
+    float                                                         width = 0, height = 0, dpi_scale = 1.F;
     bool                                                          rebuild = true, repaint = true, present_dirty = true;
     bool                                                          focus_viewport = false;
     std::optional<DockPanel>                                      detached_panel;

@@ -26,6 +26,7 @@ struct PointerEvent {
 
 class Window {
 public:
+    static constexpr UINT text_scale_message = WM_APP + 72;
     enum class Style { Decorated, Borderless };
     explicit Window(HMENU menu, HWND owner = nullptr, std::optional<SIZE> initial_client_pixels = std::nullopt,
                     Style style = Style::Decorated);
@@ -68,6 +69,11 @@ public:
     [[nodiscard]] bool poll(bool preserve_quit = false) const;
     bool take_key(unsigned key, bool shifted = false);
     bool take_redraw();
+    bool take_font_changed() noexcept;
+    bool take_text_scale_changed() noexcept;
+    void refresh_ime_candidate() const;
+    [[nodiscard]] static float system_text_scale() noexcept;
+    [[nodiscard]] static bool system_text_scale_available() noexcept;
     [[nodiscard]] bool down(int key) const;
     [[nodiscard]] bool mouse_look_active() const { return looking_; }
     POINT take_mouse_delta();
@@ -137,6 +143,8 @@ private:
     bool                               track_mouse_ = false;
     bool                               scene_focused_ = true;
     bool                               redraw_ = true;
+    bool                               font_changed_ = false;
+    bool                               text_scale_changed_ = false;
     bool                               ime_composing_ = false;
     core::Cursor                       ui_cursor_ = core::Cursor::Arrow;
     wchar_t                            lead_surrogate_ = 0;

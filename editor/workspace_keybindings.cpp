@@ -66,25 +66,26 @@ void Workspace::State::build_keybind_preferences(Item& shell, Box bounds) {
             results.push_back(&command);
         }
     }
-    float const row = compact ? 62.F : 33.F;
+    float const row_h = ui_style->control_height();
+    float const row = compact ? row_h * 2.F + 6.F : row_h + 5.F;
     auto const  h = std::max(0.F, bounds.height - (compact ? 174.F : 142.F));
     auto const  extent = row * static_cast<float>(results.size());
     auto&       list = scroll(shell, "keybinds.actions", {16.F, 81.F, w - 12.F, h}, L"Editor shortcuts", form.keybind_scroll, extent);
     if (results.empty()) {
-        label(list, "keybinds.empty", {0.F, 0.F, w - 16.F, 30.F}, L"No matching actions", muted);
+        label(list, "keybinds.empty", {0.F, 0.F, w - 16.F, row_h + 2.F}, L"No matching actions", muted);
     }
     auto const shown = ui::visible_items(results.size(), row, form.keybind_scroll, h);
     for (auto index = shown.begin; index < shown.end; ++index) {
         auto const& command = *results[index];
         auto const  id = "keybind." + std::string(command.id);
         float const top = static_cast<float>(index) * row - form.keybind_scroll;
-        float const y = compact ? top + 29.F : top;
+        float const y = compact ? top + row_h + 1.F : top;
         auto const  name = std::wstring(command.label) + L" · " + std::wstring(shortcut_scope_name(command.scope));
-        label(list, id + ".name", {0.F, top, std::max(0.F, w - (compact ? 125.F : 344.F)), 28.F}, name);
-        label(list, id + ".default", {w - (compact ? 120.F : 340.F), top, 101.F, 28.F}, L"Default " + chord_label(command.shortcut));
+        label(list, id + ".name", {0.F, top, std::max(0.F, w - (compact ? 125.F : 344.F)), row_h}, name);
+        label(list, id + ".default", {w - (compact ? 120.F : 340.F), top, 101.F, row_h}, L"Default " + chord_label(command.shortcut));
         auto const capturing = form.capture_keybind == command.action;
         auto&      current = button(
-            list, id + ".capture", {w - 230.F, y, 105.F, 28.F},
+            list, id + ".capture", {w - 230.F, y, 105.F, row_h},
             capturing ? L"Press keys…" : chord_label(effective_shortcut(command, form.editor.keybindings)),
             [this, action = command.action, button_id = id + ".capture"] {
                 preferences_view->error.clear();
@@ -94,14 +95,14 @@ void Workspace::State::build_keybind_preferences(Item& shell, Box bounds) {
             },
             true, capturing);
         current.semantics.help = L"Change shortcut for " + std::wstring(command.label);
-        button(list, id + ".clear", {w - 120.F, y, 49.F, 28.F}, L"Clear", [this, action = command.action] {
+        button(list, id + ".clear", {w - 120.F, y, 49.F, row_h}, L"Clear", [this, action = command.action] {
             preferences_view->editor.keybindings.insert_or_assign(action, std::nullopt);
             preferences_view->capture_keybind.reset();
             preferences_view->error.clear();
             request();
         });
         button(
-            list, id + ".reset", {w - 66.F, y, 48.F, 28.F}, L"Reset",
+            list, id + ".reset", {w - 66.F, y, 48.F, row_h}, L"Reset",
             [this, action = command.action] {
                 auto&       view = *preferences_view;
                 auto const* command = command_descriptor(action);

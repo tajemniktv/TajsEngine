@@ -52,9 +52,8 @@ bool SoftwareCompositor::paint(HDC dc, RECT client, float dpi_scale, DrawList co
                 throw std::invalid_argument("Software UI composition does not support image bindings.");
             }
             auto const& bounds = command.bounds;
-            auto const layout = command.type == DrawType::Text ? text_layout(command.text, {bounds.width, bounds.height}, command.font_size,
-                                                                             command.semibold, command.font, command.text_overflow)
-                                                               : nullptr;
+            auto const  layout =
+                command.type == DrawType::Text ? text_layout(command.text, {bounds.width, bounds.height}, command.text_request) : nullptr;
             target_->PushAxisAlignedClip(rect(command.clip), D2D1_ANTIALIAS_MODE_ALIASED);
             if (layout) {
                 brush_->SetColor(color(command.color));

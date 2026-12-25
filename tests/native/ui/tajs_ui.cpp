@@ -42,7 +42,9 @@ void draw_list() {
     list.push_clip({50, 60, 90, 80});
     list.rectangle({0, 0, 30, 30}, rgb(0xffffff));
     list.image({20, 40, 100, 100}, 42, {0.25f, 0, 0.5f, 1}, rgb(0xffffff), 8);
-    list.text({18, 70, 80, 20}, L"Surface", 14, rgb(0xccaaff), true, Font::Interface, TextOverflow::Ellipsis);
+    RoleOverride const surface_override{.weight = 600U};
+    auto const         surface_style = resolve_text_style(TextRole::Body, {}, nullptr, &surface_override);
+    list.text({18, 70, 80, 20}, L"Surface", surface_style, rgb(0xccaaff), TextOverflow::Ellipsis);
     list.pop_clip();
     const auto stroke = rgb(0xcaaaef, 0.75f);
     list.rectangle({10, 10, 20, 20}, rgb(0xffffff, 0), 9, stroke);
@@ -51,9 +53,9 @@ void draw_list() {
     expect(commands[0].type == DrawType::Image && commands[0].texture == 42 && commands[0].bounds == Rect{20, 40, 100, 100} &&
                commands[0].clip == Rect{50, 60, 60, 50} && commands[0].uv == Rect{0.25f, 0, 0.5f, 1} && commands[0].radius == 8,
            "clip preserves rounded image mapping");
-    expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold &&
-               commands[1].text_overflow == TextOverflow::Ellipsis,
-           "text owns the text run, weight and overflow policy");
+    expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].text_request.style &&
+               commands[1].text_request.style->effective_weight >= 600U && commands[1].text_request.overflow == TextOverflow::Ellipsis,
+           "text owns the text run, resolved style and overflow policy");
     expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
     expect(commands[2].radius == 9 && commands[2].stroke == stroke && commands[2].color.a == 0,
            "a stroke remains visible and independently colored over a transparent fill");
@@ -70,7 +72,9 @@ void draw_list_rejects_invalid_geometry() {
     list.rectangle({nan, 10, 20, 20}, white);
     list.rectangle({maximum, 10, maximum, 20}, white);
     list.image(bounds, 42, {0, 0, infinity, 1});
-    list.text(bounds, L"Invalid size", infinity, white);
+    auto invalid_style = std::make_shared<ResolvedTextStyle>(*resolve_text_style(TextRole::Body));
+    invalid_style->effective_em_dip = infinity;
+    list.text(bounds, L"Invalid size", invalid_style, white);
     list.push_clip({nan, 0, 100, 100});
     list.push_clip(bounds);
     list.rectangle(bounds, white);
@@ -83,14 +87,15 @@ void draw_list_rejects_invalid_geometry() {
 }
 
 void text_editing() {
-    const TextLine proportional(L"Wi", 26);
+    auto const     control_style = resolve_text_style(TextRole::Control);
+    const TextLine proportional(L"Wi", 26, control_style);
     const float    wide = proportional.caret(1).x;
     const float    narrow = proportional.caret(2).x - wide;
     expect(wide > narrow * 2, "DirectWrite resolves proportional caret advances");
     expect(proportional.hit(wide * .8f, 13) == 1, "mouse position hits the trailing half of a wide glyph");
     const auto ranges = proportional.selection(0, 1);
     expect(ranges.size() == 1 && std::abs(ranges[0].width - wide) < 1, "selection follows shaped geometry");
-    const TextLine complex(L"a\u0301\U0001f680z", 26);
+    const TextLine complex(L"a\u0301\U0001f680z", 26, control_style);
     expect(complex.next(0) == 2 && complex.next(2) == 4 && complex.previous(4) == 2,
            "navigation preserves combining marks and surrogate pairs");
     TextEdit draft(L"wide selection");
@@ -106,19 +111,28 @@ void text_editing() {
     expect(draft.restore(true) && draft.text == L"\u65e5\u672c", "one redo reapplies the composed string");
     TextEdit   long_line(L"WWWWWWWWWWWWWWWW");
     const Rect field{0, 0, 60, 26};
-    long_line.reveal(field);
-    expect(long_line.scroll > 0 && long_line.caret_bounds(field).x < field.right(), "single-line scrolling keeps the caret in view");
+    long_line.reveal(field, control_style);
+    expect(long_line.scroll > 0 && long_line.caret_bounds(field, control_style).x < field.right(),
+           "single-line scrolling keeps the caret in view");
 }
 
 void text_layout_rejects_invalid_scale() {
     GlyphAtlas                         atlas;
     std::vector<GlyphAtlas::GlyphQuad> quads;
-    const DrawCommand                  text{
-        .type = DrawType::Text, .bounds = {0, 0, 100, 30}, .clip = {0, 0, 100, 30}, .color = rgb(0xffffff), .text = L"A", .font_size = 14};
-    for (const float invalid : {-1.0f, std::numeric_limits<float>::quiet_NaN(), -1.0f}) {
+    auto const                         valid_style = resolve_text_style(TextRole::Body);
+    const DrawCommand                  text{.type = DrawType::Text,
+                                            .bounds = {0, 0, 100, 30},
+                                            .clip = {0, 0, 100, 30},
+                                            .color = rgb(0xffffff),
+                                            .text = L"A",
+                                            .text_request = {.style = valid_style}};
+    auto const                         before = text_layout_stats();
+    for (const float invalid : {-1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -1.0f}) {
         bool rejected_font_size = false;
         try {
-            text_layout(L"A", {100, 30}, invalid);
+            auto bad = std::make_shared<ResolvedTextStyle>(*valid_style);
+            bad->effective_em_dip = invalid;
+            static_cast<void>(text_layout(L"A", {100, 30}, bad));
         } catch (const std::invalid_argument&) {
             rejected_font_size = true;
         }
@@ -132,6 +146,7 @@ void text_layout_rejects_invalid_scale() {
         }
         expect(rejected_dpi && atlas.glyph_count() == 0, "An invalid DPI cannot populate the glyph cache");
     }
+    expect(text_layout_stats().retained_layouts == before.retained_layouts, "Rejected invalid styles must not enter the layout cache");
     atlas.shape(text, 1.0f, quads);
     expect(quads.size() == 1 && atlas.glyph_count() == 1, "Valid text still populates the glyph cache");
 }
@@ -302,13 +317,14 @@ void splitter_and_grid() {
 }
 
 void text_overflow_and_drag() {
+    auto const              control_style = resolve_text_style(TextRole::Control);
     std::wstring_view const label = L"Project material with a long descriptive name";
-    auto const              clip = measure_text(label, 90.0F, 13.0F, false, TextOverflow::Clip);
-    auto const              wrap = measure_text(label, 90.0F, 13.0F);
+    auto const              clip = measure_text(label, 90.0F, control_style, TextOverflow::Clip);
+    auto const              wrap = measure_text(label, 90.0F, control_style, TextOverflow::Wrap);
     expect(clip.width > 90.0F && wrap.width <= 90.0F && wrap.height > clip.height * 2.0F,
            "wrapped measurement uses its width while editable lines stay single-line");
-    auto const      trimmed = text_layout(label, {90.0F, 22.0F}, 13.0F, false, Font::Interface, TextOverflow::Ellipsis);
-    DWRITE_TRIMMING trimming{};
+    auto const                                  trimmed = text_layout(label, {90.0F, 22.0F}, control_style, TextOverflow::Ellipsis);
+    DWRITE_TRIMMING                             trimming{};
     Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
     expect(SUCCEEDED(trimmed->GetTrimming(&trimming, ellipsis.GetAddressOf())) && ellipsis &&
                trimming.granularity == DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -867,8 +883,9 @@ TEST(UiRetainedCore, InspectorAndComparisonPreserveSemanticValuesAtNarrowWidths)
     Tree             tree;
     auto             root = node("root");
     std::array const fields{InspectionField{"path", L"Location", L"Materials/Exterior/Window"}};
-    property_inspector(root, "details", {0, 0, 180, 26}, {}, fields);
-    comparison_row(root, "quality", {0, 26, 180, 30}, {}, L"Quality", L"Draft", L"Final");
+    auto const       style = default_ui_style();
+    property_inspector(root, "details", {0, 0, 180, property_inspector_height(*style, fields.size())}, *style, fields);
+    comparison_row(root, "quality", {0, property_inspector_height(*style, fields.size()), 180, 30}, *style, L"Quality", L"Draft", L"Final");
     tree.replace(std::move(root));
     tree.arrange({0, 0, 180, 56});
     ASSERT_NE(tree.find("details.path"), nullptr);
@@ -883,11 +900,12 @@ TEST(UiRetainedCore, InspectorAndComparisonPreserveSemanticValuesAtNarrowWidths)
 }
 
 TEST(UiRetainedCore, TaskProgressCancelsOnceAndExposesOnlyKnownRange) {
-    Tree     tree;
-    unsigned requests = 0;
-    auto     build = [&](std::optional<float> fraction) {
+    Tree       tree;
+    unsigned   requests = 0;
+    auto const style = default_ui_style();
+    auto       build = [&](std::optional<float> fraction) {
         auto root = node("root");
-        task_progress(root, "work", {0, 0, 300, 34}, {}, L"Preparing", fraction, [&] { ++requests; }, requests != 0);
+        task_progress(root, "work", {0, 0, 300, 34}, *style, L"Preparing", fraction, [&] { ++requests; }, requests != 0);
         tree.replace(std::move(root));
         tree.arrange({0, 0, 300, 34});
     };
@@ -900,4 +918,259 @@ TEST(UiRetainedCore, TaskProgressCancelsOnceAndExposesOnlyKnownRange) {
     EXPECT_FALSE(tree.find("work")->semantics.range);
     EXPECT_FALSE(tree.perform("work.cancel", Action::Activate));
     EXPECT_EQ(requests, 1U);
+}
+
+TEST(UiRetainedCore, LiveStyleAndDensityChangePreservesActiveEditAndAgreement) {
+    Tree         tree;
+    auto         style = make_shared_ui_style();
+    Controls     controls(tree, style, [](bool) {});
+    std::wstring committed = L"WWWWWWWWWWWWWWWW";
+    int          commits = 0, previews = 0, cancels = 0;
+    auto const   build = [&](std::shared_ptr<UiStyle const> const& active_style) {
+        auto root = node("root");
+        root.style = active_style;
+        auto& field = root.add(node("edit.name", {0, 0, 96, active_style->control_height()}));
+        field.target_id = "entity.1";
+        Controls::EditPolicy policy{};
+        policy.preview = [&](std::wstring_view) { ++previews; };
+        policy.cancel = [&] { ++cancels; };
+        controls.bind_text(
+            field, committed,
+            [&](std::wstring next) {
+                ++commits;
+                committed = std::move(next);
+            },
+            std::move(policy), active_style);
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 200, 80});
+    };
+
+    build(style);
+    ASSERT_TRUE(tree.focus("edit.name"));
+    tree.dispatch({.type = InputType::Text, .text = L"XYZ"});
+    // Start an active IME composition and non-empty selection before switching style and density.
+    tree.dispatch({.type = InputType::CompositionUpdate, .text = L"\u65e5\u672c", .composition_caret = 1});
+    EXPECT_EQ(commits, 0);
+    EXPECT_EQ(cancels, 0);
+    int const previews_before_switch = previews;
+
+    TypographyProfile bigger{};
+    bigger.text_scale = 1.25F;
+    bigger.density = Density::Comfortable;
+    bigger.role_override(TextRole::Control) = RoleOverride{.weight = 600U};
+    auto const style_b = make_shared_ui_style({}, bigger, 1.F);
+    controls.set_style(style_b);
+    build(style_b);
+
+    EXPECT_EQ(commits, 0);
+    EXPECT_EQ(previews, previews_before_switch);
+    EXPECT_EQ(cancels, 0);
+    ASSERT_TRUE(controls.editing("edit.name"));
+    auto const caret_after = controls.text_caret();
+    ASSERT_TRUE(caret_after.has_value());
+    auto const* widget = tree.find("edit.name");
+    ASSERT_NE(widget, nullptr);
+    EXPECT_GE(caret_after->x, widget->bounds.x);
+    EXPECT_LE(caret_after->x, widget->bounds.right());
+    // Commit IME and undo to prove undo history survived the style change.
+    tree.dispatch({.type = InputType::CompositionCommit, .text = L"!"});
+    tree.dispatch({.type = InputType::KeyDown, .key = 'Z', .control = true});
+    controls.flush_edit();
+    EXPECT_EQ(commits, 1);
+    EXPECT_EQ(committed, L"WWWWWWWWWWWWWWWWXYZ");
+}
+
+TEST(UiRetainedCore, RecycledRowTargetIdCancelsEditOnce) {
+    Tree       tree;
+    auto       style = default_ui_style();
+    Controls   controls(tree, style, [](bool) {});
+    int        commits = 0, cancels = 0;
+    auto const build = [&](std::string target, std::wstring value) {
+        auto  root = node("root");
+        auto& row = root.add(node("row.0", {0, 0, 140, 28}));
+        row.target_id = std::move(target);
+        Controls::EditPolicy policy{};
+        policy.cancel = [&] { ++cancels; };
+        controls.bind_text(row, std::move(value), [&](std::wstring) { ++commits; }, std::move(policy));
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 200, 60});
+    };
+    build("entity.1", L"First");
+    ASSERT_TRUE(tree.focus("row.0"));
+    tree.dispatch({.type = InputType::Text, .text = L" edited"});
+    ASSERT_TRUE(controls.editing("row.0"));
+    // Recycle the same widget ID for a different logical entity: edit must cancel once without committing.
+    build("entity.2", L"Second");
+    EXPECT_FALSE(controls.editing("row.0"));
+    EXPECT_EQ(commits, 0);
+    EXPECT_EQ(cancels, 1);
+}
+
+TEST(UiRetainedCore, SyntheticCatalogResolverHandlesMissingAxesAliasesAndFallbacks) {
+    SyntheticCatalogSpec catalog;
+    catalog.generation = 7;
+    catalog.axis_api_available = true;
+    FontFamilyCapability variable;
+    variable.canonical_name = L"VarSans";
+    variable.localized_name = L"VarSans";
+    variable.aliases = {L"VarSans Alias"};
+    variable.has_variations = true;
+    variable.union_axes = {{axis_tag_wght, 100.F, 900.F, 400.F}, {axis_tag_wdth, 75.F, 125.F, 100.F}, {axis_tag_opsz, 8.F, 36.F, 14.F}};
+    variable.faces = {{400U, 5U, false, variable.union_axes}};
+
+    FontFamilyCapability static_segoe;
+    static_segoe.canonical_name = L"Segoe UI";
+    static_segoe.localized_name = L"Segoe UI";
+    static_segoe.has_variations = false;
+    static_segoe.faces = {{400U, 5U, false, {}}, {600U, 5U, false, {}}, {700U, 5U, false, {}}};
+    catalog.families = {variable, static_segoe};
+
+    // 1. Alias match + axis clamping + fixed opsz.
+    TypographyProfile var_profile;
+    var_profile.interface_families = {L"VarSans Alias"};
+    var_profile.width_axis = 60.F; // below 75 -> clamped
+    var_profile.optical = OpticalMode::Fixed;
+    var_profile.fixed_optical_points = 48.F; // above 36 -> clamped
+    var_profile.role_override(TextRole::Control) = RoleOverride{.weight = 375U};
+    auto const resolved_var = resolve_text_style_synthetic(catalog, TextRole::Control, var_profile);
+    EXPECT_EQ(resolved_var->effective_family, L"VarSans");
+    EXPECT_FALSE(resolved_var->used_fallback_family);
+    EXPECT_EQ(resolved_var->effective_weight, 375U);
+    ASSERT_TRUE(resolved_var->fixed_optical_points.has_value());
+    EXPECT_FLOAT_EQ(*resolved_var->fixed_optical_points, 36.F);
+    EXPECT_TRUE(std::ranges::any_of(resolved_var->effective_axes, [](AxisValue a) { return a.tag == axis_tag_wdth && a.value == 75.F; }));
+    EXPECT_TRUE(std::ranges::any_of(
+        resolved_var->adjustments, [](AxisAdjustment adj) { return adj.tag == axis_tag_wdth && adj.kind == AxisAdjustmentKind::Clamped; }));
+
+    // 2. Missing requested family falls back to Segoe UI and never carries SF/custom axes into fallback.
+    TypographyProfile missing_profile;
+    missing_profile.interface_families = {L"Missing Trial Family"};
+    missing_profile.width_axis = 95.F;
+    missing_profile.role_override(TextRole::Control) = RoleOverride{.weight = 375U};
+    auto const resolved_missing = resolve_text_style_synthetic(catalog, TextRole::Control, missing_profile);
+    EXPECT_EQ(resolved_missing->effective_family, L"Segoe UI");
+    EXPECT_TRUE(resolved_missing->used_fallback_family);
+    EXPECT_EQ(resolved_missing->effective_weight, 400U);
+    EXPECT_TRUE(resolved_missing->weight_approximated);
+    EXPECT_TRUE(resolved_missing->effective_axes.empty());
+    EXPECT_TRUE(std::ranges::any_of(resolved_missing->adjustments, [](AxisAdjustment adj) {
+        return adj.tag == axis_tag_wdth && adj.kind == AxisAdjustmentKind::InactiveUnsupported;
+    }));
+
+    // 3. Degraded API (no IDWriteFactory6) still resolves static closest weight safely.
+    catalog.axis_api_available = false;
+    auto const degraded = resolve_text_style_synthetic(catalog, TextRole::Control, var_profile);
+    EXPECT_EQ(degraded->effective_family, L"VarSans");
+    EXPECT_FALSE(degraded->variable_capable);
+    EXPECT_TRUE(degraded->effective_axes.empty());
+
+    // 4. Reject overflowing em product / NaN scale before map lookup.
+    TypographyProfile bad_scale;
+    bad_scale.text_scale = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_THROW(static_cast<void>(resolve_text_style_synthetic(catalog, TextRole::Control, bad_scale)), std::invalid_argument);
+    TypographyProfile huge_scale;
+    huge_scale.text_scale = std::numeric_limits<float>::max();
+    EXPECT_THROW(static_cast<void>(resolve_text_style_synthetic(catalog, TextRole::Control, huge_scale)), std::invalid_argument);
+}
+
+TEST(UiRetainedCore, TextCacheHitsAndMissesFollowStyleAndBoundsDeltas) {
+    auto const         style_standard = make_shared_ui_style({}, {.density = Density::Standard}, 1.F);
+    auto const         style_compact = make_shared_ui_style({}, {.density = Density::Compact}, 1.F);
+    std::wstring const probe = L"Cache delta probe 12345";
+
+    // Prime layout cache once.
+    static_cast<void>(text_layout(probe, {240.F, 28.F}, style_standard->role(TextRole::Control), TextOverflow::Ellipsis));
+    auto const after_prime = text_layout_stats();
+
+    // Density-only change at identical box bounds must hit the exact same natural layout (0 new misses).
+    static_cast<void>(text_layout(probe, {240.F, 28.F}, style_compact->role(TextRole::Control), TextOverflow::Ellipsis));
+    auto const after_density = text_layout_stats();
+    EXPECT_EQ(after_density.misses, after_prime.misses);
+    EXPECT_GT(after_density.hits, after_prime.hits);
+
+    // Pure color change on DrawList::text does not touch layout creation at all.
+    DrawList list;
+    list.text({0, 0, 240, 28}, probe, style_standard->role(TextRole::Control), rgb(0xff0000), TextOverflow::Ellipsis);
+    list.text({0, 0, 240, 28}, probe, style_standard->role(TextRole::Control), rgb(0x00ff00), TextOverflow::Ellipsis);
+    EXPECT_EQ(text_layout_stats().misses, after_density.misses);
+
+    // Scale change produces a new resolved style and misses layout/format cache.
+    auto const style_scaled = make_shared_ui_style({}, {.text_scale = 1.15F}, 1.F);
+    static_cast<void>(text_layout(probe, {240.F, 28.F}, style_scaled->role(TextRole::Control), TextOverflow::Ellipsis));
+    EXPECT_GT(text_layout_stats().misses, after_density.misses);
+}
+
+TEST(UiRetainedCore, WrappedLayoutAndVirtualHighWaterMatchIndependentDirectWriteOracle) {
+    auto const         style = make_shared_ui_style({}, {.text_scale = 1.25F}, 1.F);
+    auto const         role_style = style->role(TextRole::Control);
+    std::wstring const sample = L"Wrapped inspector warning that spans multiple lines at narrow width.";
+    float const        narrow_w = 135.F;
+    auto const         measured = measure_text_metrics(sample, narrow_w, {.style = role_style, .overflow = TextOverflow::Wrap});
+
+    // Independent DirectWrite oracle constructed directly from IDWriteFactory.
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+    ASSERT_TRUE(SUCCEEDED(text_factory().CreateTextFormat(
+        role_style->effective_family.c_str(), nullptr, static_cast<DWRITE_FONT_WEIGHT>(role_style->effective_weight),
+        DWRITE_FONT_STYLE_NORMAL, static_cast<DWRITE_FONT_STRETCH>(role_style->effective_stretch), role_style->effective_em_dip, L"",
+        format.GetAddressOf())));
+    ASSERT_TRUE(SUCCEEDED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)));
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> oracle;
+    ASSERT_TRUE(SUCCEEDED(text_factory().CreateTextLayout(sample.c_str(), static_cast<UINT32>(sample.size()), format.Get(), narrow_w,
+                                                          65536.F, oracle.GetAddressOf())));
+    DWRITE_TEXT_METRICS oracle_metrics{};
+    ASSERT_TRUE(SUCCEEDED(oracle->GetMetrics(&oracle_metrics)));
+    EXPECT_EQ(measured.line_count, oracle_metrics.lineCount);
+    EXPECT_NEAR(measured.height, oracle_metrics.height, 0.5F);
+    EXPECT_GT(measured.line_count, 2U);
+
+    // CollectionView high-water pitch raises and retains pitch when realized rows contain tall fallback scripts.
+    CollectionView              view;
+    float                       offset = 0.F;
+    std::vector<CollectionItem> items;
+    for (int i = 0; i < 30; ++i) {
+        items.push_back({std::format("r.{}", i), i == 2 ? L"\u65e5\u672c\u8a9e \U0001F680" : L"Item", {}});
+    }
+    view.update(std::move(items), 1U, 14.F, 120.F, offset);
+    auto const range = view.visible_fitting(offset, role_style, 6.F);
+    EXPECT_GT(range.end, range.begin);
+    EXPECT_GE(view.pitch(),
+              std::ceil(measure_text(L"\u65e5\u672c\u8a9e \U0001F680", 65536.F, role_style, TextOverflow::Clip).height + 6.F));
+}
+
+TEST(UiRetainedCore, InstalledVariableFontIntegrationWhenAvailable) {
+    auto const families = installed_font_families();
+    auto const it = std::ranges::find_if(families, [](FontFamilyCapability const& family) {
+        auto const* wght = family.find_axis(axis_tag_wght);
+        return family.has_variations && wght && wght->variable();
+    });
+    if (it == families.end()) {
+        GTEST_SKIP() << "No installed DirectWrite variable font with a variable wght axis was found on this host.";
+    }
+    TypographyProfile light_profile{};
+    light_profile.interface_families = {it->canonical_name};
+    light_profile.role_override(TextRole::Body) = RoleOverride{.weight = 350U};
+    TypographyProfile bold_profile{};
+    bold_profile.interface_families = {it->canonical_name};
+    bold_profile.role_override(TextRole::Body) = RoleOverride{.weight = 700U};
+    auto const light = resolve_text_style(TextRole::Body, light_profile);
+    auto const bold = resolve_text_style(TextRole::Body, bold_profile);
+    EXPECT_FALSE(light->used_fallback_family);
+    EXPECT_TRUE(light->variable_capable);
+    auto const light_runs = inspect_text_runs(L"Hamburgefonstiv", {1000.F, 100.F}, {.style = light});
+    auto const bold_runs = inspect_text_runs(L"Hamburgefonstiv", {1000.F, 100.F}, {.style = bold});
+    ASSERT_FALSE(light_runs.empty());
+    ASSERT_FALSE(bold_runs.empty());
+    auto const find_wght = [](ShapedRunInfo const& run) -> std::optional<float> {
+        for (auto const& axis : run.actual_axes) {
+            if (axis.tag == axis_tag_wght) {
+                return axis.value;
+            }
+        }
+        return std::nullopt;
+    };
+    auto const w_light = find_wght(light_runs.front());
+    auto const w_bold = find_wght(bold_runs.front());
+    ASSERT_TRUE(w_light.has_value());
+    ASSERT_TRUE(w_bold.has_value());
+    EXPECT_LT(*w_light, *w_bold);
 }

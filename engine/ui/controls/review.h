@@ -11,7 +11,7 @@
 namespace tajs::ui {
 using ReviewImage = std::shared_ptr<core::RgbaImage const>;
 
-Widget& image_comparison(Widget& parent, std::string id, Rect bounds, Theme const& theme, ReviewImage before, ReviewImage after);
+Widget& image_comparison(Widget& parent, std::string id, Rect bounds, UiStyle const& style, ReviewImage before, ReviewImage after);
 
 struct ReviewOption {
     std::string  value;

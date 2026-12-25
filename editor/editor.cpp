@@ -4537,10 +4537,12 @@ private:
             auto next = draft;
             next.workspace = preferences_.workspace;
             next.floating_panels = preferences_.floating_panels;
-            if (preferences_path_.empty()) {
-                preferences_path_ = editor_preferences_path();
+            if (mode_ != EditorMode::Transient || !preferences_path_.empty()) {
+                if (preferences_path_.empty()) {
+                    preferences_path_ = editor_preferences_path();
+                }
+                save_editor_preferences(preferences_path_, next);
             }
-            save_editor_preferences(preferences_path_, next);
             if (gpu_ && next.streaming_allocation_limit_mib != preferences_.streaming_allocation_limit_mib)
                 gpu_->device.set_streaming_allocation_limit(next.streaming_allocation_limit_bytes());
             if (gpu_) {
@@ -4562,6 +4564,9 @@ private:
     }
 
     void save_preferences() {
+        if (mode_ == EditorMode::Transient && preferences_path_.empty()) {
+            return;
+        }
         try {
             if (preferences_path_.empty()) {
                 preferences_path_ = editor_preferences_path();

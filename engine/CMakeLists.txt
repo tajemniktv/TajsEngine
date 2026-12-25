@@ -244,6 +244,7 @@ add_library(tajs_engine STATIC
         scene/render_settings.cpp
         scene/render_settings_codec.cpp
         scene/diagnostics_settings.cpp
+        ui/typography.cpp
         ui/tajs_ui.cpp
         ui/software_compositor.cpp
         ui/gallery.cpp

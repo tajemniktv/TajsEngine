@@ -297,12 +297,13 @@ void Workspace::State::build_content_folders(Item& dock, Box view) {
     for (auto const& mount : content.mounts()) {
         add(add, mount, 0U);
     }
-    constexpr float row_height = 23.F;
-    auto const      extent = static_cast<float>(rows.size()) * row_height;
-    auto&           offset = content.folder_scroll();
-    auto&           panel = region(dock, "content.folder_panel", Role::Panel, view, L"Folders", header);
-    auto&           engine = button(
-        panel, "content.engine", {3.F, view.height - 29.F, view.width - 6.F, 26.F}, L"Engine Content",
+    float const row_height = ui_style->folder_row_height();
+    float const engine_h = ui_style->inspector_row_height();
+    auto const  extent = static_cast<float>(rows.size()) * row_height;
+    auto&       offset = content.folder_scroll();
+    auto&       panel = region(dock, "content.folder_panel", Role::Panel, view, L"Folders", header);
+    auto&       engine = button(
+        panel, "content.engine", {3.F, view.height - engine_h - 3.F, view.width - 6.F, engine_h}, L"Engine Content",
         [this] {
             content.show_engine_content(true);
             request();
@@ -310,9 +311,9 @@ void Workspace::State::build_content_folders(Item& dock, Box view) {
         true, content.browsing_engine());
     style_button(engine, Icon::Box, content.browsing_engine(), false, true);
     tooltips[engine.id] = L"Read-only primitives, materials and textures";
-    auto& list =
-        scroll(panel, "content.folders", {.x = 3.F, .y = 3.F, .width = view.width - 13.F, .height = std::max(0.F, view.height - 34.F)},
-               L"Folders", offset, extent);
+    auto& list = scroll(panel, "content.folders",
+                        {.x = 3.F, .y = 3.F, .width = view.width - 13.F, .height = std::max(0.F, view.height - engine_h - 8.F)}, L"Folders",
+                        offset, extent);
     list.role = Role::Tree;
     auto const range = visible_items(rows.size(), row_height, offset, list.placement.height);
     for (auto i = range.begin; i < range.end; ++i) {
@@ -358,18 +359,19 @@ void Workspace::State::build_content_navigation(Item& dock, Box view, fs::path c
         auto const  name = path.filename().wstring();
         auto const  count = static_cast<float>(paths.size() - i);
         auto const  maximum = std::max(remaining / count, remaining - (count - 1.F) * 48.F);
-        auto const  size = std::min(maximum, TextLine(name, 13.F).width() + 33.F);
+        auto const  control_style = ui_style->role(TextRole::Control);
+        auto const  size = std::min(maximum, TextLine(name, view.height, control_style).width() + 33.F);
         auto&       crumb = button(
             dock, "content.crumb." + utf8(path.generic_wstring()), {.x = x, .y = view.y, .width = size, .height = view.height}, name,
             [this, path] { navigate_content(path); }, true, path == folder);
-        crumb.on_paint = [has_next = path != folder](Item const& self, DrawList& out) {
+        crumb.on_paint = [has_next = path != folder, control_style](Item const& self, DrawList& out) {
             auto const area = self.bounds;
             auto const trailing = has_next ? std::min(16.F, area.width * .25F) : 0.F;
             if (self.hovered || self.focused) {
                 surface(out, area, selected, self.focused);
             }
             caption(out, {.x = area.x + 3.F, .y = area.y, .width = std::max(0.F, area.width - trailing - 6.F), .height = area.height},
-                    self.label, has_next ? muted : text);
+                    self.label, control_style, has_next ? muted : text);
             if (trailing >= 8.F) {
                 draw_icon(out, {.x = area.right() - trailing, .y = area.y, .width = trailing, .height = area.height}, Icon::ChevronRight,
                           muted, 10.F);
@@ -809,7 +811,9 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                                                                       : Icon::Image;
         auto const path = entry.path;
         auto const asset = entry.kind == ContentEntryKind::Asset ? entry.id : assets::AssetId{};
-        tile.on_paint = [this, grid, selected_path, icon, asset, path](Item const& item, DrawList& out) {
+        auto const label_style = ui_style->role(TextRole::Control);
+        auto const meta_style = ui_style->role(TextRole::Caption);
+        tile.on_paint = [this, grid, selected_path, icon, asset, path, label_style, meta_style](Item const& item, DrawList& out) {
             auto const b = item.bounds;
             bool const target = !content_drop.empty() && content_drop == path;
             if (grid || target || selected_path || item.hovered || item.focused) {
@@ -823,12 +827,15 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                 } else {
                     draw_icon(out, thumbnail, icon, muted, 24.0F);
                 }
-                caption(out, {.x = b.x + 7.0F, .y = thumbnail.bottom(), .width = b.width - 14.0F, .height = 19.0F}, item.label);
-                caption(out, {.x = b.x + 7.0F, .y = b.bottom() - 16.0F, .width = b.width - 14.0F, .height = 14.0F}, item.value, muted);
+                caption(out, {.x = b.x + 7.0F, .y = thumbnail.bottom(), .width = b.width - 14.0F, .height = 19.0F}, item.label,
+                        label_style);
+                caption(out, {.x = b.x + 7.0F, .y = b.bottom() - 16.0F, .width = b.width - 14.0F, .height = 14.0F}, item.value, meta_style,
+                        muted);
             } else {
                 draw_icon(out, {.x = b.x + 3.0F, .y = b.y, .width = 24.0F, .height = b.height}, icon, muted, 15.0F);
-                caption(out, {.x = b.x + 31.0F, .y = b.y, .width = b.width * .72F - 31.0F, .height = b.height}, item.label);
-                caption(out, {.x = b.x + b.width * .72F, .y = b.y, .width = b.width * .28F - 4.0F, .height = b.height}, item.value, muted);
+                caption(out, {.x = b.x + 31.0F, .y = b.y, .width = b.width * .72F - 31.0F, .height = b.height}, item.label, label_style);
+                caption(out, {.x = b.x + b.width * .72F, .y = b.y, .width = b.width * .28F - 4.0F, .height = b.height}, item.value,
+                        label_style, muted);
             }
         };
     }

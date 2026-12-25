@@ -88,6 +88,7 @@ struct D3D12Compositor::Impl {
 
     struct GpuAtlas {
         ComPtr<ID3D12Resource> texture;
+        std::uint64_t          epoch = 0ULL;
         unsigned               generation = 0U;
     };
 
@@ -272,14 +273,25 @@ struct D3D12Compositor::Impl {
         }
     }
 
-    std::vector<ComPtr<ID3D12Resource>> upload_atlas(ID3D12GraphicsCommandList& commands) {
+    std::vector<ComPtr<ID3D12Resource>> upload_atlas(ID3D12GraphicsCommandList& commands, std::span<unsigned const> referenced_pages) {
         auto const cpu_pages = atlas.pages();
         pages.resize(cpu_pages.size());
-        std::vector<ComPtr<ID3D12Resource>> uploads;
-        for (std::size_t i = 0ULL; i < pages.size(); ++i) {
-            auto&       gpu = pages[i];
-            auto const& cpu = cpu_pages[i];
-            if (gpu.generation == cpu.generation) {
+        std::vector<ComPtr<ID3D12Resource>> retained_transients;
+        for (unsigned const page_index : referenced_pages) {
+            if (page_index >= pages.size()) {
+                continue;
+            }
+            auto&       gpu = pages[page_index];
+            auto const& cpu = cpu_pages[page_index];
+            if (gpu.epoch != cpu.epoch) {
+                if (gpu.texture) {
+                    // Allocate fresh GPU backing on page reuse so earlier in-flight submissions can read prior contents undisturbed.
+                    retained_transients.push_back(std::move(gpu.texture));
+                }
+                gpu.epoch = cpu.epoch;
+                gpu.generation = 0U;
+            }
+            if (gpu.generation == cpu.generation && gpu.texture) {
                 continue;
             }
             if (!gpu.texture) {
@@ -287,9 +299,13 @@ struct D3D12Compositor::Impl {
                                                           D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                                           L"TajsUI glyph atlas", graphics::MemorySubsystem::UserInterface);
             }
+            auto const row_count = cpu.bottom;
+            if (row_count == 0U) {
+                gpu.generation = cpu.generation;
+                continue;
+            }
             // Include previously used rows because the current row can gain glyphs
             // without changing the occupied height of the page.
-            auto const                  row_count = cpu.bottom;
             auto const                  data = std::as_bytes(std::span(cpu.coverage).first(row_count * GlyphAtlas::side));
             auto                        upload = device.upload(data);
             D3D12_TEXTURE_COPY_LOCATION source{};
@@ -306,9 +322,9 @@ struct D3D12Compositor::Impl {
             graphics::Device::transition(commands, *gpu.texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
                                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             gpu.generation = cpu.generation;
-            uploads.push_back(std::move(upload));
+            retained_transients.push_back(std::move(upload));
         }
-        return uploads;
+        return retained_transients;
     }
 
     void record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESCRIPTOR_HANDLE dest, unsigned const width, unsigned const height,
@@ -350,9 +366,24 @@ struct D3D12Compositor::Impl {
                  {.r = .10F, .g = .10F, .b = .157F, .a = 1}, 0U, 0U, {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)}, x_scale,
                  y_scale);
         }
+        if (options.layer != CompositionLayer::Scene) {
+            atlas.begin_record();
+        }
         if (images.size() >= descriptors_per_frame) {
             throw std::length_error("Too many TajsUI images in a frame.");
         }
+        std::vector<unsigned> referenced_pages;
+        std::vector<unsigned> page_to_descriptor;
+        auto const            descriptor_for_page = [&](unsigned page_index) {
+            if (page_index >= page_to_descriptor.size()) {
+                page_to_descriptor.resize(static_cast<std::size_t>(page_index) + 1ULL, ~0U);
+            }
+            if (page_to_descriptor[page_index] == ~0U) {
+                page_to_descriptor[page_index] = 1U + static_cast<unsigned>(images.size() + referenced_pages.size());
+                referenced_pages.push_back(page_index);
+            }
+            return page_to_descriptor[page_index];
+        };
         for (auto const& draw : list.commands()) {
             bool const scene_image = draw.type == DrawType::Image && draw.texture == options.scene_texture;
             if (options.layer == CompositionLayer::Scene && !scene_image) {
@@ -365,8 +396,7 @@ struct D3D12Compositor::Impl {
                 }
                 atlas.shape(draw, scale, quads);
                 for (auto const& quad : quads) {
-                    emit(quad.bounds, quad.uv, draw.color, glyph_mode, 1U + static_cast<unsigned>(images.size()) + quad.page, clip, x_scale,
-                         y_scale);
+                    emit(quad.bounds, quad.uv, draw.color, glyph_mode, descriptor_for_page(quad.page), clip, x_scale, y_scale);
                 }
             } else if (draw.type == DrawType::Image) {
                 if (scene_image && options.layer == CompositionLayer::Overlay) {
@@ -423,10 +453,10 @@ struct D3D12Compositor::Impl {
             finish_stats(commands, timer, begin, options, label);
             return;
         }
-        if (1ULL + images.size() + atlas.pages().size() > descriptors_per_frame) {
+        if (1ULL + images.size() + referenced_pages.size() > descriptors_per_frame) {
             throw std::length_error("TajsUI descriptor capacity exceeded.");
         }
-        auto const uploads = upload_atlas(commands);
+        auto const uploads = upload_atlas(commands, referenced_pages);
         auto const data = std::as_bytes(std::span(vertices));
         auto&      vertex_upload = vertex_uploads[slot];
         if (vertex_upload.capacity < data.size()) {
@@ -465,8 +495,12 @@ struct D3D12Compositor::Impl {
                 keep.push_back(image.resource);
             }
         }
-        for (auto const& page : pages) {
-            descriptor(index++, page.texture.Get(), DXGI_FORMAT_R8_UNORM);
+        for (unsigned const page_index : referenced_pages) {
+            auto* page_tex = pages[page_index].texture.Get();
+            descriptor(index++, page_tex, DXGI_FORMAT_R8_UNORM);
+            if (page_tex) {
+                keep.push_back(page_tex);
+            }
         }
         device.retain_upload_targets(keep);
 
@@ -538,6 +572,8 @@ struct D3D12Compositor::Impl {
         ++totals->frames;
         totals->cpu_ms += diagnostics::milliseconds(begin, diagnostics::now());
         totals->atlas_pages = atlas.pages().size();
+        totals->atlas_evictions = atlas.page_evictions();
+        totals->active_faces = atlas.active_faces();
         totals->glyphs = atlas.glyph_count();
         totals->batches = batches.size();
     }
@@ -562,6 +598,8 @@ void D3D12Compositor::record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESC
                              CompositionOptions options) {
     impl_->record(commands, destination, width, height, dpi_scale, draw_list, images, options);
 }
+
+void D3D12Compositor::set_atlas_page_budget(std::size_t max_pages) { impl_->atlas.set_page_budget(max_pages); }
 
 CompositionStats D3D12Compositor::stats() const { return *impl_->totals; }
 void D3D12Compositor::enable_profiling() { impl_->profiling = true; }

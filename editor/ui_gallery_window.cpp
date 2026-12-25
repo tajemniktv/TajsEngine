@@ -48,9 +48,10 @@ public:
         : NativeUiHost(device, owner, owner ? std::optional{SIZE{420, 235 + static_cast<LONG>(window_caption_height)}} : std::nullopt),
           gallery(editor_theme, clipboard(window), owner == nullptr) {
         window.title(title);
-        gallery.set_caption(window_caption_height, [this, name = owner ? std::wstring{} : title](ui::Widget& root) {
-            add_window_caption(root, window, root.placement.width, name);
-        });
+        gallery.set_caption(gallery.style().caption_height(window_caption_height),
+                            [this, name = owner ? std::wstring{} : title](ui::Widget& root) {
+                                add_window_caption(root, window, root.placement.width, name, gallery.style());
+                            });
         bind_ui(
             [this]() -> ui::Tree& {
                 auto const view = client();
@@ -77,6 +78,9 @@ public:
         auto const width = static_cast<unsigned>(size.cx);
         auto const height = static_cast<unsigned>(size.cy);
         auto const dpi = view.dpi;
+        if (sync_platform_typography()) {
+            gallery.invalidate();
+        }
         gallery.resize(view.dips(), dpi);
         bool const redraw = window.take_redraw();
         auto&      tree = gallery.tree();

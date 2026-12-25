@@ -62,6 +62,7 @@ struct InputEvent {
     std::size_t       composition_caret = 0;
     float             wheel_horizontal = 0; // Positive toward the right.
     bool              repeat = false;
+    bool              canceled = false;
 };
 
 } // namespace tajs::core

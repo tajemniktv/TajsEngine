@@ -1,8 +1,10 @@
 #include "engine/ui/tajs_ui.h"
+#include "engine/ui/text_layout.h"
 
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <mutex>
 #include <ranges>
 #include <utility>
 #include <sstream>
@@ -323,6 +325,9 @@ void arrange_widget(Widget& widget, Rect bounds) {
             arrange_docked(widget, bounds, children);
             break;
     }
+    if (widget.on_arrange) {
+        widget.on_arrange(widget);
+    }
 }
 
 void draw_widget(Widget const& widget, DrawList& list) {
@@ -461,7 +466,8 @@ void inspect_widget(Widget const& widget, std::string_view parent, Rect clip, bo
                           .enabled = enabled,
                           .focused = widget.focused,
                           .actions = std::move(actions),
-                          .capabilities = std::move(capabilities)});
+                          .capabilities = std::move(capabilities),
+                          .target_id = widget.target_id});
         parent = widget.id;
     }
     auto const append_virtual = [&](VirtualItems position) {
@@ -587,19 +593,128 @@ void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color, float
     }
 }
 
-void DrawList::text(Rect bounds, std::wstring_view const text, float const size, Color color, bool const semibold, Font font,
-                    TextOverflow overflow) {
-    if (!text.empty() && std::isfinite(size) && size > 0.0F && visible(bounds, color)) {
+void DrawList::text(Rect bounds, std::wstring_view const text, StyleRef style, Color color, TextOverflow overflow) {
+    this->text(bounds, text, TextRequest{.style = std::move(style), .overflow = overflow}, color);
+}
+
+void DrawList::text(Rect bounds, std::wstring_view const text, TextRequest request, Color color) {
+    if (!text.empty() && request.style && std::isfinite(request.style->effective_em_dip) && request.style->effective_em_dip > 0.0F &&
+        visible(bounds, color)) {
         commands_.push_back({.type = DrawType::Text,
                              .bounds = bounds,
                              .clip = clip(),
                              .color = color,
                              .text = std::wstring(text),
-                             .font_size = size,
-                             .semibold = semibold,
-                             .font = font,
-                             .text_overflow = overflow});
+                             .text_request = std::move(request)});
     }
+}
+
+void DrawList::symbol(Rect bounds, wchar_t const codepoint, float const token_em_dip, Color color, std::wstring_view const fallback_label) {
+    if (codepoint == L'\0' || !std::isfinite(token_em_dip) || token_em_dip <= 0.0F || !visible(bounds, color)) {
+        return;
+    }
+    auto const resolved = resolve_symbol_glyph(codepoint, token_em_dip, true);
+    if (resolved.has_glyph && resolved.style) {
+        this->text(bounds, std::wstring_view(&codepoint, 1ULL), resolved.style, color, TextOverflow::Clip);
+        return;
+    }
+    // Never send private-use icon code points through an interface text font.
+    if (!fallback_label.empty()) {
+        this->text(bounds, fallback_label, resolve_text_style(TextRole::Caption), color, TextOverflow::Ellipsis);
+        return;
+    }
+    float const side = std::max(4.F, std::min({token_em_dip * .65F, bounds.width * .6F, bounds.height * .6F}));
+    Rect const  glyph_box{bounds.x + (bounds.width - side) * .5F, bounds.y + (bounds.height - side) * .5F, side, side};
+    switch (static_cast<unsigned>(codepoint)) {
+        case 0xe710U: { // Plus
+            float const t = std::max(1.2F, side * .16F);
+            rectangle({glyph_box.x, glyph_box.y + (side - t) * .5F, side, t}, color);
+            rectangle({glyph_box.x + (side - t) * .5F, glyph_box.y, t, side}, color);
+            break;
+        }
+        case 0xe8bbU: { // Close
+            float const t = std::max(1.2F, side * .2F);
+            rectangle({glyph_box.x + side * .15F, glyph_box.y + (side - t) * .5F, side * .7F, t}, color);
+            break;
+        }
+        case 0xe70dU:   // ChevronDown
+        case 0xe76cU: { // ChevronRight
+            float const dot = std::max(2.F, side * .36F);
+            rectangle({bounds.x + (bounds.width - dot) * .5F, bounds.y + (bounds.height - dot) * .5F, dot, dot}, color, dot * .5F);
+            break;
+        }
+        default:
+            rectangle(glyph_box, Color{.r = color.r, .g = color.g, .b = color.b, .a = color.a * .22F}, 2.F, color);
+            break;
+    }
+}
+
+StyleRef UiStyle::icon(float token_em_dip, bool center) const { return resolve_icon_style(token_em_dip, center, profile); }
+
+StyleRef UiStyle::override_role(TextRole r, RoleOverride const& over) const {
+    return resolve_text_style(r, profile, nullptr, &over, system_scale);
+}
+
+Rect UiStyle::field_interior(Rect bounds) const noexcept {
+    float const inset_x = metrics.field_inset_x;
+    return {.x = bounds.x + inset_x, .y = bounds.y, .width = std::max(0.0F, bounds.width - 2.0F * inset_x), .height = bounds.height};
+}
+
+float UiStyle::control_height() const noexcept {
+    float const text_env = std::ceil(line_height(TextRole::Control) + 2.0F * (metrics.min_padding_y + 1.0F));
+    return std::max({metrics.control_pitch, metrics.input_floor, text_env});
+}
+
+float UiStyle::inspector_row_height() const noexcept {
+    float const text_env = std::ceil(line_height(TextRole::Control) + 2.0F * metrics.min_padding_y);
+    return std::max({metrics.inspector_pitch, metrics.input_floor, text_env});
+}
+
+float UiStyle::folder_row_height() const noexcept {
+    float const text_env = std::ceil(line_height(TextRole::Control) + 2.0F * metrics.min_padding_y - 1.0F);
+    return std::max({metrics.folder_pitch, metrics.input_floor, text_env});
+}
+
+float UiStyle::caption_height(float nominal) const noexcept {
+    float const title_env = std::ceil(line_height(TextRole::Title) + 2.0F * (metrics.min_padding_y + 4.0F));
+    return std::max({nominal, control_height() + 12.0F, title_env});
+}
+
+UiStyle make_ui_style(Theme const& theme, TypographyProfile const& profile, std::optional<float> explicit_system_scale) {
+    UiStyle out;
+    out.theme = theme;
+    out.profile = profile;
+    out.density = profile.density;
+    out.metrics = density_metrics(profile.density);
+    out.metrics.input_floor = std::max(0.0F, profile.input_target_floor);
+    out.system_scale = explicit_system_scale.value_or(system_text_scale());
+    for (std::size_t i = 0ULL; i < text_role_count; ++i) {
+        auto const r = static_cast<TextRole>(i);
+        out.roles[i] = resolve_text_style(r, profile, nullptr, nullptr, out.system_scale);
+        out.line_heights[i] = role_line_height(out.roles[i]);
+    }
+    return out;
+}
+
+std::shared_ptr<UiStyle const> make_shared_ui_style(Theme const& theme, TypographyProfile const& profile,
+                                                    std::optional<float> explicit_system_scale) {
+    return std::make_shared<UiStyle const>(make_ui_style(theme, profile, explicit_system_scale));
+}
+
+std::shared_ptr<UiStyle const> default_ui_style() {
+    static std::mutex                     mutex;
+    static std::uint64_t                  cached_gen = 0;
+    static float                          cached_sys_scale = 0.F;
+    static std::shared_ptr<UiStyle const> cached;
+    auto const                            gen = font_catalog_generation();
+    auto const                            sys = system_text_scale();
+    std::scoped_lock const                lock(mutex);
+    if (!cached || cached_gen != gen || cached_sys_scale != sys) {
+        cached = make_shared_ui_style({}, {}, sys);
+        cached_gen = gen;
+        cached_sys_scale = sys;
+    }
+    return cached;
 }
 
 Widget& Widget::add(Widget child) { return *children.emplace_back(std::make_unique<Widget>(std::move(child))); }
@@ -610,23 +725,44 @@ void Tree::replace(Widget root) {
     Route route;
     auto* scope = focus_scope(root);
     auto  eligible = [&] { return !scope || std::ranges::contains(route, scope); };
-    if (!capture_id_.empty() && (!find_route(root, capture_id_, route) || !eligible())) {
-        cancel();
+    auto  compatible = [](Widget const* previous, Widget const* next) {
+        if (!previous || !next) {
+            return true;
+        }
+        if (!previous->target_id.empty() || !next->target_id.empty()) {
+            return previous->target_id == next->target_id && previous->role == next->role;
+        }
+        return previous->role == next->role || previous->role == Role::None || next->role == Role::None;
+    };
+    if (!capture_id_.empty()) {
+        auto const* old_captured = captured();
+        if (!find_route(root, capture_id_, route) || !eligible() || !compatible(old_captured, route.back())) {
+            cancel();
+        }
     }
     route.clear();
     std::string fallback;
-    if (!focus_id_.empty() && (!find_route(root, focus_id_, route) || !route.back()->focusable || !eligible())) {
-        auto previous = Route{};
-        if (find_route(root_, focus_id_, previous)) {
-            for (auto* ancestor : previous | std::views::reverse | std::views::drop(1)) {
-                route.clear();
-                if (find_route(root, ancestor->id, route) && route.back()->focusable && eligible()) {
-                    fallback = ancestor->id;
-                    break;
+    if (!focus_id_.empty()) {
+        auto* old_focused = focused();
+        if (!find_route(root, focus_id_, route) || !route.back()->focusable || !eligible() || !compatible(old_focused, route.back())) {
+            auto previous = Route{};
+            if (find_route(root_, focus_id_, previous)) {
+                for (auto* ancestor : previous | std::views::reverse | std::views::drop(1)) {
+                    route.clear();
+                    if (find_route(root, ancestor->id, route) && route.back()->focusable && eligible() &&
+                        compatible(ancestor, route.back())) {
+                        fallback = ancestor->id;
+                        break;
+                    }
                 }
             }
+            if (old_focused) {
+                old_focused->focused = false;
+                send(old_focused, {.type = InputType::FocusLost, .canceled = true});
+            }
+            focus_id_.clear();
+            invalidate(Dirty::Paint);
         }
-        focus({});
     }
     route.clear();
     if (!hover_id_.empty() && !find_route(root, hover_id_, route)) {

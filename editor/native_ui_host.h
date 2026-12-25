@@ -30,6 +30,7 @@ public:
                  platform::Window::Handler handler = {});
     void use_window_chrome();
     void publish_ui(ui::Tree const& tree);
+    bool sync_platform_typography();
     [[nodiscard]] UiClient client() const;
     [[nodiscard]] ui::Point dip_point(POINT point) const;
     [[nodiscard]] static ui::Controls::Clipboard clipboard(platform::Window& window);

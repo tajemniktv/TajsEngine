@@ -6,12 +6,13 @@ namespace tajs::ui {
 class Gallery;
 
 struct GalleryStory {
-    std::string                            id;
-    std::wstring                           title;
-    std::wstring                           coverage;
-    float                                  minimum_height = 0.F;
-    std::function<void(Gallery&, Widget&)> build;
-    std::function<void(Gallery&, Widget&)> overlay{};
+    std::string                                      id;
+    std::wstring                                     title;
+    std::wstring                                     coverage;
+    float                                            minimum_height = 0.F;
+    std::function<void(Gallery&, Widget&)>           build;
+    std::function<void(Gallery&, Widget&)>           overlay{};
+    std::function<bool(Gallery&, InputEvent const&)> shortcut{};
 };
 
 // The catalog and retained demo tree are independent of the window and renderer.
@@ -37,13 +38,17 @@ public:
     [[nodiscard]] DrawList const& draw();
     [[nodiscard]] Controls& controls() { return controls_; }
     [[nodiscard]] PopupMenu& menu() { return menu_; }
+    [[nodiscard]] UiStyle const& style() const { return controls_.style(); }
+    [[nodiscard]] std::shared_ptr<UiStyle const> const& shared_style() const { return controls_.shared_style(); }
     [[nodiscard]] Theme const& theme() const { return controls_.theme(); }
     [[nodiscard]] Size viewport() const { return viewport_; }
     [[nodiscard]] float dpi() const { return dpi_; }
 
-    Widget& label(Widget& parent, std::string id, Rect area, std::wstring text, bool heading = false) const;
+    Widget& label(Widget& parent, std::string id, Rect area, std::wstring text, bool heading = false,
+                  std::shared_ptr<UiStyle const> style_override = nullptr) const;
     Widget& button(Widget& parent, std::string id, Rect area, std::wstring title, std::function<void()> invoke, ButtonStyle style = {},
-                   bool enabled = true, Role role = Role::Button, std::wstring value = {}) const;
+                   bool enabled = true, Role role = Role::Button, std::wstring value = {},
+                   std::shared_ptr<UiStyle const> style_override = nullptr) const;
 
 private:
     void arrange();

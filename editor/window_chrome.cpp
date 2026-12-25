@@ -26,16 +26,16 @@ CaptionButtons caption_buttons(platform::Window const& window) {
             .minimize = system_menu && (style & WS_MINIMIZEBOX) != 0 && !GetWindow(window.handle(), GW_OWNER)};
 }
 
-void add_button(ui::Widget& caption, std::string id, float x, std::wstring label, wchar_t glyph, std::function<void()> invoke,
+void add_button(ui::Widget& caption, std::string id, float x, float height, std::wstring label, wchar_t glyph, std::function<void()> invoke,
                 bool close = false) {
-    auto button = ui::control_widget(std::move(id), ui::Role::Button, {x, 0.F, button_width, window_caption_height}, std::move(label));
+    auto button = ui::control_widget(std::move(id), ui::Role::Button, {x, 0.F, button_width, height}, std::move(label));
     ui::bind_button(button, std::move(invoke));
     button.on_paint = [glyph, close](ui::Widget const& self, ui::DrawList& out) {
         if (self.hovered || self.focused) {
             auto const fill = close && self.hovered ? ui::rgb(0x9b3447U) : self.captured ? editor_theme.field : editor_theme.selection;
             out.rectangle(self.bounds, fill, 0.F, self.focused ? editor_theme.focus : ui::Color{.a = 0.F});
         }
-        out.text(self.bounds, std::wstring_view(&glyph, 1), 16.F, editor_theme.text, false, ui::Font::Symbol);
+        out.symbol(self.bounds, glyph, 16.F, editor_theme.text);
     };
     caption.add(std::move(button));
 }
@@ -52,8 +52,10 @@ float window_caption_buttons_width(platform::Window const& window) {
     return button_width * static_cast<float>(buttons.close + buttons.maximize + buttons.minimize);
 }
 
-ui::Widget& add_window_caption(ui::Widget& root, platform::Window& window, float width, std::wstring name, float title_limit) {
-    auto& caption = root.add(ui::control_widget(caption_id, ui::Role::Group, {0.F, 0.F, width, window_caption_height}, L"Title bar"));
+ui::Widget& add_window_caption(ui::Widget& root, platform::Window& window, float width, std::wstring name, ui::UiStyle const& style,
+                               float title_limit) {
+    float const height = style.caption_height(window_caption_height);
+    auto&       caption = root.add(ui::control_widget(caption_id, ui::Role::Group, {0.F, 0.F, width, height}, L"Title bar"));
     caption.block_input = true;
     caption.on_paint = [](ui::Widget const& self, ui::DrawList& out) {
         auto const bounds = self.bounds;
@@ -62,14 +64,17 @@ ui::Widget& add_window_caption(ui::Widget& root, platform::Window& window, float
     };
     if (!name.empty()) {
         auto const title_width = std::clamp(width - window_caption_buttons_width(window) - 16.F, 0.F, title_limit);
-        auto brand = ui::control_widget("title.brand", ui::Role::Label, {16.F, 0.F, title_width, window_caption_height}, std::move(name));
-        brand.on_paint = [](ui::Widget const& self, ui::DrawList& out) {
+        auto       brand = ui::control_widget("title.brand", ui::Role::Label, {16.F, 0.F, title_width, height}, std::move(name));
+        auto const mark_style = style.override_role(ui::TextRole::Title, {.em_dip = 16.F});
+        auto const title_style = style.override_role(ui::TextRole::Title, {.em_dip = 17.F});
+        brand.text_style = title_style;
+        brand.on_paint = [mark_style, title_style](ui::Widget const& self, ui::DrawList& out) {
             auto const     bounds = self.bounds;
-            ui::Rect const icon{bounds.x, bounds.y + 9.F, 26.F, 26.F};
+            ui::Rect const icon{bounds.x, bounds.y + (bounds.height - 26.F) * .5F, 26.F, 26.F};
             out.rectangle(icon, editor_theme.selection, 6.F, ui::rgb(0x745491U));
-            out.text({icon.x + 8.F, icon.y, 15.F, icon.height}, L"T", 16.F, editor_theme.text, true);
-            out.text({bounds.x + 36.F, bounds.y, bounds.width - 36.F, bounds.height}, self.label, 17.F, editor_theme.text, true,
-                     ui::Font::Interface, ui::TextOverflow::Ellipsis);
+            out.text(icon, L"T", ui::TextRequest{.style = mark_style, .text_align = ui::TextAlign::Center}, editor_theme.text);
+            out.text({bounds.x + 36.F, bounds.y, bounds.width - 36.F, bounds.height}, self.label, title_style, editor_theme.text,
+                     ui::TextOverflow::Ellipsis);
         };
         caption.add(std::move(brand));
     }
@@ -77,18 +82,19 @@ ui::Widget& add_window_caption(ui::Widget& root, platform::Window& window, float
     auto const buttons = caption_buttons(window);
     auto       x = width - window_caption_buttons_width(window);
     if (buttons.minimize) {
-        add_button(caption, "title.minimize", x, L"Minimize window", L'\uE921',
+        add_button(caption, "title.minimize", x, height, L"Minimize window", L'\uE921',
                    [&window] { post_caption_command(window, WM_SYSCOMMAND, SC_MINIMIZE); });
         x += button_width;
     }
     if (buttons.maximize) {
         bool const maximized = IsZoomed(window.handle()) != FALSE;
-        add_button(caption, maximize_id, x, maximized ? L"Restore window" : L"Maximize window", maximized ? L'\uE923' : L'\uE922',
+        add_button(caption, maximize_id, x, height, maximized ? L"Restore window" : L"Maximize window", maximized ? L'\uE923' : L'\uE922',
                    [&window] { post_caption_command(window, WM_SYSCOMMAND, IsZoomed(window.handle()) ? SC_RESTORE : SC_MAXIMIZE); });
         x += button_width;
     }
     if (buttons.close) {
-        add_button(caption, "title.close", x, L"Close window", L'\uE8BB', [&window] { post_caption_command(window, WM_CLOSE); }, true);
+        add_button(
+            caption, "title.close", x, height, L"Close window", L'\uE8BB', [&window] { post_caption_command(window, WM_CLOSE); }, true);
     }
     return caption;
 }

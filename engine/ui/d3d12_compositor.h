@@ -36,7 +36,9 @@ struct CompositionOptions {
 struct CompositionStats {
     std::uint64_t frames = 0;
     std::uint64_t gpu_samples = 0;
+    std::uint64_t atlas_evictions = 0;
     std::size_t   atlas_pages = 0;
+    std::size_t   active_faces = 0;
     std::size_t   glyphs = 0;
     std::size_t   batches = 0;
     double        cpu_ms = 0;
@@ -54,6 +56,7 @@ public:
 
     void record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESCRIPTOR_HANDLE destination, unsigned width, unsigned height,
                 float dpi_scale, DrawList const& draw_list, std::span<ImageBinding const> images, CompositionOptions options = {});
+    void set_atlas_page_budget(std::size_t max_pages);
     void enable_profiling();
     [[nodiscard]] CompositionStats stats() const;
 

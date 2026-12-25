@@ -351,10 +351,10 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     auto& dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
     auto& heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
                           active_tab() && active_tab()->level_state ? active_tab()->title : L"Hierarchy", text, true);
-    heading.on_paint = [](Item const& self, DrawList& out) {
+    heading.on_paint = [heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::Hierarchy, muted);
-        caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
+        caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, heading_style, text);
     };
     if (!active_tab() || !active_tab()->level_state) {
         label(dock, "outliner.empty", {12.F, 46.F, b.width - 24.F, 26.F}, L"No hierarchy to display", muted);
@@ -418,14 +418,15 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         level_view().outliner_y = 0.F;
         request();
     });
-    scene_root.on_paint = [open = level_view().expand_objects](Item const& self, DrawList& out) {
+    scene_root.on_paint = [open = level_view().expand_objects, control_style = ui_style->role(TextRole::Control)](Item const& self,
+                                                                                                                  DrawList&   out) {
         auto const b = self.bounds;
         if (self.hovered || self.focused) {
             surface(out, b, field, self.focused);
         }
         draw_icon(out, {.x = b.x, .y = b.y, .width = 22.0F, .height = b.height}, open ? Icon::ChevronDown : Icon::ChevronRight, muted,
                   12.0F);
-        caption(out, {.x = b.x + 24.0F, .y = b.y, .width = 51.0F, .height = b.height}, self.label);
+        caption(out, {.x = b.x + 24.0F, .y = b.y, .width = 51.0F, .height = b.height}, self.label, control_style);
     };
     auto const shown = visible_objects.size();
     auto const active = std::ranges::find(outliner, selection, &OutlinerRow::object);
@@ -437,7 +438,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             outliner_selection.change(active->entity, {}, ui::SelectionChange::Replace);
         }
     }
-    constexpr float                 row_height = outliner_row_height;
+    float const                     base_row_height = ui_style->control_height();
     Box const                       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
     auto const                      count_rows = level_view().expand_objects ? shown : 0ULL;
     auto const                      row_id = [](OutlinerRow const& row) { return key("outliner.entity", row.entity); };
@@ -456,7 +457,10 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     auto const size = outliner_selection.items().size();
     auto       count = size > 1 ? std::format(L"{} selected", size) : std::format(L"{} entities", outliner.size());
     label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
-    outliner_model.update(std::move(model_items), 1U, row_height, view.height, level_view().outliner_y);
+    outliner_model.update(std::move(model_items), 1U, base_row_height, view.height, level_view().outliner_y);
+    auto const  control_style = ui_style->role(TextRole::Control);
+    auto const  range = outliner_model.visible_fitting(level_view().outliner_y, control_style, ui_style->metrics.min_padding_y * 2.F + 2.F);
+    float const row_height = outliner_model.pitch();
     float const content = outliner_model.extent();
     auto&       list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
     list.role = Role::Tree;
@@ -494,7 +498,6 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             request();
         },
         true);
-    auto const range = outliner_model.visible(level_view().outliner_y);
     ui::bind_virtual_items(
         list, outliner_model, range,
         [this, id = list.id](std::size_t index) {
@@ -736,14 +739,14 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             },
             L"Right-click or press Shift+F10 for entity actions.");
         auto const glyph = row.glyph;
-        widget.on_paint = [this, id = row.entity, current, glyph](Item const& self, DrawList& out) {
+        widget.on_paint = [this, id = row.entity, current, glyph, control_style](Item const& self, DrawList& out) {
             auto const b = self.bounds;
             bool const target = hierarchy_target == id;
             if (current || self.hovered || self.focused || target) {
                 surface(out, b, current || target ? selected : field, current || self.focused || target);
             }
             draw_icon(out, {.x = b.x + 4.0F, .y = b.y, .width = 22.0F, .height = b.height}, glyph, muted, 15.0F);
-            caption(out, {.x = b.x + 32.0F, .y = b.y, .width = b.width - 64.0F, .height = b.height}, self.label,
+            caption(out, {.x = b.x + 32.0F, .y = b.y, .width = b.width - 64.0F, .height = b.height}, self.label, control_style,
                     self.value == L"Visible in viewport" ? text : muted);
         };
         if (row.expandable) {
@@ -825,7 +828,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                                  L"Delete the entity; keep local children in place"};
     std::array<float, 3>                   widths{};
     for (std::size_t i = 0; i < widths.size(); ++i) {
-        widths[i] = std::max(40.F, TextLine(action_names[i], action_height).width() + 20.F);
+        widths[i] = std::max(40.F, TextLine(action_names[i], action_height, control_style).width() + 20.F);
     }
     auto const available = std::max(0.F, b.width - 2.F * action_margin - 2.F * action_gap);
     auto const required = std::accumulate(widths.begin(), widths.end(), 0.F);
@@ -880,13 +883,7 @@ void Workspace::reveal_selection() {
     if (!list || list->bounds.height <= 0.F) {
         return;
     }
-    auto const top = static_cast<float>(ordinal) * State::outliner_row_height;
-    auto const bottom = top + State::outliner_row_height;
-    if (top < view.outliner_y) {
-        view.outliner_y = top;
-    } else if (bottom > view.outliner_y + list->bounds.height) {
-        view.outliner_y = bottom - list->bounds.height;
-    }
+    view.outliner_y = s.outliner_model.reveal(ordinal, view.outliner_y);
     if (s.graph_input_focus == State::GraphInputFocus::Outliner) {
         s.pending_focus = target;
     }
@@ -967,10 +964,10 @@ void Workspace::State::build_details(Item& root, Box b) {
     auto& dock = region(root, "dock.details", Role::Panel, b, L"Details");
     auto& heading = label(dock, "details.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 22.0F, .height = 29.0F},
                           tab && tab->level_state ? L"Entity" : L"Asset", text, true);
-    heading.on_paint = [](Item const& self, DrawList& out) {
+    heading.on_paint = [heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::List, muted);
-        caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
+        caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, heading_style, text);
     };
     if (!tab || !tab->level_state) {
         auto const  selected = content.single_selection();
@@ -1210,12 +1207,12 @@ void Workspace::State::build_details(Item& root, Box b) {
                 request();
             },
             true, false, Role::Toggle, expanded ? L"Expanded" : L"Collapsed");
-        widget.on_paint = [open = expanded](Item const& self, DrawList& out) {
+        widget.on_paint = [open = expanded, heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
             auto const b = self.bounds;
             surface(out, b, self.hovered || self.focused ? selected : field, self.focused);
             draw_icon(out, {.x = b.x + 2.0F, .y = b.y, .width = 22.0F, .height = b.height}, open ? Icon::ChevronDown : Icon::ChevronRight,
                       text, 12.0F);
-            caption(out, {.x = b.x + 25.0F, .y = b.y, .width = b.width - 31.0F, .height = b.height}, self.label, text, true);
+            caption(out, {.x = b.x + 25.0F, .y = b.y, .width = b.width - 31.0F, .height = b.height}, self.label, heading_style, text);
         };
         ui::bind_disclosure(widget, [this, id](bool open) {
             level_view().inspector_sections[id] = open;
@@ -1959,14 +1956,17 @@ void Workspace::State::build_log(Item& root, Box b) {
         !visible_logs.empty());
     label(dock, "log.columns", {.x = 13.0F, .y = columns_y, .width = b.width - 26.0F, .height = 21.0F},
           compact ? L"Message" : L"Time (UTC)     Severity      Subsystem       Message", muted);
-    Box const       bounds{.x = 8.F, .y = records_y, .width = b.width - 21.F, .height = std::max(0.F, b.height - records_y - 7.F)};
-    constexpr float row = 23.0F;
+    Box const   bounds{.x = 8.F, .y = records_y, .width = b.width - 21.F, .height = std::max(0.F, b.height - records_y - 7.F)};
+    auto const  code_style = ui_style->role(TextRole::Code);
+    float const base_row = std::max(23.0F, std::ceil(ui_style->line_height(TextRole::Code)) + ui_style->metrics.min_padding_y * 2.F);
     std::vector<ui::CollectionItem> rows;
     rows.reserve(visible_logs.size());
     for (auto const index : visible_logs) {
         rows.push_back({key("log.record", logs[index].sequence), log_line(logs[index]), {}});
     }
-    log_model.update(std::move(rows), 1U, row, bounds.height, log_y);
+    log_model.update(std::move(rows), 1U, base_row, bounds.height, log_y);
+    auto const  range = log_model.visible_fitting(log_y, code_style, ui_style->metrics.min_padding_y * 2.F);
+    float const row = log_model.pitch();
     float const content = log_model.extent();
     auto&       list = scroll(dock, "log.records", bounds, L"Engine log records", log_y, content);
     auto        handler = list.on_input;
@@ -1991,7 +1991,6 @@ void Workspace::State::build_log(Item& root, Box b) {
         pin_log = false;
         request();
     });
-    auto const range = log_model.visible(log_y);
     for (std::size_t i = range.begin; i < range.end; ++i) {
         auto const& record = logs[visible_logs[i]];
         auto const  color = record.level == core::LogLevel::Error     ? ui::rgb(0xe78284U)
@@ -2030,11 +2029,12 @@ void Workspace::State::build_log(Item& root, Box b) {
             }
             return dispatch(self, event);
         };
-        line.on_paint = [color, active = sequence == log_selected](Item const& self, DrawList& out) {
+        line.text_style = code_style;
+        line.on_paint = [color, active = sequence == log_selected, code_style](Item const& self, DrawList& out) {
             if (active || self.hovered) {
                 surface(out, self.bounds, selected, self.focused);
             }
-            caption(out, self.bounds, self.label, color);
+            caption(out, self.bounds, self.label, code_style, color);
         };
     }
     scrollbar(dock, "log.scroll", {.x = b.width - 12.0F, .y = bounds.y, .width = 10.0F, .height = bounds.height}, log_y, content);
@@ -2072,13 +2072,15 @@ float Workspace::State::setting_row(Item& list, std::string const& id, float con
         auto const  found = std::ranges::find(*choices, selected);
         selected_name = choice_label(static_cast<std::size_t>(found - choices->begin()), selected);
     }
-    auto const stacked =
-        flexible_height && !toggle &&
-        (TextLine(title, 26.F).width() > label_width || (choices && TextLine(selected_name, 26.F).width() + 34.F > value_width));
-    auto const extra = stacked ? 23.F : 0.F;
-    auto const control_left = stacked ? label_left : w - value_width;
-    Box const  control{.x = control_left, .y = y + extra, .width = w - control_left, .height = 26.F};
-    auto       help = title + (choices ? L" · " + selected_name : L"");
+    auto const  control_style = ui_style->role(TextRole::Control);
+    float const row_h = ui_style->inspector_row_height();
+    auto const  stacked = flexible_height && !toggle &&
+                          (TextLine(title, row_h, control_style).width() > label_width ||
+                           (choices && TextLine(selected_name, row_h, control_style).width() + 34.F > value_width));
+    auto const  extra = stacked ? std::max(23.F, std::ceil(ui_style->line_height(TextRole::Control)) + 4.F) : 0.F;
+    auto const  control_left = stacked ? label_left : w - value_width;
+    Box const   control{.x = control_left, .y = y + extra, .width = w - control_left, .height = row_h};
+    auto        help = title + (choices ? L" · " + selected_name : L"");
     if (!inactive_reason.empty()) {
         help += L"\nInactive · " + wide(inactive_reason) + L" Your selection is retained.";
     }
@@ -2087,19 +2089,21 @@ float Workspace::State::setting_row(Item& list, std::string const& id, float con
         help += L" Requires a restart.";
     }
     if (!toggle) {
-        label(list, id + ".label", {label_left, y, stacked ? w - label_left : label_width, stacked ? extra : 26.F}, title,
+        label(list, id + ".label", {label_left, y, stacked ? w - label_left : label_width, stacked ? extra : row_h}, title,
               inactive_reason.empty() ? text : muted);
         tooltips[id + ".label"] = help;
     }
     if (toggle) {
         auto& item = button(
-            list, id + ".value", {label_left - 10.F, y, w - label_left + 10.F, 26.F}, title,
+            list, id + ".value", {label_left - 10.F, y, w - label_left + 10.F, row_h}, title,
             [commit, on = *toggle] { commit(on ? L"false" : L"true"); }, true, false, Role::Toggle, *toggle ? L"On" : L"Off");
-        auto theme = editor_theme;
         if (!inactive_reason.empty()) {
-            theme.text = muted;
+            auto muted_style = *ui_style;
+            muted_style.theme.text = muted;
+            ui::style_button(item, muted_style, {.quiet = true});
+        } else {
+            ui::style_button(item, *ui_style, {.quiet = true});
         }
-        ui::style_button(item, theme, {.quiet = true});
     } else if (choices) {
         auto const& selected = std::get<std::string>(scalar);
         auto&       picker =
@@ -2138,12 +2142,12 @@ float Workspace::State::setting_row(Item& list, std::string const& id, float con
             default_label = format_display_distance(std::get<float>(definition.default_value), distance_unit) + L" " +
                             wide(distance_unit_names[static_cast<std::size_t>(distance_unit)]);
         }
-        style_button(button(list, id + ".reset", {.x = indent + 3.F, .y = y, .width = 25.F, .height = 26.F},
+        style_button(button(list, id + ".reset", {.x = indent + 3.F, .y = y, .width = 25.F, .height = row_h},
                             L"Reset " + wide(definition.label), [commit] { commit(std::nullopt); }),
                      Icon::Reset, false, true, true);
         tooltips[id + ".reset"] = L"Reset to " + default_label + (definition.unit.empty() || distance ? L"" : L" " + wide(definition.unit));
     }
-    return 32.F + extra;
+    return row_h + 6.F + extra;
 }
 
 void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept,
@@ -2557,7 +2561,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
     float                             y = 0.F;
     auto const                        note = [&](std::string const& id, std::wstring const& message, auto color) {
         auto const width = std::max(1.F, bounds.width - 16.F);
-        auto const height = std::ceil(ui::measure_text(message, width, editor_theme.control_font_size).height) + 7.F;
+        auto const height = std::ceil(ui::measure_text(message, width, ui_style->role(TextRole::Control), TextOverflow::Wrap).height) + 7.F;
         label(list, id, {12.F, y, width, height}, message, color, false, ui::TextOverflow::Wrap);
         y += height;
     };
@@ -2601,7 +2605,9 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
                 auto const description = wide(setting.description);
                 auto const x = field_width + 20.F;
                 auto const width = std::min(712.F, bounds.width - x - 8.F);
-                auto const height = std::max(26.F, std::ceil(ui::measure_text(description, width, editor_theme.control_font_size).height));
+                auto const height =
+                    std::max(ui_style->inspector_row_height(),
+                             std::ceil(ui::measure_text(description, width, ui_style->role(TextRole::Control), TextOverflow::Wrap).height));
                 label(list, id + ".description", {x, y, width, height}, description, muted, false, ui::TextOverflow::Wrap);
                 y += std::max(field_height, height + 10.F);
             } else {
@@ -2610,11 +2616,12 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             if (setting.key == "primary_visibility") {
                 // There is no DXR backend. Keep this capability out of the
                 // authored descriptor until the resolver can honor it.
-                auto& hardware = button(list, "project.render.hardware_ray_tracing.value", {28.F, y, field_width - 28.F, 26.F},
-                                        L"Use hardware ray tracing (unavailable)", {}, false, false, Role::Toggle, L"Off");
-                ui::style_button(hardware, editor_theme, {.quiet = true});
+                float const row_h = ui_style->inspector_row_height();
+                auto&       hardware = button(list, "project.render.hardware_ray_tracing.value", {28.F, y, field_width - 28.F, row_h},
+                                              L"Use hardware ray tracing (unavailable)", {}, false, false, Role::Toggle, L"Off");
+                ui::style_button(hardware, *ui_style, {.quiet = true});
                 tooltips["project.render.hardware_ray_tracing.value"] = L"Ray Tracing currently uses software traversal on the GPU.";
-                y += 36.F;
+                y += row_h + 10.F;
             }
             if (quality_preview && reason.empty()) {
                 auto const* choice = renderer::setting_provider(preview, setting.key);
@@ -2812,44 +2819,181 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
         return matches(wide(setting.label), query) || matches(wide(setting.key), query) || matches(wide(setting.description), query);
     };
     auto const visible = [&](auto const& setting) { return !setting.presentation_key.empty() && match(setting); };
+    auto const appearance = [](auto const& setting) { return setting.presentation_key.starts_with("prefs.appearance."); };
     auto const gpu_memory = [](auto const& setting) { return setting.presentation_key.starts_with("prefs.gpu_memory."); };
     auto const general_entries =
-        std::ranges::count_if(schema, [&](auto const& setting) { return visible(setting) && !gpu_memory(setting); });
-    auto const memory_entries = std::ranges::count_if(schema, [&](auto const& setting) { return visible(setting) && gpu_memory(setting); });
+        std::ranges::count_if(schema, [&](auto const& s) { return visible(s) && !appearance(s) && !gpu_memory(s); });
+    auto const appearance_entries = std::ranges::count_if(schema, [&](auto const& s) { return visible(s) && appearance(s); });
+    auto const memory_entries = std::ranges::count_if(schema, [&](auto const& s) { return visible(s) && gpu_memory(s); });
     bool const cache_visible = matches(L"Derived Data Cache location clear disk budget", query) ||
                                std::ranges::any_of(assets::derived_data_setting_schema(), match);
-    float const cache_y = static_cast<float>(general_entries) * 33.F + (query.empty() ? 33.F : 0.F);
-    float const memory_y = cache_y + (cache_visible ? 341.F : 0.F);
-    float const extent = memory_y + (memory_entries ? 54.F + static_cast<float>(memory_entries) * 33.F : 0.F);
-    Box const   viewport{.x = 0.F, .y = 81.F, .width = w - 14.F, .height = std::max(0.F, h - 140.F)};
-    auto&       content = scroll(dialog, "settings.editor.content", viewport, L"Editor settings", preferences_view->editor_scroll, extent);
-    float       y = -preferences_view->editor_scroll;
+    Box const  viewport{.x = 0.F, .y = 81.F, .width = w - 14.F, .height = std::max(0.F, h - 140.F)};
+    auto&      content = dialog.add(node("settings.editor.content", Role::Panel, viewport, L"Editor settings"));
+    float      y = 0.F;
     w = viewport.width;
-    auto const render_setting = [&](EditorSetting const& setting) {
-        auto const                                       id = std::string(setting.presentation_key);
-        static constexpr std::array<std::string_view, 3> labels{"Meters (m)", "Centimeters (cm)", "Millimeters (mm)"};
-        setting_row(content, id, y, w - 16.F, setting, setting.get(preferences_view->editor), labels,
-                    [this, definition = &setting](std::optional<std::wstring> input) {
-                        try {
-                            auto const text = input ? utf8(*input) : std::string{};
-                            edit_editor_setting(preferences_view->editor, *definition,
-                                                input ? std::optional<std::string_view>{text} : std::nullopt);
-                            preferences_view->error.clear();
-                        } catch (std::exception const& error) {
-                            preferences_view->error = wide(error.what());
-                        }
-                        request();
-                    });
-        y += 33.0F;
+    float const row_h = ui_style->control_height();
+    float const heading_h = std::max(28.F, std::ceil(ui_style->line_height(TextRole::Heading)) + 6.F);
+
+    auto const apply_edit = [this](EditorSetting const* definition, std::optional<std::wstring> input) {
+        try {
+            auto const text = input ? utf8(*input) : std::string{};
+            edit_editor_setting(preferences_view->editor, *definition, input ? std::optional<std::string_view>{text} : std::nullopt);
+            preferences_view->error.clear();
+        } catch (std::exception const& error) {
+            preferences_view->error = wide(error.what());
+        }
+        request();
     };
+
+    auto const render_setting = [&](EditorSetting const& setting, std::string_view inactive_reason = {}) {
+        auto const  id = std::string(setting.presentation_key);
+        float const used = setting_row(
+            content, id, y, w - 16.F, setting, setting.get(preferences_view->editor), setting.choice_labels,
+            [apply_edit, definition = &setting](std::optional<std::wstring> input) { apply_edit(definition, std::move(input)); }, true,
+            inactive_reason);
+        y += used;
+    };
+
     for (auto const& setting : schema) {
-        if (visible(setting) && !gpu_memory(setting)) {
+        if (visible(setting) && !appearance(setting) && !gpu_memory(setting)) {
             render_setting(setting);
         }
     }
+
+    if (appearance_entries > 0 || (query.empty())) {
+        auto const  preview_profile = preferences_view->editor.typography_profile();
+        auto const  preview_style = ui::make_shared_ui_style(editor_theme, preview_profile);
+        auto const& resolved_control = *preview_style->role(TextRole::Control);
+        auto const& resolved_code = *preview_style->role(TextRole::Code);
+        auto const* width_axis = resolved_control.find_axis(ui::axis_tag_wdth);
+        bool const  has_variable_width = width_axis && width_axis->variable();
+
+        label(content, "prefs.appearance.heading", {16.F, y, w - 32.F, heading_h}, L"Appearance", accent, true);
+        y += heading_h;
+
+        auto const open_family_picker = [this, apply_edit](EditorSetting const& setting, std::string const& anchor_id,
+                                                           std::wstring default_label) {
+            auto const* anchor = tree.find(anchor_id);
+            if (!anchor) {
+                return;
+            }
+            auto const            current = std::get<std::string>(setting.get(preferences_view->editor));
+            std::vector<MenuItem> items;
+            items.push_back({.id = anchor_id + ".default",
+                             .label = current.empty() ? L"✓ " + default_label : default_label,
+                             .choose = [apply_edit, definition = &setting] { apply_edit(definition, L""); }});
+            auto const families = ui::installed_font_families();
+            for (std::size_t i = 0; i < families.size(); ++i) {
+                auto const&  family = families[i];
+                auto const   utf8_name = utf8(family.canonical_name);
+                std::wstring display = family.localized_name.empty() ? family.canonical_name : family.localized_name;
+                if (family.has_variations) {
+                    display += L" (variable)";
+                }
+                items.push_back(
+                    {.id = anchor_id + ".f." + std::to_string(i),
+                     .label = current == utf8_name ? L"✓ " + display : display,
+                     .choose = [apply_edit, definition = &setting, chosen = family.canonical_name] { apply_edit(definition, chosen); },
+                     .keywords = family.canonical_name});
+            }
+            open_menu("menu." + anchor_id, anchor->bounds, std::move(items), true);
+        };
+
+        for (auto const& setting : schema) {
+            if (!visible(setting) || !appearance(setting)) {
+                continue;
+            }
+            std::string_view inactive;
+            if (setting.key == "ui_width" && !has_variable_width) {
+                inactive = "The selected interface family has no variable wdth axis.";
+            } else if (setting.key == "ui_optical_points" && preferences_view->editor.ui_optical_mode != ui::OpticalMode::Fixed) {
+                inactive = "Active only when Optical sizing is Fixed.";
+            }
+            render_setting(setting, inactive);
+            if (setting.key == "ui_family" || setting.key == "ui_code_family") {
+                auto const pick_id = std::string(setting.presentation_key) + ".pick";
+                bool const is_code = setting.key == "ui_code_family";
+                auto const btn_w = std::min(w - 54.F, 190.F);
+                button(content, pick_id, {38.F, y, btn_w, row_h}, is_code ? L"Choose installed code font…" : L"Choose installed font…",
+                       [open_family_picker, &setting, pick_id, is_code] {
+                           open_family_picker(setting, pick_id, is_code ? L"Inherit interface family" : L"Default (Segoe UI)");
+                       });
+                std::wstring status_text;
+                if (!is_code && resolved_control.used_fallback_family && !preferences_view->editor.ui_family.empty()) {
+                    status_text = std::format(L"Unavailable · fallback: {}", resolved_control.effective_family);
+                } else if (is_code && resolved_code.used_fallback_family && !preferences_view->editor.ui_code_family.empty()) {
+                    status_text = std::format(L"Unavailable · fallback: {}", resolved_code.effective_family);
+                } else {
+                    auto const& active_resolved = is_code ? resolved_code : resolved_control;
+                    status_text = std::format(L"Effective: {}{}", active_resolved.effective_family,
+                                              active_resolved.variable_capable ? L" (variable)" : L"");
+                }
+                label(content, pick_id + ".effective", {46.F + btn_w, y, std::max(0.F, w - 62.F - btn_w), row_h}, status_text,
+                      (!is_code && resolved_control.used_fallback_family) || (is_code && resolved_code.used_fallback_family) ? warning
+                                                                                                                             : muted);
+                y += row_h + 6.F;
+            }
+        }
+
+        // Live preview box styled with the draft appearance before Apply.
+        {
+            float const p_heading_h = std::ceil(preview_style->line_height(TextRole::Heading)) + 4.F;
+            float const p_body_h = std::ceil(preview_style->line_height(TextRole::Body)) + 4.F;
+            float const p_ctrl_h = preview_style->control_height();
+            float const p_cap_h = std::ceil(preview_style->line_height(TextRole::Caption)) + 4.F;
+            float const p_code_h = std::ceil(preview_style->line_height(TextRole::Code)) + 4.F;
+            float const p_gap = preview_style->section_gap() * .5F;
+            float const box_h = 16.F + p_heading_h + p_body_h + p_ctrl_h + p_cap_h + p_code_h + 5.F * p_gap;
+            auto&       preview =
+                region(content, "prefs.appearance.preview", Role::Group, {16.F, y, w - 32.F, box_h}, L"Appearance preview", header);
+            preview.style = preview_style;
+            float py = 8.F;
+            auto  add_preview_line = [&](std::string id, std::wstring sample, TextRole role, Color color, float lh) {
+                auto       item = node(std::move(id), Role::Label, {10.F, py, std::max(0.F, w - 52.F), lh}, std::move(sample));
+                auto const st = preview_style->role(role);
+                item.text_style = st;
+                item.on_paint = [st, color](Item const& self, DrawList& out) {
+                    caption(out, self.bounds, self.label, st, color, TextOverflow::Ellipsis);
+                };
+                preview.add(std::move(item));
+                py += lh + p_gap;
+            };
+            add_preview_line("prefs.appearance.preview.heading", L"Heading · Zażółć gęślą jaźń · Łódź", TextRole::Heading, text,
+                             p_heading_h);
+            add_preview_line("prefs.appearance.preview.body", L"Body · WiIl1 0O 12,50 ms · abc אבג 123", TextRole::Body, text, p_body_h);
+            auto sample_btn =
+                node("prefs.appearance.preview.button", Role::Button, {10.F, py, std::min(180.F, w - 52.F), p_ctrl_h}, L"Sample control");
+            ui::style_button(sample_btn, *preview_style, {.active = true});
+            ui::bind_button(sample_btn, [] {});
+            preview.add(std::move(sample_btn));
+            py += p_ctrl_h + p_gap;
+            add_preview_line("prefs.appearance.preview.caption",
+                             std::format(L"Caption · {} · {:.0f}% · {}", resolved_control.effective_family,
+                                         preferences_view->editor.ui_text_scale,
+                                         preferences_view->editor.ui_density == ui::Density::Compact       ? L"Compact"
+                                         : preferences_view->editor.ui_density == ui::Density::Comfortable ? L"Comfortable"
+                                                                                                           : L"Standard"),
+                             TextRole::Caption, muted, p_cap_h);
+            add_preview_line("prefs.appearance.preview.code", L"Code · [renderer] 0x00A4 frame_ms=4.12", TextRole::Code, muted, p_code_h);
+            y += box_h + 8.F;
+        }
+
+        // Reset Appearance preserves general settings, docking, and keybinds.
+        button(
+            content, "prefs.reset_appearance", {16.F, y, std::min(180.F, w - 32.F), row_h}, L"Reset Appearance",
+            [this] {
+                commit_edit(true);
+                preferences_view->editor.reset_appearance();
+                preferences_view->error.clear();
+                request();
+            },
+            !preferences_view->editor.appearance_is_default());
+        y += row_h + 8.F;
+    }
+
     if (query.empty()) {
         auto const half = std::min(190.F, (w - 42.F) * .5F);
-        button(content, "prefs.reset", {.x = 17.0F, .y = y + 1.0F, .width = half, .height = 27.0F},
+        button(content, "prefs.reset", {.x = 17.0F, .y = y + 1.0F, .width = half, .height = row_h},
                w < 400.F ? L"Reset" : L"Reset to defaults", [this] {
                    commit_edit(true);
                    for (auto const& setting : editor_setting_schema()) {
@@ -2860,31 +3004,39 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
                    preferences_view->error.clear();
                    request();
                });
-        button(content, "prefs.reset_layout", {.x = 25.F + half, .y = y + 1.0F, .width = half, .height = 27.0F},
+        button(content, "prefs.reset_layout", {.x = 25.F + half, .y = y + 1.0F, .width = half, .height = row_h},
                w < 430.F ? L"Reset layout" : L"Restore default panel layout", [this] { send({.action = Action::ResetWorkspaceLayout}); });
-    } else if (!general_entries && !memory_entries && !cache_visible) {
-        label(content, "settings.editor.empty", {16.F, y, w - 32.F, 28.F}, L"No settings found", muted);
+        y += row_h + 8.F;
+    } else if (!general_entries && !appearance_entries && !memory_entries && !cache_visible) {
+        label(content, "settings.editor.empty", {16.F, y, w - 32.F, heading_h}, L"No settings found", muted);
+        y += heading_h;
     }
     if (cache_visible) {
-        auto& cache = content.add(node("settings.editor.cache", Role::Group,
-                                       {.x = 0.0F, .y = cache_y - preferences_view->editor_scroll, .width = w, .height = 341.0F},
-                                       L"Derived Data Cache"));
+        auto& cache = content.add(
+            node("settings.editor.cache", Role::Group, {.x = 0.0F, .y = y, .width = w, .height = 341.0F}, L"Derived Data Cache"));
         build_cache_preferences(cache, w);
+        y += 341.0F;
     }
     if (memory_entries) {
-        y = memory_y - preferences_view->editor_scroll;
-        label(content, "prefs.gpu_memory.heading", {16.F, y, w - 32.F, 28.F}, L"GPU memory", accent, true);
-        label(content, "prefs.gpu_memory.help", {16.F, y + 28.F, w - 32.F, 26.F},
-              L"Limits apply to new allocations. Very low limits can prevent rendering.", muted);
-        y += 54.F;
+        label(content, "prefs.gpu_memory.heading", {16.F, y, w - 32.F, heading_h}, L"GPU memory", accent, true);
+        y += heading_h;
+        float const help_h =
+            std::max(26.F, std::ceil(ui::measure_text(L"Limits apply to new allocations. Very low limits can prevent rendering.",
+                                                      std::max(1.F, w - 32.F), ui_style->role(TextRole::Control), TextOverflow::Wrap)
+                                         .height) +
+                               4.F);
+        label(content, "prefs.gpu_memory.help", {16.F, y, w - 32.F, help_h},
+              L"Limits apply to new allocations. Very low limits can prevent rendering.", muted, false, TextOverflow::Wrap);
+        y += help_h;
         for (auto const& setting : schema) {
             if (visible(setting) && gpu_memory(setting)) {
                 render_setting(setting);
             }
         }
     }
+    controls.layout_scroll_content(content, preferences_view->editor_scroll, y);
     scrollbar(dialog, "settings.editor.scroll", {.x = w, .y = viewport.y, .width = 10.0F, .height = viewport.height},
-              preferences_view->editor_scroll, extent);
+              preferences_view->editor_scroll, y);
 }
 
 void Workspace::State::build_settings_tabs(Item& parent, bool project_selected) {
@@ -2968,11 +3120,25 @@ void Workspace::State::build_preferences(Item& root, Box bounds) {
     }
     bool const error = !preferences_view->error.empty();
     bool const pending = Workspace::preferences_dirty(form);
-    label(panel, "settings.status", {.x = 16.0F, .y = bounds.height - 47.0F, .width = bounds.width - 187.0F, .height = 26.0F},
+    label(panel, "settings.status",
+          {.x = 16.0F, .y = bounds.height - 47.0F, .width = std::max(0.F, bounds.width - 267.0F), .height = 26.0F},
           error     ? form.error
           : pending ? L"Unapplied preferences"
                     : form.status,
           error || pending ? warning : muted);
+    button(
+        panel, "settings.revert", {.x = bounds.width - 246.0F, .y = bounds.height - 42.0F, .width = 72.0F, .height = 27.0F}, L"Revert",
+        [this] {
+            commit_edit(true);
+            auto& current = *preferences_view;
+            current.editor = current.saved_editor;
+            current.cache.draft = current.cache.saved;
+            current.cache.budget = budget_value(current.cache.saved.budget_bytes);
+            current.error.clear();
+            current.status = L"Reverted unsaved preferences";
+            request();
+        },
+        pending);
     button(
         panel, "settings.apply", {.x = bounds.width - 166.0F, .y = bounds.height - 42.0F, .width = 72.0F, .height = 27.0F}, L"Apply",
         [this] { apply_preferences(); }, true, true);
@@ -3219,7 +3385,7 @@ void Workspace::State::build_import_review(Item& root) {
     label(dialog, "import.review.summary", {16.F, 38.F, w - 32.F, 38.F}, view.summary, text, false, TextOverflow::Wrap);
     tooltips["import.review.summary"] = view.summary;
     if (!view.proposal) {
-        ui::task_progress(dialog, "import.updating", {174.F, 8.F, w - 190.F, 28.F}, editor_theme, L"Updating review…", std::nullopt,
+        ui::task_progress(dialog, "import.updating", {174.F, 8.F, w - 190.F, 28.F}, *ui_style, L"Updating review…", std::nullopt,
                           cancel_import);
         import_browser.build(
             dialog, "import.pending", {16.F, 82.F, w - 32.F, h - 138.F}, controls, [](std::string) {}, [](std::string, std::string) {});
@@ -3299,7 +3465,8 @@ void Workspace::State::build_modal(Item& root) {
     bool const text_prompt = static_cast<bool>(modal->apply_text);
     bool const confirm = !modal->confirm_button.empty();
     auto const w = std::min(490.F, width - 24.0F);
-    auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, 13.0F).height);
+    auto const modal_style = ui_style->role(TextRole::Control);
+    auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, modal_style, TextOverflow::Wrap).height);
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
     auto const h = modal->import_request ? 296.F : pick ? 208.F : prompt_height;
     auto&      dialog =
@@ -3354,9 +3521,9 @@ void Workspace::State::build_modal(Item& root) {
             [this] { finish_modal(0U); }, true, true);
     } else if (!pick && !text_prompt) {
         bool const alternate = !modal->alternate_button.empty();
-        auto const accept_width = std::max(70.0F, std::ceil(TextLine(modal->accept_button, 27.0F).width()) + 20.0F);
+        auto const accept_width = std::max(70.0F, std::ceil(TextLine(modal->accept_button, 27.0F, modal_style).width()) + 20.0F);
         auto const alternate_width =
-            alternate ? std::max(75.0F, std::ceil(TextLine(modal->alternate_button, 27.0F).width()) + 20.0F) : 0.0F;
+            alternate ? std::max(75.0F, std::ceil(TextLine(modal->alternate_button, 27.0F, modal_style).width()) + 20.0F) : 0.0F;
         auto const  available = std::max(0.0F, w - 32.0F - 72.0F - (alternate ? 16.0F : 8.0F));
         auto const  scale = std::min(1.0F, available / (accept_width + alternate_width));
         float const alternate_x = w - 87.0F - 8.0F - alternate_width * scale;

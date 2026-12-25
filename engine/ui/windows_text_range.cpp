@@ -1,11 +1,13 @@
 #include "engine/ui/windows_text_range.h"
 
+#include "engine/ui/tajs_ui.h"
 #include "engine/ui/text_layout.h"
 
 #include <oleauto.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cwctype>
 #include <limits>
 #include <new>
@@ -15,6 +17,58 @@ namespace tajs::ui {
 namespace {
 using Microsoft::WRL::ComPtr;
 MIDL_INTERFACE("820c28fd-f998-479b-9944-95d8e6e9eb33") LocalTextRange : public IUnknown{};
+
+std::shared_ptr<TextGeometrySnapshot const> ensure_geometry(AutomationText const& view) {
+    if (view.edit.geometry) {
+        return view.edit.geometry;
+    }
+    auto const style = view.edit.style ? view.edit.style : resolve_text_style(TextRole::Control);
+    auto const clip = view.edit.clipped.empty() ? view.visible : view.edit.clipped;
+    return make_text_geometry_snapshot(view.text, view.text, 0, 0, 0, view.edit.interior, clip, view.edit.scroll, style, true);
+}
+
+std::vector<core::Rect> merged_local_boxes(TextGeometrySnapshot const& geometry, std::size_t first, std::size_t last) {
+    if (last <= first) {
+        return {};
+    }
+    std::vector<TextVisualFragment> matching;
+    for (auto const& frag : geometry.fragments) {
+        bool const preedit_overlap = geometry.preedit_length > 0ULL && frag.display_first >= geometry.replace_first &&
+                                     frag.display_last <= geometry.replace_first + geometry.preedit_length &&
+                                     geometry.replace_first < last &&
+                                     std::max(geometry.replace_first + 1ULL, geometry.replace_last) > first;
+        if ((frag.logical_first < last && frag.logical_last > first) || preedit_overlap) {
+            matching.push_back(frag);
+        }
+    }
+    if (matching.empty()) {
+        return {};
+    }
+    // Sort visually left-to-right per line so contiguous visual runs merge cleanly while disjoint bidi runs stay separate.
+    std::ranges::sort(matching, [](TextVisualFragment const& a, TextVisualFragment const& b) {
+        if (std::abs(a.local.y - b.local.y) > 0.5F) {
+            return a.local.y < b.local.y;
+        }
+        return a.local.x < b.local.x;
+    });
+    std::vector<core::Rect> merged;
+    for (auto const& frag : matching) {
+        if (frag.local.width <= 0.F || frag.local.height <= 0.F) {
+            continue;
+        }
+        if (!merged.empty() && std::abs(merged.back().y - frag.local.y) < 0.1F &&
+            std::abs(merged.back().height - frag.local.height) < 0.1F && frag.local.x <= merged.back().right() + 0.15F &&
+            frag.local.right() >= merged.back().x - 0.15F) {
+            float const left = std::min(merged.back().x, frag.local.x);
+            float const right = std::max(merged.back().right(), frag.local.right());
+            merged.back().x = left;
+            merged.back().width = right - left;
+        } else {
+            merged.push_back(frag.local);
+        }
+    }
+    return merged;
+}
 
 class Range final : public ITextRangeProvider, public LocalTextRange {
 public:
@@ -120,16 +174,21 @@ public:
     HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY** result) override {
         *result = nullptr;
         return read([&](AutomationText const& view) {
-            auto const&         area = view.edit.interior;
-            TextLine const      line(view.text, area.height, view.edit.font_size);
+            auto const  geometry = ensure_geometry(view);
+            auto const& area = geometry->interior;
+            auto const  clip_dip = geometry->clipped.empty() ? intersect(area, view.visible) : intersect(geometry->clipped, view.visible);
             std::vector<double> bounds;
-            for (auto rect : line.selection(first_, last_)) {
-                rect.x += area.x - view.edit.scroll;
-                rect.y += area.y;
-                rect = intersect(intersect(rect, area), view.visible);
-                if (!rect.empty()) {
-                    bounds.insert(bounds.end(), {view.origin.x + rect.x * view.dpi, view.origin.y + rect.y * view.dpi,
-                                                 rect.width * view.dpi, rect.height * view.dpi});
+            for (auto local_rect : merged_local_boxes(*geometry, first_, last_)) {
+                core::Rect client_dip{.x = area.x + local_rect.x - geometry->scroll,
+                                      .y = area.y + local_rect.y,
+                                      .width = local_rect.width,
+                                      .height = local_rect.height};
+                client_dip = intersect(intersect(client_dip, area), clip_dip);
+                if (!client_dip.empty()) {
+                    bounds.insert(bounds.end(),
+                                  {static_cast<double>(view.origin.x) + static_cast<double>(client_dip.x) * view.dpi,
+                                   static_cast<double>(view.origin.y) + static_cast<double>(client_dip.y) * view.dpi,
+                                   static_cast<double>(client_dip.width) * view.dpi, static_cast<double>(client_dip.height) * view.dpi});
                 }
             }
             auto* array = SafeArrayCreateVector(VT_R8, 0, static_cast<ULONG>(bounds.size()));
@@ -202,7 +261,7 @@ public:
             return E_INVALIDARG;
         }
         return read([&](AutomationText const& view) {
-            set_position(endpoint, std::min(other->position(target_endpoint), view.text.size()));
+            set_position(endpoint, clamp_utf16_boundary(view.text, std::min(other->position(target_endpoint), view.text.size())));
             return S_OK;
         });
     }
@@ -226,8 +285,8 @@ private:
         if (!view) {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
-        first_ = std::min(first_, view->text.size());
-        last_ = std::clamp(last_, first_, view->text.size());
+        first_ = clamp_utf16_boundary(view->text, std::min(first_, view->text.size()));
+        last_ = clamp_utf16_boundary(view->text, std::clamp(last_, first_, view->text.size()));
         return read_view(*view);
     } catch (std::bad_alloc const&) {
         return E_OUTOFMEMORY;
@@ -274,21 +333,16 @@ private:
         return static_cast<std::size_t>(std::clamp<std::int64_t>(next, 0, static_cast<std::int64_t>(limit)));
     }
     static std::vector<std::size_t> units(AutomationText const& view, TextUnit unit) {
-        std::vector<std::size_t> result{0};
-        auto const&              value = view.text;
-        if (unit == TextUnit_Character || unit == TextUnit_Word) {
-            TextLine const line(value, view.edit.interior.height, view.edit.font_size);
-            for (std::size_t index = 0; index < value.size();) {
-                auto const next = std::max(index + 1, line.next(index));
-                bool const word_start = next < value.size() && std::iswspace(value[index]) && !std::iswspace(value[next]);
-                if (unit == TextUnit_Character || word_start) {
-                    result.push_back(next);
-                }
-                index = next;
-            }
+        auto const geometry = ensure_geometry(view);
+        if (unit == TextUnit_Character && !geometry->cluster_boundaries.empty()) {
+            return geometry->cluster_boundaries;
         }
-        if (result.back() != value.size()) {
-            result.push_back(value.size());
+        if (unit == TextUnit_Word && !geometry->word_boundaries.empty()) {
+            return geometry->word_boundaries;
+        }
+        std::vector<std::size_t> result{0};
+        if (result.back() != view.text.size()) {
+            result.push_back(view.text.size());
         }
         return result;
     }
@@ -300,21 +354,8 @@ private:
 };
 } // namespace
 
-HRESULT make_text_range(TextRangeSource source, std::size_t first, std::size_t last, ITextRangeProvider** result) noexcept try {
-    *result = nullptr;
-    *result = new Range(std::move(source), first, last);
-    return S_OK;
-} catch (std::bad_alloc const&) {
-    return E_OUTOFMEMORY;
-} catch (...) {
-    return E_FAIL;
-}
-
 HRESULT automation_array(std::span<IUnknown* const> objects, SAFEARRAY** result) noexcept {
     *result = nullptr;
-    if (objects.size() > static_cast<std::size_t>(std::numeric_limits<LONG>::max())) {
-        return E_OUTOFMEMORY;
-    }
     auto* array = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(objects.size()));
     if (!array) {
         return E_OUTOFMEMORY;
@@ -328,5 +369,10 @@ HRESULT automation_array(std::span<IUnknown* const> objects, SAFEARRAY** result)
     }
     *result = array;
     return S_OK;
+}
+
+HRESULT make_text_range(TextRangeSource source, std::size_t first, std::size_t last, ITextRangeProvider** result) noexcept {
+    *result = new (std::nothrow) Range(std::move(source), first, last);
+    return *result ? S_OK : E_OUTOFMEMORY;
 }
 } // namespace tajs::ui

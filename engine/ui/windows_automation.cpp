@@ -30,6 +30,7 @@ using Microsoft::WRL::ComPtr;
 
 struct BindingNode {
     std::string id;
+    std::string target_id;
     Role        role;
 };
 using Binding = std::vector<BindingNode>;
@@ -58,7 +59,7 @@ struct Snapshot {
     [[nodiscard]] Binding binding(std::string_view id) const {
         Binding path;
         for (auto const* node = find(id); node && path.size() < nodes.size(); node = find(node->parent_id)) {
-            path.push_back({node->id, node->role});
+            path.push_back({node->id, node->target_id, node->role});
         }
         return path;
     }
@@ -67,7 +68,7 @@ struct Snapshot {
         auto const* node = find(id);
         auto const* target = node;
         for (auto const& entry : path) {
-            if (!node || node->id != entry.id || node->role != entry.role) {
+            if (!node || node->id != entry.id || node->target_id != entry.target_id || node->role != entry.role) {
                 return nullptr;
             }
             id = node->parent_id;
@@ -76,6 +77,15 @@ struct Snapshot {
         return id.empty() ? target : nullptr;
     }
 };
+
+std::shared_ptr<TextGeometrySnapshot const> snapshot_text_geometry(AutomationText const& view) {
+    if (view.edit.geometry) {
+        return view.edit.geometry;
+    }
+    auto const style = view.edit.style ? view.edit.style : resolve_text_style(TextRole::Control);
+    auto const clip = view.edit.clipped.empty() ? view.visible : view.edit.clipped;
+    return make_text_geometry_snapshot(view.text, view.text, 0, 0, 0, view.edit.interior, clip, view.edit.scroll, style, true);
+}
 
 bool supports(SemanticNode const& node, Action const action) { return std::ranges::find(node.actions, action) != node.actions.end(); }
 
@@ -513,6 +523,9 @@ public:
             for (char const ch : entry.id) {
                 id = (id ^ static_cast<unsigned char>(ch)) * 1099511628211ULL;
             }
+            for (char const ch : entry.target_id) {
+                id = (id ^ static_cast<unsigned char>(ch)) * 1099511628211ULL;
+            }
             id = (id ^ static_cast<unsigned>(entry.role)) * 1099511628211ULL;
             id = (id ^ entry.id.size()) * 1099511628211ULL;
         }
@@ -793,14 +806,53 @@ public:
         if (!view) {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
-        auto const clip = intersect(view->visible, view->edit.interior);
+        auto const  geometry = snapshot_text_geometry(*view);
+        auto const& area = geometry->interior;
+        auto const  clip = intersect(intersect(view->visible, area), geometry->clipped.empty() ? view->visible : geometry->clipped);
         if (clip.empty()) {
             return automation_array({}, result);
         }
-        TextLine const line(view->text, view->edit.interior.height, view->edit.font_size);
-        auto const     begin = line.hit(clip.x - view->edit.interior.x + view->edit.scroll, clip.height * .5F);
-        auto const     end = line.hit(clip.right() - view->edit.interior.x + view->edit.scroll, clip.height * .5F);
-        return text_ranges(std::min(begin, end), std::max(begin, end), result);
+        if (geometry->fragments.empty()) {
+            if (view->text.empty()) {
+                return text_ranges(0, 0, result);
+            }
+            return automation_array({}, result);
+        }
+        std::vector<std::pair<std::size_t, std::size_t>> spans;
+        for (auto const& frag : geometry->fragments) {
+            core::Rect client_dip{.x = area.x + frag.local.x - geometry->scroll,
+                                  .y = area.y + frag.local.y,
+                                  .width = frag.local.width,
+                                  .height = frag.local.height};
+            if (!intersect(client_dip, clip).empty() && frag.logical_last > frag.logical_first) {
+                spans.emplace_back(frag.logical_first, frag.logical_last);
+            }
+        }
+        if (spans.empty()) {
+            return automation_array({}, result);
+        }
+        std::ranges::sort(spans);
+        std::vector<std::pair<std::size_t, std::size_t>> coalesced;
+        for (auto const& span : spans) {
+            if (!coalesced.empty() && span.first <= coalesced.back().second) {
+                coalesced.back().second = std::max(coalesced.back().second, span.second);
+            } else {
+                coalesced.push_back(span);
+            }
+        }
+        std::vector<ComPtr<ITextRangeProvider>> owned;
+        std::vector<IUnknown*>                  raw;
+        owned.reserve(coalesced.size());
+        raw.reserve(coalesced.size());
+        for (auto const& [begin, end] : coalesced) {
+            ComPtr<ITextRangeProvider> range;
+            if (auto const hr = make_text_range(text, begin, end, range.GetAddressOf()); FAILED(hr)) {
+                return hr;
+            }
+            raw.push_back(range.Get());
+            owned.push_back(std::move(range));
+        }
+        return automation_array(raw, result);
     }
     HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple*, ITextRangeProvider** result) override {
         *result = nullptr;
@@ -814,14 +866,41 @@ public:
         *result = nullptr;
         auto const text = text_source();
         auto const view = text.text();
-        if (!view) {
+        if (!view || view->dpi <= 0.0 || !std::isfinite(view->dpi)) {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
-        auto const     area = view->edit.interior;
-        TextLine const line(view->text, area.height, view->edit.font_size);
-        auto const     x =
-            std::clamp((point.x - view->origin.x) / view->dpi - area.x + view->edit.scroll, 0., static_cast<double>(line.width()));
-        auto const at = line.hit(static_cast<float>(x), area.height * .5F);
+        auto const   geometry = snapshot_text_geometry(*view);
+        auto const&  area = geometry->interior;
+        double const local_x = (point.x - static_cast<double>(view->origin.x)) / view->dpi - static_cast<double>(area.x) +
+                               static_cast<double>(geometry->scroll);
+        if (geometry->fragments.empty()) {
+            return make_text_range(text, 0, 0, result);
+        }
+        TextVisualFragment const* best = nullptr;
+        double                    best_distance = std::numeric_limits<double>::infinity();
+        for (auto const& frag : geometry->fragments) {
+            double const left = frag.local.x;
+            double const right = frag.local.right();
+            double const dist = local_x < left ? left - local_x : (local_x > right ? local_x - right : 0.0);
+            if (!best || dist < best_distance) {
+                best = &frag;
+                best_distance = dist;
+                if (dist == 0.0) {
+                    break;
+                }
+            }
+        }
+        if (!best) {
+            return make_text_range(text, 0, 0, result);
+        }
+        bool const in_preedit = geometry->preedit_length > 0ULL && best->display_first >= geometry->replace_first &&
+                                best->display_last <= geometry->replace_first + geometry->preedit_length;
+        if (in_preedit) {
+            return make_text_range(text, geometry->replace_first, geometry->replace_last, result);
+        }
+        double const mid = static_cast<double>(best->local.x) + static_cast<double>(best->local.width) * 0.5;
+        bool const   trailing = best->rtl ? (local_x < mid) : (local_x >= mid);
+        auto const   at = clamp_utf16_boundary(view->text, trailing ? best->logical_last : best->logical_first);
         return make_text_range(text, at, at, result);
     }
     HRESULT STDMETHODCALLTYPE GetCaretRange(BOOL* active, ITextRangeProvider** result) override {
@@ -1178,12 +1257,24 @@ void UiAutomation::publish(ui::Tree const& tree) {
         }
     }
     bool const structure = !std::ranges::equal(next->nodes, previous->nodes, [](SemanticNode const& current, SemanticNode const& old) {
-        return current.id == old.id && current.parent_id == old.parent_id && current.role == old.role;
+        return current.id == old.id && current.target_id == old.target_id && current.parent_id == old.parent_id && current.role == old.role;
     });
+    auto const screen_bounds = [](Snapshot const& snap, Rect bounds) {
+        double const s = snap.dpi_scale;
+        return std::array<double, 4>{static_cast<double>(snap.origin.x) + static_cast<double>(bounds.x) * s,
+                                     static_cast<double>(snap.origin.y) + static_cast<double>(bounds.y) * s,
+                                     static_cast<double>(bounds.width) * s, static_cast<double>(bounds.height) * s};
+    };
     for (auto const& node : next->nodes) {
         auto const* old = previous->find(node.id);
-        if (!old || (old->enabled == node.enabled && old->value == node.value && old->label == node.label &&
-                     old->capabilities == node.capabilities)) {
+        if (!old || old->target_id != node.target_id) {
+            continue;
+        }
+        auto const old_screen = screen_bounds(*previous, old->bounds);
+        auto const new_screen = screen_bounds(*next, node.bounds);
+        bool const bounds_changed = old_screen != new_screen;
+        if (!bounds_changed && old->enabled == node.enabled && old->value == node.value && old->label == node.label &&
+            old->capabilities == node.capabilities) {
             continue;
         }
         auto provider = provider_for(node.id == next->nodes.front().id ? std::string_view{} : node.id);
@@ -1195,6 +1286,22 @@ void UiAutomation::publish(ui::Tree const& tree) {
             VariantClear(&before);
             VariantClear(&after);
         };
+        auto rect_variant = [](std::array<double, 4> const& r) {
+            VARIANT result{};
+            auto*   array = SafeArrayCreateVector(VT_R8, 0, 4);
+            if (array) {
+                for (LONG idx = 0; idx < 4; ++idx) {
+                    double v = r[static_cast<std::size_t>(idx)];
+                    static_cast<void>(SafeArrayPutElement(array, &idx, &v));
+                }
+                result.vt = VT_ARRAY | VT_R8;
+                result.parray = array;
+            }
+            return result;
+        };
+        if (bounds_changed) {
+            notify(UIA_BoundingRectanglePropertyId, rect_variant(old_screen), rect_variant(new_screen));
+        }
         auto integer = [](int value) {
             VARIANT result{};
             result.vt = VT_I4;

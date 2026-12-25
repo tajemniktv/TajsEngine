@@ -55,7 +55,7 @@ DockPanel& preferred_tab(WorkspacePreferences& preferences, DockSide side) {
     return preferences.bottom_dock_tab;
 }
 
-int gather_dock_panels(DockColumn& column, WorkspacePreferences& preferences, DockSide side, std::bitset<5> floating) {
+int gather_dock_panels(DockColumn& column, WorkspacePreferences& preferences, DockSide side, std::bitset<5> floating, int gap) {
     int minimum = 0;
     for (auto const pane : panel_orders[std::min<std::size_t>(preferences.dock_tab_order, panel_orders.size() - 1)]) {
         auto const& info = dock_panel(pane);
@@ -73,7 +73,7 @@ int gather_dock_panels(DockColumn& column, WorkspacePreferences& preferences, Do
             minimum = std::max(minimum, info.minimum_width);
         }
     }
-    return minimum == 0 ? 0 : minimum + WorkspaceLayout::gap;
+    return minimum == 0 ? 0 : minimum + gap;
 }
 } // namespace
 
@@ -106,10 +106,14 @@ void move_dock_tab_before(WorkspacePreferences& preferences, DockPanel panel, Do
 }
 
 WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& preferences, bool focus_viewport, std::bitset<5> floating,
-                                 int top) {
+                                 int top, WorkspaceChromeMetrics metrics) {
     using Layout = WorkspaceLayout;
     Layout    result;
-    int const available = client.right - 2 * Layout::gap;
+    int const gap = std::max(2, metrics.gap);
+    int const dock_tabs_h = std::max(24, metrics.dock_tabs_height);
+    int const drawer_tab_h = std::max(26, metrics.drawer_tab_height);
+    int const status_h = std::max(22, metrics.status_height);
+    int const available = client.right - 2 * gap;
     auto      docks = preferences;
     if (available < 810) {
         // A snapped window can fit a dock and the viewport. Share a side tab
@@ -126,12 +130,12 @@ WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& prefer
             preferred_tab(docks, side) = preferred_tab(docks, side == DockSide::Left ? DockSide::Right : DockSide::Left);
         }
     }
-    int const left_min = focus_viewport ? 0 : gather_dock_panels(result.left_dock, docks, DockSide::Left, floating);
-    int const right_min = focus_viewport ? 0 : gather_dock_panels(result.right_dock, docks, DockSide::Right, floating);
+    int const left_min = focus_viewport ? 0 : gather_dock_panels(result.left_dock, docks, DockSide::Left, floating, gap);
+    int const right_min = focus_viewport ? 0 : gather_dock_panels(result.right_dock, docks, DockSide::Right, floating, gap);
     int const min_view = std::clamp(available / 2, 200, Layout::minimum_viewport_width);
     int const spare = std::max(0, available - left_min - right_min - min_view);
-    int const left_extra = left_min ? std::max(0, preferences.left_dock_width + Layout::gap - left_min) : 0;
-    int const right_extra = right_min ? std::max(0, preferences.right_dock_width + Layout::gap - right_min) : 0;
+    int const left_extra = left_min ? std::max(0, preferences.left_dock_width + gap - left_min) : 0;
+    int const right_extra = right_min ? std::max(0, preferences.right_dock_width + gap - right_min) : 0;
     int const extra = left_extra + right_extra;
     int const used = std::min(extra, spare);
     int const left_share = extra > 0 ? used * left_extra / extra : 0;
@@ -139,26 +143,26 @@ WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& prefer
     int const left_width = std::min(dock_limit, left_min + left_share);
     int const right_width = std::min(dock_limit - left_width, right_min + used - left_share);
 
-    int const     bottom = static_cast<int>(client.bottom) - Layout::status_height - Layout::gap;
-    constexpr int left = Layout::gap;
-    int const     right = static_cast<int>(client.right) - Layout::gap;
-    int           viewport_left = left;
-    int           viewport_right = right;
-    auto const    dock = [&](int const width, bool const on_right, DockColumn& column) {
+    int const  bottom = static_cast<int>(client.bottom) - status_h - gap;
+    int const  left = gap;
+    int const  right = static_cast<int>(client.right) - gap;
+    int        viewport_left = left;
+    int        viewport_right = right;
+    auto const dock = [&](int const width, bool const on_right, DockColumn& column) {
         if (width == 0 || !column.active) {
             return;
         }
         auto& pane = result.*dock_panel(*column.active).region;
         if (on_right) {
             viewport_right -= width;
-            pane = {.left = viewport_right + Layout::gap, .top = top, .right = right, .bottom = bottom};
+            pane = {.left = viewport_right + gap, .top = top, .right = right, .bottom = bottom};
             column.splitter = {.left = viewport_right, .top = top, .right = pane.left, .bottom = bottom};
         } else {
             viewport_left += width;
-            pane = {.left = left, .top = top, .right = viewport_left - Layout::gap, .bottom = bottom};
+            pane = {.left = left, .top = top, .right = viewport_left - gap, .bottom = bottom};
             column.splitter = {.left = pane.right, .top = top, .right = viewport_left, .bottom = bottom};
         }
-        column.tabs = {.left = pane.left, .top = pane.top, .right = pane.right, .bottom = pane.top + Layout::dock_tabs_height};
+        column.tabs = {.left = pane.left, .top = pane.top, .right = pane.right, .bottom = pane.top + dock_tabs_h};
         pane.top = column.tabs.bottom;
     };
     dock(left_width, false, result.left_dock);
@@ -167,26 +171,26 @@ WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& prefer
     int   view_end = bottom;
     auto& drawer = result.bottom_dock;
     if (!focus_viewport) {
-        gather_dock_panels(drawer, docks, DockSide::Bottom, floating);
+        gather_dock_panels(drawer, docks, DockSide::Bottom, floating, gap);
     }
     if (drawer.active) {
-        int const  minimum = Layout::minimum_drawer;
-        int const  maximum = std::max(minimum, bottom - top - 2 * Layout::viewport_inset - Layout::minimum_viewport_height - Layout::gap -
-                                                   Layout::drawer_tab_height);
+        int const minimum = Layout::minimum_drawer;
+        int const maximum =
+            std::max(minimum, bottom - top - 2 * Layout::viewport_inset - Layout::minimum_viewport_height - gap - drawer_tab_h);
         int const  height = std::clamp(preferences.drawer_height, minimum, maximum);
         auto&      pane = result.*dock_panel(*drawer.active).region;
         bool const under_outliner = result.left_dock.active == DockPanel::Outliner;
         pane = {.left = under_outliner ? left : viewport_left, .top = bottom - height, .right = viewport_right, .bottom = bottom};
-        drawer.tabs = {.left = pane.left, .top = pane.top - Layout::drawer_tab_height, .right = viewport_right, .bottom = pane.top};
-        view_end = drawer.tabs.top - Layout::gap;
+        drawer.tabs = {.left = pane.left, .top = pane.top - drawer_tab_h, .right = viewport_right, .bottom = pane.top};
+        view_end = drawer.tabs.top - gap;
         drawer.splitter = {.left = pane.left, .top = view_end, .right = viewport_right, .bottom = drawer.tabs.top};
         if (under_outliner) {
             result.outliner.bottom = view_end;
             result.left_dock.splitter.bottom = view_end;
         }
     } else if (drawer.count != 0U) {
-        drawer.tabs = {.left = viewport_left, .top = bottom - Layout::drawer_tab_height, .right = viewport_right, .bottom = bottom};
-        view_end = drawer.tabs.top - Layout::gap;
+        drawer.tabs = {.left = viewport_left, .top = bottom - drawer_tab_h, .right = viewport_right, .bottom = bottom};
+        view_end = drawer.tabs.top - gap;
     }
     result.viewport_frame = {.left = viewport_left, .top = top, .right = viewport_right, .bottom = view_end};
     result.viewport = {.left = viewport_left + Layout::viewport_inset,

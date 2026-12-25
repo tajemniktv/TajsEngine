@@ -19,8 +19,10 @@ EditorWindow::EditorWindow(graphics::Device& device, WindowRole window_role, Hos
         surface = device.create_presentation_surface(window.handle());
     bind_ui(
         [this]() -> ui::Tree& {
-            auto const size = client().dips();
-            workspace.resize(size.width, size.height);
+            sync_platform_typography();
+            auto const view = client();
+            auto const size = view.dips();
+            workspace.resize(size.width, size.height, view.dpi);
             return workspace.semantic_tree();
         },
         [this](ui::InputEvent const& event) { return workspace.input(event); }, [this] { return workspace.text_caret(); },
@@ -52,10 +54,11 @@ void EditorWindow::set_file_import_handler(std::function<void(core::Point, std::
 }
 
 WindowExtent EditorWindow::measure() {
+    sync_platform_typography();
     auto const size = client();
     auto const dpi = size.dpi;
     auto const logical = size.dips();
-    workspace.resize(logical.width, logical.height);
+    workspace.resize(logical.width, logical.height, dpi);
     auto const bounds = workspace.viewport_rect();
     window.set_scene_region({.left = std::lround(bounds.x * dpi),
                              .top = std::lround(bounds.y * dpi),
@@ -67,7 +70,7 @@ WindowExtent EditorWindow::measure() {
 void EditorWindow::update_dirty() {
     bool const redraw = window.take_redraw();
     dirty = workspace.consume_present_dirty() || redraw || dirty;
-    if (dirty && automation.requested()) {
+    if (dirty) {
         publish_ui(workspace.semantic_tree());
     }
 }

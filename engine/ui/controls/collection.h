@@ -90,6 +90,9 @@ class CollectionView {
 public:
     bool update(std::vector<CollectionItem> items, unsigned columns, float row_height, float viewport, float& offset);
     void layout(unsigned columns, float row_height, float viewport, float& offset);
+    // Raises and retains a high-water row pitch for this content/style revision if realized fallback runs require more height.
+    [[nodiscard]] IndexRange visible_fitting(float& offset, StyleRef const& text_style, float vertical_padding = 6.F);
+    [[nodiscard]] float pitch() const noexcept { return row_height_; }
     [[nodiscard]] IndexRange visible(float offset) const;
     [[nodiscard]] std::optional<std::size_t> index(std::string_view id) const;
     [[nodiscard]] std::optional<std::size_t> navigate(std::string_view id, InputEvent const& event, bool hierarchy = false) const;
@@ -101,8 +104,11 @@ private:
     void arrange(std::span<CollectionItem const> items, bool changed, unsigned columns, float row_height, float viewport, float& offset);
     std::vector<CollectionItem> items_;
     unsigned                    columns_ = 1;
+    float                       base_row_height_ = 1.F;
+    float                       high_water_pitch_ = 1.F;
     float                       row_height_ = 1.F;
     float                       viewport_ = 0.F;
+    StyleRef                    pitch_style_{};
 };
 
 void bind_collection_navigation(Widget& container, Tree& tree, CollectionView const& model,

@@ -5,6 +5,7 @@
 #include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/interactions.h"
 #include "engine/ui/controls/inspection.h"
+#include "engine/ui/text_layout.h"
 
 #include <algorithm>
 #include <array>
@@ -70,10 +71,12 @@ struct Examples {
         auto const       width = std::min(body.placement.width, 500.F);
         std::array const fields{InspectionField{"target", L"Output", L"Courtyard / Lighting"},
                                 InspectionField{"size", L"Resolution", L"2048 × 2048"}};
-        property_inspector(body, "inspection.properties", {0, 0, width, 52.F}, g.theme(), fields);
-        comparison_row(body, "inspection.quality", {0, 56.F, width, 30.F}, g.theme(), L"Quality", L"Draft", L"Final");
+        auto const&      style = g.style();
+        float const      props = property_inspector_height(style, fields.size());
+        property_inspector(body, "inspection.properties", {0, 0, width, props}, style, fields);
+        comparison_row(body, "inspection.quality", {0, props + 4.F, width, 30.F}, style, L"Quality", L"Draft", L"Final");
         task_progress(
-            body, "inspection.task", {0, 98.F, width, 34.F}, g.theme(), L"Baking light maps",
+            body, "inspection.task", {0, props + 46.F, width, 34.F}, style, L"Baking light maps",
             known_progress ? std::optional{.65F} : std::nullopt,
             [this, &g] {
                 cancelling = true;
@@ -122,7 +125,7 @@ struct Examples {
             mixed = next;
             g.invalidate();
         });
-        style_button(tri_state, g.theme());
+        style_button(tri_state, g.style());
         auto expand = [this, &g](bool value) {
             expanded = value;
             g.invalidate();
@@ -247,8 +250,9 @@ struct Examples {
         auto const       layout =
             bind_table(list, header, columns, static_cast<int>(names.size()), width, [&](TableColumn const& column, Rect area) {
                 auto item = control_widget(column.id, Role::Header, area, column.title);
-                item.on_paint = [theme = g.theme()](Widget const& self, DrawList& out) {
-                    out.text(self.bounds, self.label, theme.control_font_size, theme.text, true);
+                item.text_style = g.style().role(TextRole::ControlStrong);
+                item.on_paint = [color = g.theme().text, text_style = item.text_style](Widget const& self, DrawList& out) {
+                    out.text(self.bounds, self.label, text_style, color);
                 };
                 return item;
             });
@@ -622,18 +626,534 @@ struct Examples {
                      },
                      {.active = scale == next});
         }
-        auto const& t = g.theme();
+        // This is a simulated layout scale preview. It does not exercise a monitor transition.
+        auto const& st = g.style();
+        auto const& t = st.theme;
         auto&       sample =
             box(body, "dpi.sample", Role::Panel, {0.F, 140.F, std::min(220.F * scale, w), 79.F * scale}, L"Scaled layout sample", t.chrome);
         sample.layout = Layout::Column;
-        sample.gap = t.spacing * scale;
-        sample.padding = Insets::all(t.spacing * scale);
+        sample.gap = st.section_gap() * scale;
+        sample.padding = Insets::all(st.section_gap() * scale);
         auto& info = sample.add(control_widget("dpi.sample.label", Role::Label, {.height = 23.F * scale}, L"Layout scale preview"));
         info.value = std::format(L"{:.0f}%", scale * 100.F);
-        info.on_paint = [color = t.text, size = t.font_size * scale](Widget const& self, DrawList& out) {
-            out.text(self.bounds, self.label, size, color, false, Font::Interface, TextOverflow::Ellipsis);
+        info.text_style = st.override_role(TextRole::Body, {.em_dip = default_role_spec(TextRole::Body).em_dip * scale});
+        info.on_paint = [color = t.text, text_style = info.text_style](Widget const& self, DrawList& out) {
+            out.text(self.bounds, self.label, text_style, color, TextOverflow::Ellipsis);
         };
-        g.button(sample, "dpi.sample.button", {.width = 125.F * scale, .height = t.control_height * scale}, L"Sample button", [] {});
+        g.button(sample, "dpi.sample.button", {.width = 125.F * scale, .height = st.control_height() * scale}, L"Sample button", [] {});
+    }
+
+    // Typography comparison. A is locked to the reference profile, B is the editable candidate. Both panes use one builder.
+    struct TypeCandidate {
+        std::wstring         family{};
+        float                scale_pct = 100.F;
+        Density              density = Density::Standard;
+        std::optional<float> width{};
+        unsigned             control_weight = 400U;
+        unsigned             heading_weight = 600U;
+        OpticalMode          optical = OpticalMode::Default;
+        float                optical_points = 10.5F;
+        bool operator==(TypeCandidate const&) const = default;
+
+        [[nodiscard]] TypographyProfile profile() const {
+            TypographyProfile out{};
+            if (!family.empty()) {
+                out.interface_families.push_back(family);
+            }
+            out.text_scale = scale_pct * .01F;
+            out.density = density;
+            out.width_axis = width;
+            out.optical = optical;
+            if (optical == OpticalMode::Fixed) {
+                out.fixed_optical_points = optical_points;
+            }
+            if (control_weight != 400U) {
+                out.role_override(TextRole::Control) = RoleOverride{.weight = control_weight};
+            }
+            if (heading_weight != 600U) {
+                out.role_override(TextRole::Heading) = RoleOverride{.weight = heading_weight};
+            }
+            return out;
+        }
+    };
+
+    struct TypePane {
+        std::wstring   text = L"Zażółć gęślą jaźń";
+        std::wstring   number = L"12,50";
+        std::wstring   number_error{};
+        ToggleState    mixed = ToggleState::Mixed;
+        std::size_t    tab = 0;
+        float          offset = 0.F;
+        CollectionView rows{};
+        std::wstring   popup_result = L"No action chosen";
+    };
+
+    TypeCandidate                  type_b{};
+    std::array<TypePane, 2>        type_panes{};
+    bool                           type_live = true;
+    bool                           type_swapped = false;
+    bool                           type_narrow = false;
+    bool                           type_overlay = false;
+    std::size_t                    type_visible_pane = 1;
+    std::shared_ptr<UiStyle const> type_style_a{}, type_style_b{};
+    TypeCandidate                  type_style_b_source{};
+    std::uint64_t                  type_style_generation = 0;
+    Theme                          type_theme{};
+
+    void refresh_type_styles(Gallery& g) {
+        auto const generation = font_catalog_generation();
+        bool const catalog_changed = generation != type_style_generation || !(type_theme == g.theme());
+        if (!type_style_a || catalog_changed) {
+            type_style_a = make_shared_ui_style(g.theme(), {}, 1.F);
+        }
+        if (!type_style_b || catalog_changed || !(type_style_b_source == type_b)) {
+            type_style_b = make_shared_ui_style(g.theme(), type_b.profile(), 1.F);
+            type_style_b_source = type_b;
+        }
+        type_style_generation = generation;
+        type_theme = g.theme();
+    }
+
+    static Widget& type_text(Widget& parent, std::string id, Rect area, std::wstring text, StyleRef style, Color color,
+                             TextOverflow overflow, bool overlay, Theme const& theme) {
+        auto item = control_widget(std::move(id), Role::Label, area, std::move(text));
+        item.text_style = style;
+        item.on_paint = [style, color, overflow, overlay, theme](Widget const& self, DrawList& out) {
+            out.push_clip(self.bounds);
+            out.text(self.bounds, self.label, style, color, overflow);
+            out.pop_clip();
+            if (!overlay) {
+                return;
+            }
+            auto const  b = self.bounds;
+            auto const  m = measure_text_metrics(self.label, b.width, {.style = style, .overflow = overflow}, b.height);
+            float const top = overflow == TextOverflow::Wrap ? b.y : b.y + (b.height - m.height) * .5F;
+            Color const none{.a = 0.F};
+            out.rectangle(b, none, 0.F, rgb(0x81c8be, .8F));                                                         // target
+            out.rectangle({b.x, top, std::min(b.width, m.width_including_trailing_whitespace), m.height}, none, 0.F, // inner
+                          rgb(0xca9ee6, .8F));
+            out.rectangle({b.x + m.ink_bounds.x, top + m.ink_bounds.y, m.ink_bounds.width, m.ink_bounds.height}, none, 0.F,
+                          rgb(0xef9f76, .8F));                                        // ink
+            out.rectangle({b.x, top + m.baseline, b.width, 1.F}, rgb(0xe5c890, .9F)); // baseline
+            static_cast<void>(theme);
+        };
+        return parent.add(std::move(item));
+    }
+
+    void open_type_menu(Gallery& g, std::string const& prefix, TypePane& pane) {
+        auto const* invoker = g.find(prefix + ".popup");
+        if (!invoker) {
+            return;
+        }
+        auto entry = [&g, &pane, prefix](std::string id, std::wstring const& title, std::wstring_view keywords = {}) {
+            return MenuItem{.id = prefix + ".menu." + id,
+                            .label = title,
+                            .choose =
+                                [&g, &pane, title] {
+                                    pane.popup_result = title;
+                                    g.invalidate();
+                                },
+                            .keywords = keywords};
+        };
+        g.menu().open(prefix + ".menu", invoker->bounds,
+                      {entry("rename", L"Zmień nazwę · Rename", L"edit name"),
+                       entry("reveal", L"Pokaż w folderze · Reveal"),
+                       {.id = prefix + ".menu.delete", .label = L"Usuń · Delete", .enabled = false},
+                       entry("inspect", L"Właściwości · Properties", L"details")},
+                      true);
+    }
+
+    // Builds one production sample pane. Returns its content height.
+    float type_pane(Gallery& g, Widget& parent, std::string const& prefix, Rect area, std::shared_ptr<UiStyle const> const& style,
+                    TypePane& pane, std::wstring title) {
+        auto const& st = *style;
+        auto const& t = st.theme;
+        auto&       group = parent.add(control_widget(prefix, Role::Group, area, std::move(title)));
+        group.style = style;
+        group.clip_children = true;
+        float const w = area.width;
+        float const gap = st.section_gap();
+        float const row = st.control_height();
+        float const pad = st.metrics.min_padding_y;
+        bool const  overlay = type_overlay;
+        float       y = 0.F;
+        auto const  single_h = [&](TextRole role) { return std::ceil(st.line_height(role)) + 2.F * pad; };
+        auto const  line = [&](std::string id, std::wstring text, TextRole role, Color color, TextOverflow overflow = TextOverflow::Clip) {
+            float const h = overflow == TextOverflow::Wrap
+                                ? std::ceil(measure_text(text, w, st.role(role), TextOverflow::Wrap).height) + pad
+                                : single_h(role);
+            type_text(group, prefix + "." + id, {0.F, y, w, h}, std::move(text), st.role(role), color, overflow, overlay, t);
+            y += h + gap * .5F;
+        };
+        line("heading", L"Zażółć gęślą jaźń · Łódź", TextRole::Heading, t.text, TextOverflow::Ellipsis);
+        line("digits", L"WiIl1 0O 12,50 ms", TextRole::Body, t.text);
+        auto& marks = group.children.back();
+        static_cast<void>(marks);
+        line("marks", L"Decomposed e\u0301 \u00b7 trailing spaces   ", TextRole::Control, t.muted);
+        line("bidi", L"abc \u05d0\u05d1\u05d2 123", TextRole::Body, t.text);
+        line("cjk", L"\u65e5\u672c\u8a9e \u00b7 \U0001F680", TextRole::Body, t.text);
+        line("caption", L"Caption · metadata 2048 × 2048", TextRole::Caption, t.muted);
+
+        g.button(
+            group, prefix + ".icon", {0.F, y, row + 4.F, row}, L"Add item", [] {}, {.quiet = true, .icon_only = true, .icon = 0xe710}, true,
+            Role::Button, {}, style);
+        auto& mixed = group.add(control_widget(prefix + ".mixed", Role::Toggle,
+                                               {row + 12.F, y, std::max(0.F, std::min(210.F, w - row - 12.F)), row}, L"Mixed selection"));
+        bind_toggle(mixed, pane.mixed, [&g, &pane](ToggleState next) {
+            pane.mixed = next;
+            g.invalidate();
+        });
+        style_button(mixed, st);
+        y += row + gap;
+
+        line("text.label", L"Name", TextRole::Control, t.muted);
+        auto& field = group.add(control_widget(prefix + ".text", Role::TextField, {0.F, y, w, row}, L"Name"));
+        g.controls().bind_text(
+            field, pane.text,
+            [&g, &pane](std::wstring value) {
+                pane.text = std::move(value);
+                g.invalidate();
+            },
+            false, style);
+        y += row + gap * .5F;
+        auto& disabled = group.add(control_widget(prefix + ".disabled", Role::TextField, {0.F, y, w, row}, L"Disabled field"));
+        disabled.enabled = false;
+        g.controls().bind_text(disabled, L"Disabled · Wyłączone", {}, false, style);
+        y += row + gap * .5F;
+        line("number.label", L"Duration (ms, 0–1000)", TextRole::Control, t.muted);
+        auto& number = group.add(control_widget(prefix + ".number", Role::TextField, {0.F, y, std::min(w, 160.F), row}, L"Duration"));
+        g.controls().bind_text(
+            number, pane.number,
+            [&g, &pane](std::wstring value) {
+                std::wstring normalized = value;
+                std::ranges::replace(normalized, L',', L'.');
+                wchar_t*   end = nullptr;
+                auto const parsed = std::wcstof(normalized.c_str(), &end);
+                if (normalized.empty() || *end || !std::isfinite(parsed) || parsed < 0.F || parsed > 1000.F) {
+                    pane.number_error = L"Enter a duration between 0 and 1000 ms.";
+                } else {
+                    pane.number = std::move(value);
+                    pane.number_error.clear();
+                }
+                g.invalidate();
+            },
+            false, style);
+        y += row + gap * .25F;
+        if (!pane.number_error.empty()) {
+            line("number.error", pane.number_error, TextRole::Control, t.warning, TextOverflow::Wrap);
+        }
+        line("path", L"Content/Environments/Courtyard/Materials/Weathered_Copper_Roof_Tiles_Variant_03.tmat", TextRole::Caption, t.muted,
+             TextOverflow::Ellipsis);
+
+        auto&                tabs = group.add(control_widget(prefix + ".tabs", Role::TabList, {0.F, y, w, row}, L"Sample tabs"));
+        constexpr std::array tab_titles{L"Właściwości", L"Szczegóły", L"Historia"};
+        float                tx = 0.F;
+        for (std::size_t i = 0; i < tab_titles.size(); ++i) {
+            float const tw = std::ceil(measure_text(tab_titles[i], 1000.F, st.role(TextRole::Control), TextOverflow::Clip).width) +
+                             3.F * st.field_inset_x();
+            if (tx + tw > w) {
+                break;
+            }
+            g.button(
+                tabs, std::format("{}.tab.{}", prefix, i), {tx, 0.F, tw, row}, tab_titles[i],
+                [&g, &pane, i] {
+                    pane.tab = i;
+                    g.invalidate();
+                },
+                {.active = pane.tab == i}, true, Role::Tab, {}, style);
+            tx += tw + 4.F;
+        }
+        bind_tabs(tabs, g.event_tree(), std::format("{}.tab.{}", prefix, pane.tab));
+        y += row + gap;
+
+        constexpr std::size_t row_count = 40;
+        float const           rows_h = std::max(row * 4.F, 120.F);
+        auto&                 frame = group.add(control_widget(prefix + ".rows", Role::List, {0.F, y, w, rows_h}, L"Virtual rows"));
+        frame.clip_children = true;
+        frame.on_paint = [fill = t.chrome](Widget const& self, DrawList& out) { out.rectangle(self.bounds, fill, 4.F); };
+        std::vector<CollectionItem> items;
+        items.reserve(row_count);
+        for (std::size_t i = 0; i < row_count; ++i) {
+            items.push_back({std::format("{}.row.{}", prefix, i),
+                             i % 3U == 1U ? std::format(L"Łódź_{:02} · Ångström", i) : std::format(L"Asset_{:02}", i),
+                             {}});
+        }
+        pane.rows.update(std::move(items), 1U, row, rows_h, pane.offset);
+        auto const  visible = pane.rows.visible_fitting(pane.offset, st.role(TextRole::Control), 2.F * pad + 4.F);
+        float const pitch = pane.rows.pitch();
+        g.controls().bind_scroll_region(frame, pane.offset, pane.rows.extent());
+        for (auto i = visible.begin; i < visible.end; ++i) {
+            auto const& item = pane.rows.items()[i];
+            auto&       button = g.button(
+                frame, item.id, {0.F, pitch * static_cast<float>(i) - pane.offset, std::max(0.F, w - 4.F), pitch - 2.F}, item.label, [] {},
+                {.quiet = true}, true, Role::ListItem, {}, style);
+            button.target_id = item.id;
+            button.tab_stop = false;
+        }
+        y += rows_h + gap;
+
+        float const popup_w =
+            std::min(w, std::ceil(measure_text(L"Search actions", 1000.F, st.role(TextRole::Control), TextOverflow::Clip).width) +
+                            5.F * st.field_inset_x() + 16.F);
+        g.button(
+            group, prefix + ".popup", {0.F, y, popup_w, row}, L"Search actions",
+            [this, &g, prefix, &pane] { open_type_menu(g, prefix, pane); }, {.disclosure = chevron}, true, Role::Button, {}, style);
+        auto& result = type_text(group, prefix + ".popup.result", {popup_w + 8.F, y, std::max(0.F, w - popup_w - 8.F), row},
+                                 pane.popup_result, st.role(TextRole::Control), t.muted, TextOverflow::Ellipsis, overlay, t);
+        result.value = pane.popup_result;
+        y += row + gap;
+        line("warning",
+             L"Ostrzeżenie: the selected material uses a texture that is missing mip levels. Wrapped warnings keep their full text.",
+             TextRole::Control, t.warning, TextOverflow::Wrap);
+        group.placement.height = std::max(area.height, y);
+        return y;
+    }
+
+    void typography(Gallery& g, Widget& body) {
+        refresh_type_styles(g);
+        auto const& st = g.style();
+        auto const& t = st.theme;
+        float const w = body.placement.width;
+        float const row = st.control_height();
+        float const gap = st.section_gap();
+        float       y = 0.F;
+        auto const  measure_button = [&](std::wstring_view text) {
+            return std::ceil(measure_text(text, 1000.F, st.role(TextRole::Control), TextOverflow::Clip).width) + 3.F * st.field_inset_x();
+        };
+        // Controls stay outside the styled subtree and use the Gallery style.
+        auto const choice_row = [&](std::string id, std::wstring caption, auto const& options, auto selected, auto apply,
+                                    bool enabled = true) {
+            float const label_w = std::min(120.F, w * .3F);
+            g.label(body, id + ".label", {0.F, y, label_w, row}, std::move(caption));
+            auto& group = body.add(control_widget(id, Role::Group, {label_w, y, std::max(0.F, w - label_w), row}, L""));
+            float x = 0.F;
+            for (std::size_t i = 0; i < options.size(); ++i) {
+                auto const& [title, value] = options[i];
+                float const bw = measure_button(title);
+                g.button(
+                    group, std::format("{}.{}", id, i), {x, 0.F, bw, row}, title,
+                    [this, &g, apply, value] {
+                        apply(value);
+                        g.invalidate();
+                    },
+                    {.active = selected == value}, enabled);
+                x += bw + 4.F;
+            }
+            y += row + 4.F;
+        };
+
+        std::vector<std::pair<std::wstring, std::wstring>> families{{L"Segoe UI", L""}};
+        auto const                                         sf = detect_installed_sf_family();
+        families.emplace_back(sf ? *sf : std::wstring(L"SF (unavailable)"), sf ? *sf : std::wstring(L"SF Pro"));
+        if (has_installed_family(L"Segoe UI Variable Text")) {
+            families.emplace_back(L"Segoe UI Variable", L"Segoe UI Variable Text");
+        }
+        choice_row("type.family", L"Family", families, type_b.family, [this](std::wstring const& f) { type_b.family = f; });
+        auto const&  control_b = *type_style_b->role(TextRole::Control);
+        std::wstring family_status =
+            std::format(L"B uses {} ({})", control_b.effective_family,
+                        control_b.family_model == FamilyModel::Typographic ? L"typographic" : L"weight/stretch/style");
+        if (!sf) {
+            family_status += L" · No SF family is installed. This is not an SF comparison.";
+        }
+        if (control_b.used_fallback_family && !type_b.family.empty()) {
+            family_status += std::format(L" · Requested {} is unavailable, using fallback.", type_b.family);
+        }
+        if (!control_b.diagnostic.empty()) {
+            family_status += L" · " + control_b.diagnostic;
+        }
+        float const status_h = std::ceil(measure_text(family_status, w, st.role(TextRole::Body), TextOverflow::Wrap).height) + 4.F;
+        auto&       status = g.label(body, "type.family.status", {0.F, y, w, status_h}, family_status);
+        status.value = control_b.effective_family;
+        y += status_h + 4.F;
+
+        std::array const scales{std::pair{std::wstring(L"90%"), 90.F}, std::pair{std::wstring(L"96%"), 96.F},
+                                std::pair{std::wstring(L"100%"), 100.F}, std::pair{std::wstring(L"110%"), 110.F},
+                                std::pair{std::wstring(L"125%"), 125.F}};
+        choice_row("type.scale", L"Text scale", scales, type_b.scale_pct, [this](float v) { type_b.scale_pct = v; });
+
+        auto const*      wdth = control_b.find_axis(axis_tag_wdth);
+        bool const       width_available = wdth && wdth->variable();
+        std::array const widths{std::pair{std::wstring(L"Default"), std::optional<float>{}},
+                                std::pair{std::wstring(L"97"), std::optional{97.F}}, std::pair{std::wstring(L"90"), std::optional{90.F}}};
+        choice_row(
+            "type.width", width_available ? L"Width" : L"Width (no wdth)", widths, type_b.width,
+            [this](std::optional<float> v) { type_b.width = v; }, width_available);
+
+        std::array const weights{std::pair{std::wstring(L"Control 400"), 400U}, std::pair{std::wstring(L"Control 375"), 375U},
+                                 std::pair{std::wstring(L"Control 450"), 450U}};
+        choice_row("type.weight", L"Weight", weights, type_b.control_weight, [this](unsigned v) { type_b.control_weight = v; });
+
+        std::array const opticals{std::pair{std::wstring(L"Default"), OpticalMode::Default},
+                                  std::pair{std::wstring(L"Auto"), OpticalMode::Auto},
+                                  std::pair{std::wstring(L"Fixed 10.5 pt"), OpticalMode::Fixed}};
+        choice_row("type.optical", L"Optical size", opticals, type_b.optical, [this](OpticalMode v) { type_b.optical = v; });
+
+        std::array const densities{std::pair{std::wstring(L"Compact"), Density::Compact},
+                                   std::pair{std::wstring(L"Standard"), Density::Standard},
+                                   std::pair{std::wstring(L"Comfortable"), Density::Comfortable}};
+        choice_row("type.density", L"Density", densities, type_b.density, [this](Density v) { type_b.density = v; });
+
+        // Actions row.
+        {
+            auto& actions = body.add(control_widget("type.actions", Role::Group, {0.F, y, w, row}, L"Comparison actions"));
+            float x = 0.F;
+            auto  action = [&](std::string id, std::wstring title, std::function<void()> invoke, bool active = false) {
+                float const bw = measure_button(title);
+                g.button(actions, std::move(id), {x, 0.F, bw, row}, std::move(title), std::move(invoke), {.active = active});
+                x += bw + 4.F;
+            };
+            action("type.reset", L"Reset B", [this, &g] {
+                type_b = {};
+                g.invalidate();
+            });
+            action("type.swap", L"Swap", [this, &g] {
+                type_swapped = !type_swapped;
+                type_visible_pane = 1U - type_visible_pane;
+                g.invalidate();
+            });
+            action(
+                "type.live", type_live ? L"B live (Ctrl+Shift+M)" : L"B shows A (Ctrl+Shift+M)",
+                [this, &g] {
+                    type_live = !type_live;
+                    g.invalidate();
+                },
+                type_live);
+            action(
+                "type.overlay", L"Geometry overlay",
+                [this, &g] {
+                    type_overlay = !type_overlay;
+                    g.invalidate();
+                },
+                type_overlay);
+            action(
+                "type.narrow", L"Single pane",
+                [this, &g] {
+                    type_narrow = !type_narrow;
+                    g.invalidate();
+                },
+                type_narrow);
+            y += row + gap;
+        }
+
+        // Optical specimen strip reads actual DirectWrite run coordinates.
+        {
+            std::wstring previous_axes;
+            for (float const em : {12.F, 13.F, 14.F, 15.F, 18.F, 24.F}) {
+                auto const   style = type_style_b->override_role(TextRole::Body, {.em_dip = em});
+                auto const   runs = inspect_text_runs(L"Hamburgefonstiv", {2000.F, 200.F}, {.style = style});
+                std::wstring axes;
+                std::wstring face;
+                if (!runs.empty()) {
+                    face = runs.front().family_name + L" " + runs.front().face_name;
+                    for (auto const& axis : runs.front().actual_axes) {
+                        axes += std::format(L"{} {:.2f} ", format_axis_tag_wide(axis.tag), axis.value);
+                    }
+                }
+                bool const   identical = !previous_axes.empty() && axes == previous_axes;
+                std::wstring info =
+                    std::format(L"{:.4g} DIP · {:.2f} pt ref · {} · {}{}", style->effective_em_dip, style->reference_optical_points, face,
+                                axes.empty() ? std::wstring(L"static") : axes, identical ? L" · same instance" : L"");
+                previous_axes = axes;
+                float const h = std::ceil(st.line_height(TextRole::Caption)) + 4.F;
+                float const sample_h = std::ceil(role_line_height(style)) + 2.F;
+                type_text(body, std::format("type.optical.specimen.{}", static_cast<int>(em)), {0.F, y, w * .45F, sample_h},
+                          L"Hamburgefonstiv", style, t.text, TextOverflow::Clip, false, t);
+                auto& meta = type_text(body, std::format("type.optical.info.{}", static_cast<int>(em)),
+                                       {w * .45F + 8.F, y, w * .55F - 8.F, sample_h}, info, st.role(TextRole::Caption), t.muted,
+                                       TextOverflow::Ellipsis, false, t);
+                meta.value = axes;
+                y += std::max(h, sample_h);
+            }
+            y += gap;
+        }
+
+        // Actual glyph-run inspection for the candidate Control role.
+        {
+            auto const runs =
+                inspect_text_runs(L"Zażółć gęślą jaźń · 日本語 🚀", {2000.F, 200.F}, {.style = type_style_b->role(TextRole::Control)});
+            std::wstring summary = L"B runs: ";
+            std::size_t  fallback = 0;
+            for (auto const& run : runs) {
+                fallback += run.fallback_family ? 1U : 0U;
+                summary +=
+                    std::format(L"[{} {}{}{} · {} glyphs · {:.1f} DIP{}] ", run.family_name, run.face_name,
+                                run.simulated_bold ? L" (simulated bold)" : L"", run.fallback_family ? L" fallback" : L"", run.glyph_count,
+                                run.advance_width, run.missing_glyphs ? std::format(L" · {} missing", run.missing_glyphs) : std::wstring{});
+            }
+            summary += std::format(L"· fallback runs {}", fallback);
+            if (!control_b.adjustments.empty()) {
+                summary += L" · adjusted:";
+                for (auto const& adjustment : control_b.adjustments) {
+                    summary += std::format(L" {} {:.1f}→{:.1f}{}", format_axis_tag_wide(adjustment.tag), adjustment.requested,
+                                           adjustment.effective,
+                                           adjustment.kind == AxisAdjustmentKind::InactiveUnsupported ? L" (inactive)" : L"");
+                }
+            }
+            if (control_b.weight_approximated) {
+                summary += std::format(L" · weight {} approximated by {}", control_b.requested_weight, control_b.effective_weight);
+            }
+            float const h = std::ceil(measure_text(summary, w, st.role(TextRole::Caption), TextOverflow::Wrap).height) + 4.F;
+            auto&       info =
+                type_text(body, "type.runs", {0.F, y, w, h}, summary, st.role(TextRole::Caption), t.muted, TextOverflow::Wrap, false, t);
+            info.value = std::to_wstring(runs.size());
+            y += h + gap;
+        }
+
+        constexpr float min_pane = 300.F;
+        bool const      single = type_narrow || w < 2.F * min_pane + gap;
+        auto const      b_style = type_live ? type_style_b : type_style_a;
+        if (single) {
+            auto& pick = body.add(control_widget("type.pane", Role::TabList, {0.F, y, w, row}, L"Visible pane"));
+            float x = 0.F;
+            for (std::size_t i = 0; i < 2; ++i) {
+                std::wstring title = i == 0 ? L"A · Reference" : L"B · Candidate";
+                float const  bw = measure_button(title);
+                g.button(
+                    pick, i == 0 ? "type.pane.a" : "type.pane.b", {x, 0.F, bw, row}, std::move(title),
+                    [this, &g, i] {
+                        type_visible_pane = i;
+                        g.invalidate();
+                    },
+                    {.active = type_visible_pane == i}, true, Role::Tab);
+                x += bw + 4.F;
+            }
+            bind_tabs(pick, g.event_tree(), type_visible_pane == 0 ? "type.pane.a" : "type.pane.b");
+            y += row + gap;
+            float const h = type_visible_pane == 0
+                                ? type_pane(g, body, "type.a", {0.F, y, w, 0.F}, type_style_a, type_panes[0], L"Reference A")
+                                : type_pane(g, body, "type.b", {0.F, y, w, 0.F}, b_style, type_panes[1], L"Candidate B");
+            y += h;
+        } else {
+            float const pane_w = (w - gap) * .5F;
+            float const left = 0.F, right = pane_w + gap;
+            float const ax = type_swapped ? right : left, bx = type_swapped ? left : right;
+            float const ha = type_pane(g, body, "type.a", {ax, y, pane_w, 0.F}, type_style_a, type_panes[0], L"Reference A");
+            float const hb = type_pane(g, body, "type.b", {bx, y, pane_w, 0.F}, b_style, type_panes[1], L"Candidate B");
+            y += std::max(ha, hb);
+        }
+        if (type_overlay) {
+            if (auto caret = g.controls().text_caret()) {
+                auto& marker = body.add(control_widget("type.caret.overlay", Role::None, {0.F, 0.F, 0.F, 0.F}));
+                marker.enabled = false;
+                marker.on_paint = [rect = *caret](Widget const&, DrawList& out) {
+                    out.rectangle({rect.x - 1.F, rect.y, rect.width + 2.F, rect.height}, Color{.a = 0.F}, 0.F, rgb(0xe78284));
+                };
+            }
+        }
+        static_cast<void>(y);
+    }
+
+    bool typography_shortcut(Gallery& g, InputEvent const& event) {
+        if (event.type == InputType::KeyDown && event.control && event.shift && !event.alt && event.key == 'M') {
+            if (!event.repeat) {
+                type_live = !type_live;
+                // Rebuilding keeps stable IDs, so an active edit survives the style change without commit or blur.
+                g.invalidate();
+            }
+            return true;
+        }
+        return false;
     }
 };
 } // namespace
@@ -671,6 +1191,12 @@ void register_gallery_examples(Gallery& gallery, GalleryExampleHost host) {
     add("inspection", L"Inspection & progress", L"Property inspector, comparison row, task progress and cancellation", 186.F,
         &Examples::inspection);
     add("dpi", L"DPI & scaling", L"Per-monitor DPI and selectable layout scaling", 308.F, &Examples::dpi);
+    gallery.add({.id = "typography",
+                 .title = L"Typography & density",
+                 .coverage = L"Reference A and candidate B styles, family, scale, width, weight, optical size, density and glyph runs",
+                 .minimum_height = 900.F,
+                 .build = [examples](Gallery& g, Widget& body) { examples->typography(g, body); },
+                 .shortcut = [examples](Gallery& g, InputEvent const& event) { return examples->typography_shortcut(g, event); }});
 }
 
 void register_detached_gallery_panel(Gallery& gallery, std::shared_ptr<GalleryDockSample> panel, std::function<void()> dock,

@@ -3,6 +3,7 @@
 #include "engine/ui/controls/controls.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <limits>
 #include <string>
@@ -150,37 +151,50 @@ void PlayHud::refresh() {
         return;
     }
 
-    auto const&     text = polish_ ? polish : english;
-    ui::Theme const theme;
-    ui::Rect const  viewport{.width = viewport_.width, .height = viewport_.height};
-    auto            root = ui::control_widget("hud", ui::Role::Window, viewport, text.heading);
-    float const     width = std::clamp(viewport.width - 24.F, 180.F, 348.F);
-    float const     content = width - 24.F;
-    float const     half = (content - 8.F) / 2.F;
-    float const     third = (content - 16.F) / 3.F;
-    float const     panel_height = (lights_.empty() ? 122.F : 202.F) + (play_.supports_checkpoint() ? 40.F : 0.F);
-    auto&           panel = root.add(ui::control_widget("hud.lighting", ui::Role::Panel, {12, 12, width, panel_height}));
+    auto const& text = polish_ ? polish : english;
+    // Runtime HUD uses its own independent profile, never reading editor preferences.
+    auto const     style = ui::default_ui_style();
+    auto const&    theme = style->theme;
+    ui::Rect const viewport{.width = viewport_.width, .height = viewport_.height};
+    auto           root = ui::control_widget("hud", ui::Role::Window, viewport, text.heading);
+    root.style = style;
+    float const width = std::clamp(viewport.width - 24.F, 180.F, 348.F);
+    float const content = width - 24.F;
+    float const gap = style->section_gap();
+    float const half = (content - gap) / 2.F;
+    float const third = (content - 2.F * gap) / 3.F;
+    float const heading_h = std::max(26.F, std::ceil(style->line_height(ui::TextRole::Heading)) + 6.F);
+    float const body_h = std::max(26.F, std::ceil(style->line_height(ui::TextRole::Body)) + 6.F);
+    float const button_h = std::max(32.F, style->control_height() + 4.F);
+    float const button_step = button_h + gap;
+    float const value_y = 9.F + heading_h + 1.F;
+    float const controls_y = value_y + body_h + gap + 4.F;
+    float       bottom = lights_.empty() ? controls_y : controls_y + 2.F * button_step;
+    float const panel_height = bottom + (play_.supports_checkpoint() ? button_step : 0.F) + button_h + 16.F;
+    auto&       panel = root.add(ui::control_widget("hud.lighting", ui::Role::Panel, {12, 12, width, panel_height}));
     panel.on_paint = [theme](auto const& self, ui::DrawList& out) {
         out.rectangle(self.bounds, theme.chrome, theme.panel_radius, theme.border);
     };
-    auto label = [&](std::string id, float y, std::wstring caption, bool heading) {
-        auto item = ui::control_widget(std::move(id), ui::Role::Label, {12, y, content, 26}, std::move(caption));
-        item.on_paint = [theme, heading](auto const& self, ui::DrawList& out) {
-            out.text(self.bounds, self.label, heading ? theme.heading_font_size : theme.font_size, heading ? theme.text : theme.muted,
-                     heading, ui::Font::Interface, ui::TextOverflow::Ellipsis);
+    auto label = [&](std::string id, float y, float h, std::wstring caption, bool heading) {
+        auto       item = ui::control_widget(std::move(id), ui::Role::Label, {12, y, content, h}, std::move(caption));
+        auto const text_style = style->role(heading ? ui::TextRole::Heading : ui::TextRole::Body);
+        item.text_style = text_style;
+        auto const color = heading ? theme.text : theme.muted;
+        item.on_paint = [text_style, color](auto const& self, ui::DrawList& out) {
+            out.text(self.bounds, self.label, text_style, color, ui::TextOverflow::Ellipsis);
         };
         panel.add(std::move(item));
     };
     auto button = [&](std::string id, float x, float y, float w, std::wstring caption, auto action, bool enabled = true) {
-        auto item = ui::control_widget(std::move(id), ui::Role::Button, {x, y, w, 32}, std::move(caption));
+        auto item = ui::control_widget(std::move(id), ui::Role::Button, {x, y, w, button_h}, std::move(caption));
         item.enabled = enabled;
-        ui::style_button(item, theme);
+        ui::style_button(item, *style);
         ui::bind_button(item, std::move(action));
         panel.add(std::move(item));
     };
-    label("hud.title", 9, text.heading, true);
+    label("hud.title", 9, heading_h, text.heading, true);
     if (lights_.empty()) {
-        label("hud.value", 36, text.empty, false);
+        label("hud.value", value_y, body_h, text.empty, false);
     } else {
         auto const selected = std::ranges::find(lights_, selection_);
         auto const index = selected == lights_.end() ? std::size_t{} : static_cast<std::size_t>(selected - lights_.begin());
@@ -188,35 +202,36 @@ void PlayHud::refresh() {
         auto const& source = play_.session().level().get<scene::LightComponent>(selection_);
         auto const  value = source.properties.intensity;
         auto const  unit = source.kind == scene::LightKind::Directional ? L"lx" : L"cd";
-        label("hud.value", 36, std::format(L"{} {} / {}   ·   {:.4g} {}", text.light, index + 1, lights_.size(), value, unit), false);
+        label("hud.value", value_y, body_h, std::format(L"{} {} / {}   ·   {:.4g} {}", text.light, index + 1, lights_.size(), value, unit),
+              false);
         auto select = [this](std::size_t i) {
             selection_ = lights_[i % lights_.size()];
             dirty_ = true;
         };
-        button("hud.previous", 12, 74, half, text.previous, [=, this] { select(index + lights_.size() - 1); }, lights_.size() > 1);
-        button("hud.next", 20 + half, 74, half, text.next, [=] { select(index + 1); }, lights_.size() > 1);
-        button("hud.dim", 12, 114, third, text.dim, [this, value] { set_intensity(value * .5F); }, value > 0);
-        button("hud.toggle", 20 + third, 114, third, value > 0 ? text.off : text.on, [this, value] {
+        button("hud.previous", 12, controls_y, half, text.previous, [=, this] { select(index + lights_.size() - 1); }, lights_.size() > 1);
+        button("hud.next", 12 + half + gap, controls_y, half, text.next, [=] { select(index + 1); }, lights_.size() > 1);
+        float const row2_y = controls_y + button_step;
+        button("hud.dim", 12, row2_y, third, text.dim, [this, value] { set_intensity(value * .5F); }, value > 0);
+        button("hud.toggle", 12 + third + gap, row2_y, third, value > 0 ? text.off : text.on, [this, value] {
             set_intensity(value > 0 ? 0.F : previous_.contains(selection_) ? previous_.at(selection_) : 1.F);
         });
         button(
-            "hud.brighten", 28 + 2 * third, 114, third, text.brighten, [this, value] { set_intensity(value > 0 ? value * 2.F : 1.F); },
-            value < std::numeric_limits<float>::max() / 32.F);
+            "hud.brighten", 12 + 2.F * (third + gap), row2_y, third, text.brighten,
+            [this, value] { set_intensity(value > 0 ? value * 2.F : 1.F); }, value < std::numeric_limits<float>::max() / 32.F);
     }
-    float bottom = lights_.empty() ? 74.F : 154.F;
     if (play_.supports_checkpoint()) {
         button("hud.save", 12, bottom, half, polish_ ? L"Zapisz stan  F5" : L"Save state  F5",
                [this] { pending_ = CheckpointAction::Save; });
         button(
-            "hud.load", 20 + half, bottom, half, polish_ ? L"Wczytaj stan  F9" : L"Load state  F9",
+            "hud.load", 12 + half + gap, bottom, half, polish_ ? L"Wczytaj stan  F9" : L"Load state  F9",
             [this] { pending_ = CheckpointAction::Restore; }, play_.saved());
-        bottom += 40.F;
+        bottom += button_step;
     }
     button("hud.language", 12, bottom, half, text.language, [this] {
         polish_ = !polish_;
         dirty_ = true;
     });
-    button("hud.resume", 20 + half, bottom, half, text.resume, [this] { visible_ = false; });
+    button("hud.resume", 12 + half + gap, bottom, half, text.resume, [this] { visible_ = false; });
     tree_.replace(std::move(root));
     tree_.arrange(viewport);
 }

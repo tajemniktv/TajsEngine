@@ -17,6 +17,18 @@ struct DockColumn {
     std::optional<DockPanel> active;
 };
 
+struct WorkspaceChromeMetrics {
+    int title_height = 44;
+    int document_tabs_height = 42;
+    int dock_tabs_height = 32;
+    int drawer_tab_height = 35;
+    int status_height = 27;
+    int gap = 7;
+
+    [[nodiscard]] constexpr int dock_top() const noexcept { return title_height + document_tabs_height; }
+    bool operator==(WorkspaceChromeMetrics const&) const = default;
+};
+
 struct WorkspaceLayout {
     static constexpr int title_height = 44;
     static constexpr int toolbar_height = title_height;
@@ -47,7 +59,7 @@ struct WorkspaceLayout {
 };
 
 WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& preferences, bool focus_viewport, std::bitset<5> floating = {},
-                                 int top = WorkspaceLayout::dock_top);
+                                 int top = WorkspaceLayout::dock_top, WorkspaceChromeMetrics metrics = {});
 DockSide dock_panel_side(WorkspacePreferences const& preferences, DockPanel panel);
 void set_panel_visible(WorkspacePreferences& preferences, DockPanel panel, bool visible);
 void select_dock_panel(WorkspacePreferences& preferences, DockPanel panel, std::optional<DockSide> side = {});

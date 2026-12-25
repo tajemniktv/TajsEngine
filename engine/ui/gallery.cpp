@@ -1,13 +1,14 @@
 #include "engine/ui/gallery.h"
+#include "engine/ui/text_layout.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace tajs::ui {
 namespace {
 constexpr float         margin = 16.F;
-constexpr float         catalog_row = 36.F;
 constexpr std::uint32_t escape_key = 0x1b;
 
 Widget panel(std::string id, Rect area, std::wstring title, Color fill) {
@@ -16,11 +17,26 @@ Widget panel(std::string id, Rect area, std::wstring title, Color fill) {
     item.on_paint = [fill](Widget const& self, DrawList& out) { out.rectangle(self.bounds, fill, 8.F); };
     return item;
 }
+
+float measured_story_extent(Widget const& body) {
+    float extent = 0.F;
+    for (auto const& child : body.children) {
+        if (!child->visible) {
+            continue;
+        }
+        float const h = child->placement.height > 0.F        ? child->placement.height
+                        : child->preferred_size.height > 0.F ? child->preferred_size.height
+                                                             : child->min_size.height;
+        extent = std::max(extent, child->placement.y + h);
+    }
+    return extent;
+}
 } // namespace
 
 Gallery::Gallery(Theme theme, Controls::Clipboard clipboard, bool catalog)
     : controls_(
-          tree_, theme, [this](bool layout) { layout ? invalidate() : tree_.invalidate(Dirty::Paint); }, std::move(clipboard)),
+          tree_, make_shared_ui_style(theme, {}, 1.F), [this](bool layout) { layout ? invalidate() : tree_.invalidate(Dirty::Paint); },
+          std::move(clipboard)),
       menu_(tree_, controls_, pending_focus_, [this] { invalidate(); }), catalog_(catalog) {}
 
 void Gallery::add(GalleryStory story) {
@@ -73,6 +89,9 @@ void Gallery::focus_next(std::string id) {
 
 bool Gallery::input(InputEvent const& event) {
     arrange();
+    if (selected_ && stories_[*selected_].shortcut && stories_[*selected_].shortcut(*this, event)) {
+        return true;
+    }
     if (event.type == InputType::KeyDown && event.key == escape_key && tree_.captured()) {
         return tree_.dispatch(event);
     }
@@ -94,22 +113,27 @@ DrawList const& Gallery::draw() {
     return draw_;
 }
 
-Widget& Gallery::label(Widget& parent, std::string id, Rect area, std::wstring text, bool heading) const {
-    auto item = control_widget(std::move(id), Role::Label, area, std::move(text));
-    item.on_paint = [theme = this->theme(), heading](Widget const& self, DrawList& out) {
-        out.text(self.bounds, self.label, heading ? theme.font_size + 4.F : theme.font_size, heading ? theme.text : theme.muted, heading,
-                 Font::Interface, TextOverflow::Wrap);
+Widget& Gallery::label(Widget& parent, std::string id, Rect area, std::wstring text, bool heading,
+                       std::shared_ptr<UiStyle const> style_override) const {
+    auto const& active = style_override ? *style_override : this->style();
+    auto const  text_style = active.role(heading ? TextRole::Title : TextRole::Body);
+    auto const  color = heading ? active.theme.text : active.theme.muted;
+    auto        item = control_widget(std::move(id), Role::Label, area, std::move(text));
+    item.text_style = text_style;
+    item.on_paint = [text_style, color](Widget const& self, DrawList& out) {
+        out.text(self.bounds, self.label, text_style, color, TextOverflow::Wrap);
     };
     return parent.add(std::move(item));
 }
 
 Widget& Gallery::button(Widget& parent, std::string id, Rect area, std::wstring title, std::function<void()> invoke, ButtonStyle style,
-                        bool enabled, Role role, std::wstring value) const {
-    auto item = control_widget(std::move(id), role, area, std::move(title));
+                        bool enabled, Role role, std::wstring value, std::shared_ptr<UiStyle const> style_override) const {
+    auto const& active = style_override ? *style_override : this->style();
+    auto        item = control_widget(std::move(id), role, area, std::move(title));
     item.value = std::move(value);
     item.enabled = enabled;
     item.preferred_size = {area.width, area.height};
-    style_button(item, theme(), style);
+    style_button(item, active, style);
     bind_button(item, std::move(invoke));
     return parent.add(std::move(item));
 }
@@ -122,7 +146,9 @@ void Gallery::arrange() {
         }
         return;
     }
-    auto const& palette = theme();
+    auto const& ui_style = style();
+    auto const& palette = ui_style.theme;
+    float const catalog_row = std::max(36.F, ui_style.control_height() + 8.F);
     auto        root = control_widget("gallery", Role::Window, viewport, L"TajsUI Gallery");
     root.on_paint = [fill = palette.canvas](Widget const& self, DrawList& out) { out.rectangle(self.bounds, fill); };
     if (caption_) {
@@ -160,26 +186,33 @@ void Gallery::arrange() {
     auto const  body_width = std::max(0.F, pane.placement.width - 2.F * margin - 10.F);
     label(pane, "gallery.heading", {margin, 8.F, body_width, 32.F}, story ? story->title : L"Coverage", true);
     auto const available = std::max(0.F, pane.placement.height - 48.F);
-    auto const content_height = story ? story->minimum_height : 60.F * static_cast<float>(stories_.size()) + 8.F;
-    auto&      scroll = pane.add(control_widget("gallery.scroll", Role::Group, {margin, 41.F, body_width, available}, L"Example content"));
-    auto&      body = scroll.add(control_widget("gallery.story", Role::Group, {0.F, 0.F, body_width, std::max(available, content_height)}));
+    auto const initial_height =
+        story ? std::max(available, story->minimum_height) : std::max(available, 60.F * static_cast<float>(stories_.size()) + 8.F);
+    auto& scroll = pane.add(control_widget("gallery.scroll", Role::Group, {margin, 41.F, body_width, available}, L"Example content"));
+    auto& body = scroll.add(control_widget("gallery.story", Role::Group, {0.F, 0.F, body_width, initial_height}));
     if (story) {
         story->build(*this, body);
     } else {
         float y = 0.F;
         for (auto const& entry : stories_) {
-            button(body, "gallery.coverage." + entry.id, {0.F, y, std::min(body_width, 220.F), 27.F}, entry.title,
+            button(body, "gallery.coverage." + entry.id, {0.F, y, std::min(body_width, 220.F), ui_style.control_height()}, entry.title,
                    [this, id = entry.id] {
                        select(id);
                        focus_next("gallery.page." + id);
                    },
                    {.quiet = true});
-            label(body, "gallery.covers." + entry.id, {10.F, y + 28.F, body_width - 10.F, 29.F}, entry.coverage);
-            y += 60.F;
+            float const cover_h = std::max(
+                29.F,
+                std::ceil(measure_text(entry.coverage, std::max(1.F, body_width - 10.F), ui_style.role(TextRole::Body)).height) + 6.F);
+            label(body, "gallery.covers." + entry.id, {10.F, y + ui_style.control_height() + 2.F, body_width - 10.F, cover_h},
+                  entry.coverage);
+            y += ui_style.control_height() + cover_h + 4.F;
         }
     }
-    controls_.layout_scroll_content(scroll, scroll_, content_height);
-    controls_.add_scrollbar(pane, "gallery.preview.scroll", {pane.placement.width - 14.F, 42.F, 10.F, available}, scroll_, content_height);
+    float const derived_height = std::max(story ? story->minimum_height : 0.F, measured_story_extent(body));
+    body.placement.height = std::max(available, derived_height);
+    controls_.layout_scroll_content(scroll, scroll_, derived_height);
+    controls_.add_scrollbar(pane, "gallery.preview.scroll", {pane.placement.width - 14.F, 42.F, 10.F, available}, scroll_, derived_height);
     if (story && story->overlay) {
         story->overlay(*this, root);
     }

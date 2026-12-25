@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <set>
 #include <stdexcept>
 
 namespace tajs::ui {
@@ -78,9 +79,112 @@ private:
 
 GlyphAtlas::GlyphAtlas() = default;
 
+void GlyphAtlas::set_page_budget(std::size_t max_pages) { page_budget_ = std::max<std::size_t>(1ULL, max_pages); }
+
+void GlyphAtlas::begin_record() {
+    ++current_record_;
+    if (pages_.size() <= page_budget_) {
+        return;
+    }
+    // Retire cold pages whose glyphs were not referenced in the immediately preceding record.
+    bool pruned = false;
+    for (std::size_t p = 0ULL; p < pages_.size(); ++p) {
+        auto& page = pages_[p];
+        if (page.bottom > 0U && page.last_used_record + 1ULL < current_record_) {
+            for (auto it = glyphs_.begin(); it != glyphs_.end();) {
+                if (it->second.has_coverage && it->second.page == p) {
+                    it = glyphs_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            std::ranges::fill(page.coverage, std::uint8_t{0});
+            page.x = 1U;
+            page.y = 1U;
+            page.row = 0U;
+            page.bottom = 0U;
+            page.generation = 0U;
+            ++page.epoch;
+            page.last_used_record = 0ULL;
+            ++page_evictions_;
+            pruned = true;
+        }
+    }
+    if (pruned) {
+        prune_unused_faces();
+    }
+}
+
+void GlyphAtlas::prune_unused_faces() {
+    std::set<IDWriteFontFace*> referenced;
+    for (auto const& [key, _] : glyphs_) {
+        referenced.insert(std::get<0>(key));
+    }
+    for (auto it = fonts_.begin(); it != fonts_.end();) {
+        if (!referenced.contains(it->first)) {
+            it = fonts_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+unsigned GlyphAtlas::allocate_or_reuse_page() {
+    // First prefer an already-empty page slot.
+    for (std::size_t i = 0ULL; i < pages_.size(); ++i) {
+        if (pages_[i].bottom == 0U && pages_[i].x == 1U && pages_[i].y == 1U) {
+            pages_[i].last_used_record = current_record_;
+            return static_cast<unsigned>(i);
+        }
+    }
+    if (pages_.size() < page_budget_) {
+        pages_.emplace_back();
+        pages_.back().last_used_record = current_record_;
+        return static_cast<unsigned>(pages_.size() - 1ULL);
+    }
+    // Find the coldest page not used in the current record! Never evict a page used in `current_record_`.
+    std::optional<std::size_t> coldest;
+    for (std::size_t i = 0ULL; i < pages_.size(); ++i) {
+        if (pages_[i].last_used_record < current_record_) {
+            if (!coldest || pages_[i].last_used_record < pages_[*coldest].last_used_record) {
+                coldest = i;
+            }
+        }
+    }
+    if (coldest) {
+        auto const idx = *coldest;
+        auto&      page = pages_[idx];
+        for (auto it = glyphs_.begin(); it != glyphs_.end();) {
+            if (it->second.has_coverage && it->second.page == idx) {
+                it = glyphs_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        prune_unused_faces();
+        std::ranges::fill(page.coverage, std::uint8_t{0});
+        page.x = 1U;
+        page.y = 1U;
+        page.row = 0U;
+        page.bottom = 0U;
+        page.generation = 0U;
+        ++page.epoch;
+        page.last_used_record = current_record_;
+        ++page_evictions_;
+        return static_cast<unsigned>(idx);
+    }
+    // Every page within the soft budget is actively referenced by this single record; grow up to hard ceiling.
+    pages_.emplace_back();
+    pages_.back().last_used_record = current_record_;
+    return static_cast<unsigned>(pages_.size() - 1ULL);
+}
+
 GlyphAtlas::Glyph const& GlyphAtlas::glyph(IDWriteFontFace* font, UINT16 index, float em, float dpi) {
     GlyphKey const key{font, index, em, dpi};
     if (auto const found = glyphs_.find(key); found != glyphs_.end()) {
+        if (found->second.has_coverage && found->second.page < pages_.size()) {
+            pages_[found->second.page].last_used_record = current_record_;
+        }
         return found->second;
     }
     fonts_.try_emplace(font, font);
@@ -108,19 +212,37 @@ GlyphAtlas::Glyph const& GlyphAtlas::glyph(IDWriteFontFace* font, UINT16 index, 
     auto const                height = static_cast<unsigned>(span_y);
     std::vector<std::uint8_t> rgb(width * height * 3U);
     check(analysis->CreateAlphaTexture(texture, &glyph.offset, rgb.data(), static_cast<UINT32>(rgb.size())), "Read UI glyph coverage");
-    if (pages_.empty()) {
-        pages_.emplace_back();
+
+    std::optional<unsigned> chosen_page;
+    for (std::size_t i = 0ULL; i < pages_.size(); ++i) {
+        auto& candidate = pages_[i];
+        if (candidate.bottom == 0U && candidate.x == 1U && candidate.y == 1U) {
+            continue;
+        }
+        unsigned next_x = candidate.x;
+        unsigned next_y = candidate.y;
+        unsigned next_row = candidate.row;
+        if (next_x + width + 1U > side) {
+            next_x = 1U;
+            next_y += next_row + 1U;
+            next_row = 0U;
+        }
+        if (next_y + height + 1U <= side) {
+            candidate.x = next_x;
+            candidate.y = next_y;
+            candidate.row = next_row;
+            chosen_page = static_cast<unsigned>(i);
+            break;
+        }
     }
-    if (auto& page = pages_.back(); page.x + width + 1U > side) {
-        page.x = 1U;
-        page.y += page.row + 1U;
-        page.row = 0U;
+    if (!chosen_page) {
+        chosen_page = allocate_or_reuse_page();
     }
-    if (pages_.back().y + height + 1U > side) {
-        pages_.emplace_back();
-    }
-    auto& page = pages_.back();
-    glyph.page = static_cast<unsigned>(pages_.size() - 1ULL);
+
+    auto& page = pages_[*chosen_page];
+    page.last_used_record = current_record_;
+    glyph.page = *chosen_page;
+    glyph.has_coverage = true;
     constexpr auto atlas_side = static_cast<float>(side);
     glyph.uv = {.x = static_cast<float>(page.x) / atlas_side,
                 .y = static_cast<float>(page.y) / atlas_side,
@@ -173,8 +295,7 @@ void GlyphAtlas::shape(DrawCommand const& text, float const dpi, std::vector<Gly
     if (!std::isfinite(dpi) || dpi <= 0.0F) {
         throw std::invalid_argument("UI glyph scale must be positive and finite.");
     }
-    auto const    layout = text_layout(text.text, {.width = text.bounds.width, .height = text.bounds.height}, text.font_size, text.semibold,
-                                       text.font, text.text_overflow);
+    auto const    layout = text_layout(text.text, {.width = text.bounds.width, .height = text.bounds.height}, text.text_request);
     Sink          sink(*this, dpi, output);
     HRESULT const result = layout->Draw(nullptr, &sink, text.bounds.x, text.bounds.y);
     if (sink.error) {

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cerrno>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <fstream>
@@ -29,6 +30,150 @@ std::string_view trim(std::string_view const value) {
         return {};
     }
     return value.substr(first, value.find_last_not_of(whitespace) - first + 1ULL);
+}
+
+std::string_view strip_ini_comments(std::string_view const line) {
+    bool in_quotes = false;
+    bool escaped = false;
+    for (std::size_t index = 0; index < line.size(); ++index) {
+        char const ch = line[index];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (in_quotes && ch == '\\') {
+            escaped = true;
+            continue;
+        }
+        if (ch == '"') {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if (!in_quotes && (ch == '#' || ch == ';')) {
+            return line.substr(0ULL, index);
+        }
+    }
+    return line;
+}
+
+std::optional<std::string> decode_ini_value(std::string_view const raw) {
+    auto const trimmed = trim(raw);
+    if (!trimmed.starts_with('"')) {
+        return std::string(trimmed);
+    }
+    if (trimmed.size() < 2ULL) {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(trimmed.size() - 2ULL);
+    bool escaped = false;
+    for (std::size_t index = 1ULL; index < trimmed.size(); ++index) {
+        char const ch = trimmed[index];
+        if (escaped) {
+            switch (ch) {
+                case '"':
+                    out.push_back('"');
+                    break;
+                case '\\':
+                    out.push_back('\\');
+                    break;
+                case 'n':
+                    out.push_back('\n');
+                    break;
+                case 'r':
+                    out.push_back('\r');
+                    break;
+                case 't':
+                    out.push_back('\t');
+                    break;
+                default:
+                    return std::nullopt;
+            }
+            escaped = false;
+            continue;
+        }
+        if (ch == '\\') {
+            escaped = true;
+            continue;
+        }
+        if (ch == '"') {
+            if (!trim(trimmed.substr(index + 1ULL)).empty()) {
+                return std::nullopt;
+            }
+            return out;
+        }
+        out.push_back(ch);
+    }
+    return std::nullopt;
+}
+
+std::string encode_ini_value(std::string const& text) {
+    bool const needs_quotes =
+        text.starts_with('"') ||
+        (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.back() == ' ' || text.back() == '\t')) ||
+        std::ranges::any_of(text, [](char const ch) {
+            return ch == '#' || ch == ';' || ch == '"' || ch == '\\' || ch == '\r' || ch == '\n' || ch == '\t';
+        });
+    if (!needs_quotes) {
+        return text;
+    }
+    std::string out;
+    out.reserve(text.size() + 4ULL);
+    out.push_back('"');
+    for (char const ch : text) {
+        switch (ch) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                out.push_back(ch);
+                break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::wstring utf8_to_wide_checked(std::string_view const text, std::string_view const field_label) {
+    if (text.empty()) {
+        return {};
+    }
+    if (text.size() > 256ULL || std::ranges::any_of(text, [](unsigned char const ch) { return ch < 0x20U || ch == 0x7FU; })) {
+        throw std::invalid_argument(std::format("{} contains invalid characters.", field_label));
+    }
+    int const wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (wide_len <= 0) {
+        throw std::invalid_argument(std::format("{} must be valid UTF-8.", field_label));
+    }
+    std::wstring wide(static_cast<std::size_t>(wide_len), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), wide.data(), wide_len) != wide_len) {
+        throw std::invalid_argument(std::format("{} must be valid UTF-8.", field_label));
+    }
+    return wide;
+}
+
+void validate_font_family_setting(core::SettingValue const& value) {
+    auto const& text = std::get<std::string>(value);
+    (void)utf8_to_wide_checked(text, "Font family");
+}
+
+void validate_ui_width_setting(core::SettingValue const& value) {
+    auto const& text = std::get<std::string>(value);
+    if (!valid_ui_width_setting(text)) {
+        throw std::invalid_argument("Font width must be default or a number in the range 25 to 200.");
+    }
 }
 
 void read_boolean(std::string_view const value, bool& result) {
@@ -84,8 +229,15 @@ void append_key_bindings(std::string& contents, KeyBindings const& bindings) {
     }
 }
 
+constexpr std::array<std::string_view, 3> distance_unit_labels{"Meters (m)", "Centimeters (cm)", "Millimeters (mm)"};
 constexpr std::array<std::string_view, 3> dock_sides{"left", "right", "bottom"};
+constexpr std::array<std::string_view, 3> dock_side_labels{"Left", "Right", "Bottom"};
 constexpr std::array<std::string_view, 5> dock_panels{"outliner", "details", "content", "output-log", "diagnostics"};
+constexpr std::array<std::string_view, 5> dock_panel_labels{"Outliner", "Details", "Content", "Output Log", "Diagnostics"};
+constexpr std::array<std::string_view, 3> ui_density_names{"compact", "standard", "comfortable"};
+constexpr std::array<std::string_view, 3> ui_density_labels{"Compact", "Standard", "Comfortable"};
+constexpr std::array<std::string_view, 3> ui_optical_mode_names{"default", "auto", "fixed"};
+constexpr std::array<std::string_view, 3> ui_optical_mode_labels{"Default", "Auto", "Fixed"};
 constexpr std::string_view                floating_panel_prefix = "floating.";
 constexpr core::SettingRange              layout_range{.minimum = 100.0L, .maximum = 4096};
 constexpr auto                            editor_scope = static_cast<core::SettingScopeMask>(core::SettingScope::Editor);
@@ -124,15 +276,33 @@ template <class Enum> constexpr auto enum_names() {
         return dock_sides;
     } else if constexpr (std::is_same_v<Enum, DistanceUnit>) {
         return distance_unit_names;
+    } else if constexpr (std::is_same_v<Enum, ui::Density>) {
+        return ui_density_names;
+    } else if constexpr (std::is_same_v<Enum, ui::OpticalMode>) {
+        return ui_optical_mode_names;
     } else {
         return dock_panels;
     }
 }
 
+template <class Enum> constexpr core::SettingChoices enum_labels() {
+    if constexpr (std::is_same_v<Enum, DockSide>) {
+        return core::SettingChoices(dock_side_labels);
+    } else if constexpr (std::is_same_v<Enum, DistanceUnit>) {
+        return core::SettingChoices(distance_unit_labels);
+    } else if constexpr (std::is_same_v<Enum, ui::Density>) {
+        return core::SettingChoices(ui_density_labels);
+    } else if constexpr (std::is_same_v<Enum, ui::OpticalMode>) {
+        return core::SettingChoices(ui_optical_mode_labels);
+    } else {
+        return core::SettingChoices(dock_panel_labels);
+    }
+}
+
 template <auto Member, graphics::MemorySubsystem Subsystem = graphics::MemorySubsystem::Count>
 EditorSetting editor_setting(std::string_view const key, std::string_view const label, std::string_view const description,
-                             std::string_view presentation_key = {}, std::string_view const unit = {},
-                             PreferenceConstraint constraint = {}) {
+                             std::string_view presentation_key = {}, std::string_view const unit = {}, PreferenceConstraint constraint = {},
+                             void (*validate)(core::SettingValue const&) = nullptr) {
     using Field = std::remove_cvref_t<decltype(field<Member, Subsystem>(std::declval<EditorPreferences&>()))>;
     auto const get = [](EditorPreferences const& preferences) -> core::SettingValue {
         if constexpr (std::is_enum_v<Field>) {
@@ -146,11 +316,25 @@ EditorSetting editor_setting(std::string_view const key, std::string_view const 
             constexpr auto names = enum_names<Field>();
             auto const     choice = std::ranges::find(names, std::get<std::string>(value));
             field<Member, Subsystem>(preferences) = static_cast<Field>(choice - names.begin());
+        } else if constexpr (std::is_same_v<Field, std::string>) {
+            auto const& raw = std::get<std::string>(value);
+            if constexpr (requires { preferences.ui_width; }) {
+                if (&field<Member, Subsystem>(preferences) == &preferences.ui_width) {
+                    field<Member, Subsystem>(preferences) = std::string(trim(raw));
+                    return;
+                }
+            }
+            field<Member, Subsystem>(preferences) = raw;
         } else {
             field<Member, Subsystem>(preferences) = std::get<Field>(value);
         }
     };
-    return {{key, label, description, editor_scope, get(EditorPreferences{}), unit, constraint}, get, set, presentation_key};
+    core::SettingChoices labels{};
+    if constexpr (std::is_enum_v<Field>) {
+        labels = enum_labels<Field>();
+    }
+    return {
+        {key, label, description, editor_scope, get(EditorPreferences{}), unit, constraint}, get, set, presentation_key, labels, validate};
 }
 
 #define TAJS_GPU_MEMORY_SETTINGS(subsystem, key, label)                                                                                 \
@@ -183,6 +367,34 @@ std::array const schema{
     editor_setting<&EditorPreferences::camera_speed_mps>(
         "camera_speed_mps", "Movement speed", "Sets the base speed of the editor fly camera.", "prefs.speed", "m/s",
         core::SettingRange{.minimum = 0.0L, .maximum = std::numeric_limits<float>::max(), .include_minimum = false}),
+    editor_setting<&EditorPreferences::ui_family>("ui_family", "Interface font family",
+                                                  "Selects the primary installed DirectWrite family for editor text. Empty uses Segoe UI.",
+                                                  "prefs.appearance.family", {}, {}, &validate_font_family_setting),
+    editor_setting<&EditorPreferences::ui_code_family>(
+        "ui_code_family", "Code font family",
+        "Selects an optional installed family for logs and identifiers. Empty inherits the interface family.",
+        "prefs.appearance.code_family", {}, {}, &validate_font_family_setting),
+    editor_setting<&EditorPreferences::ui_text_scale>(
+        "ui_text_scale", "Interface text scale", "Scales logical editor typography before OS text scaling and monitor DPI.",
+        "prefs.appearance.text_scale", "%", core::SettingRange{.minimum = 50.0L, .maximum = 200.0L}),
+    editor_setting<&EditorPreferences::ui_density>("ui_density", "Interface density",
+                                                   "Sets spacing and minimum row targets without shrinking text.",
+                                                   "prefs.appearance.density", {}, core::SettingChoices(ui_density_names)),
+    editor_setting<&EditorPreferences::ui_control_weight>(
+        "ui_control_weight", "Control font weight", "Sets numeric OpenType weight for buttons, fields, tabs and Inspector rows.",
+        "prefs.appearance.control_weight", {}, core::SettingRange{.minimum = 100.0L, .maximum = 900.0L}),
+    editor_setting<&EditorPreferences::ui_heading_weight>(
+        "ui_heading_weight", "Heading font weight", "Sets numeric OpenType weight for panel and section headings.",
+        "prefs.appearance.heading_weight", {}, core::SettingRange{.minimum = 100.0L, .maximum = 900.0L}),
+    editor_setting<&EditorPreferences::ui_width>("ui_width", "Font width axis",
+                                                 "Uses default width or requests an OpenType wdth coordinate when supported by the family.",
+                                                 "prefs.appearance.width", {}, {}, &validate_ui_width_setting),
+    editor_setting<&EditorPreferences::ui_optical_mode>("ui_optical_mode", "Optical sizing",
+                                                        "Controls DirectWrite automatic or fixed OpenType opsz axis selection.",
+                                                        "prefs.appearance.optical_mode", {}, core::SettingChoices(ui_optical_mode_names)),
+    editor_setting<&EditorPreferences::ui_optical_points>(
+        "ui_optical_points", "Fixed optical size", "Point size passed to opsz when Optical sizing is Fixed.",
+        "prefs.appearance.optical_points", "pt", core::SettingRange{.minimum = 4.0L, .maximum = 144.0L}),
     editor_setting<&EditorPreferences::gpu_memory_backing_limit_mib>(
         "gpu_memory_backing_limit_mib", "Physical backing limit",
         "Caps total managed GPU memory backing for the device, including unused pool capacity. Zero uses the device budget.",
@@ -267,8 +479,46 @@ std::filesystem::path local_app_data() {
     return {app_data};
 }
 
+void validate_editor_setting(EditorSetting const& setting, core::SettingValue const& value) {
+    core::validate_setting_value(setting, value);
+    if (setting.validate != nullptr) {
+        setting.validate(value);
+    }
+}
+
 bool store_editor_preferences(std::filesystem::path const& path, EditorPreferences const& preferences, bool replace);
 } // namespace
+
+std::optional<float> parse_ui_width_axis(std::string_view const value) {
+    auto const trimmed = trim(value);
+    if (trimmed == "default") {
+        return std::nullopt;
+    }
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+    float      axis = 0.F;
+    auto const end = trimmed.data() + trimmed.size();
+    auto const [ptr, ec] = std::from_chars(trimmed.data(), end, axis);
+    if (ec != std::errc{} || ptr != end || !std::isfinite(axis) || axis < 25.F || axis > 200.F) {
+        return std::nullopt;
+    }
+    return axis;
+}
+
+bool valid_ui_width_setting(std::string_view const value) {
+    auto const trimmed = trim(value);
+    if (trimmed == "default") {
+        return true;
+    }
+    if (trimmed.empty()) {
+        return false;
+    }
+    float      axis = 0.F;
+    auto const end = trimmed.data() + trimmed.size();
+    auto const [ptr, ec] = std::from_chars(trimmed.data(), end, axis);
+    return ec == std::errc{} && ptr == end && std::isfinite(axis) && axis >= 25.F && axis <= 200.F;
+}
 
 std::uint64_t EditorPreferences::streaming_allocation_limit_bytes() const { return allocation_limit_bytes(streaming_allocation_limit_mib); }
 
@@ -283,10 +533,70 @@ graphics::ResidencyPolicy EditorPreferences::residency_policy() const {
     return policy;
 }
 
+ui::TypographyProfile EditorPreferences::typography_profile() const {
+    ui::TypographyProfile profile{};
+    if (!ui_family.empty()) {
+        try {
+            profile.interface_families.push_back(utf8_to_wide_checked(ui_family, "Interface font family"));
+        } catch (std::invalid_argument const&) {
+        }
+    }
+    if (!ui_code_family.empty()) {
+        try {
+            profile.code_families.push_back(utf8_to_wide_checked(ui_code_family, "Code font family"));
+        } catch (std::invalid_argument const&) {
+        }
+    }
+    float const scale_pct = std::isfinite(ui_text_scale) ? std::clamp(ui_text_scale, 50.F, 200.F) : 100.F;
+    profile.text_scale = scale_pct * 0.01F;
+    profile.density = ui_density;
+    profile.optical = ui_optical_mode;
+    if (ui_optical_mode == ui::OpticalMode::Fixed) {
+        float const pts = std::isfinite(ui_optical_points) ? std::clamp(ui_optical_points, 4.F, 144.F) : 10.5F;
+        profile.fixed_optical_points = pts;
+    }
+    profile.width_axis = parse_ui_width_axis(ui_width);
+    unsigned const control_w = std::clamp(ui_control_weight, 100U, 900U);
+    if (control_w != 400U) {
+        profile.role_override(ui::TextRole::Control) = ui::RoleOverride{.weight = control_w};
+        if (profile.code_families.empty()) {
+            profile.role_override(ui::TextRole::Code) = ui::RoleOverride{.weight = control_w};
+        }
+    }
+    unsigned const heading_w = std::clamp(ui_heading_weight, 100U, 900U);
+    if (heading_w != 600U) {
+        profile.role_override(ui::TextRole::Heading) = ui::RoleOverride{.weight = heading_w};
+    }
+    return profile;
+}
+
+bool EditorPreferences::appearance_is_default() const noexcept {
+    EditorPreferences const defaults{};
+    return ui_family == defaults.ui_family && ui_code_family == defaults.ui_code_family && ui_text_scale == defaults.ui_text_scale &&
+           ui_density == defaults.ui_density && ui_control_weight == defaults.ui_control_weight &&
+           ui_heading_weight == defaults.ui_heading_weight && ui_width == defaults.ui_width &&
+           ui_optical_mode == defaults.ui_optical_mode && ui_optical_points == defaults.ui_optical_points;
+}
+
+void EditorPreferences::reset_appearance() {
+    EditorPreferences const defaults{};
+    ui_family = defaults.ui_family;
+    ui_code_family = defaults.ui_code_family;
+    ui_text_scale = defaults.ui_text_scale;
+    ui_density = defaults.ui_density;
+    ui_control_weight = defaults.ui_control_weight;
+    ui_heading_weight = defaults.ui_heading_weight;
+    ui_width = defaults.ui_width;
+    ui_optical_mode = defaults.ui_optical_mode;
+    ui_optical_points = defaults.ui_optical_points;
+}
+
 std::span<EditorSetting const> editor_setting_schema() { return schema; }
 
 void edit_editor_setting(EditorPreferences& preferences, EditorSetting const& setting, std::optional<std::string_view> value) {
-    setting.set(preferences, value ? core::parse_setting_value(setting, *value) : setting.default_value);
+    auto const parsed = value ? core::parse_setting_value(setting, *value) : setting.default_value;
+    validate_editor_setting(setting, parsed);
+    setting.set(preferences, parsed);
 }
 
 std::filesystem::path editor_preferences_path() { return local_app_data() / L"Programs" / L"TajemnikTV" / L"TajsEngine" / L"settings.ini"; }
@@ -343,10 +653,14 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
             entry.remove_prefix(3ULL);
         }
         first_line = false;
-        entry = entry.substr(0ULL, entry.find_first_of("#;"));
+        entry = strip_ini_comments(entry);
         if (auto const separator = entry.find('='); separator != std::string_view::npos) {
             auto const key = trim(entry.substr(0ULL, separator));
-            auto const value = trim(entry.substr(separator + 1ULL));
+            auto const decoded = decode_ini_value(entry.substr(separator + 1ULL));
+            if (!decoded) {
+                continue;
+            }
+            std::string_view const value = *decoded;
             if (auto const setting = std::ranges::find(schema, key, &EditorSetting::key); setting != schema.end()) {
                 auto input = value;
                 if (std::holds_alternative<bool>(setting->default_value)) {
@@ -418,11 +732,12 @@ bool store_editor_preferences(std::filesystem::path const& path, EditorPreferenc
     std::string contents = "# TajsEngine editor preferences\n";
     for (auto const& setting : schema) {
         auto const value = setting.get(preferences);
-        core::validate_setting_value(setting, value);
+        validate_editor_setting(setting, value);
         if (setting.key == "camera_speed_mps" && value == setting.default_value) {
             continue;
         }
-        contents += std::format("{}={}\n", setting.key, core::format_setting_value(value));
+        auto const formatted = core::format_setting_value(value);
+        contents += std::format("{}={}\n", setting.key, encode_ini_value(formatted));
     }
 
     append_key_bindings(contents, preferences.keybindings);

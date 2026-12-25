@@ -49,7 +49,9 @@ void verify(std::filesystem::path const& shaders) {
     draw.rectangle({0, 0, width, height}, {.r = .15F, .g = .2F, .b = .25F, .a = 1});
     draw.image({20, 18, 54, 44}, 1, {.x = 0, .y = 0, .width = 1, .height = 1}, {.r = 1, .g = 1, .b = 1, .a = 1}, 8.F);
     draw.rectangle({32, 32, 14, 12}, {.r = 1, .g = 1, .b = 1, .a = .6F});
-    draw.text({26, 48, 32, 14}, L"FG", 10.F, {.r = .9F, .g = .9F, .b = 1, .a = 1});
+    ui::RoleOverride const fg_override{.em_dip = 10.F};
+    auto const             fg_style = ui::resolve_text_style(ui::TextRole::Caption, {}, nullptr, &fg_override);
+    draw.text({26, 48, 32, 14}, L"FG", fg_style, {.r = .9F, .g = .9F, .b = 1, .a = 1});
     std::array const original{ui::ImageBinding{.id = 1, .resource = targets[2].Get(), .format = graphics::Device::color_format}};
     compositor.record(initialize, rtvs.cpu(3), width, height, 1.F, draw, original);
     device.submit(true);
@@ -84,6 +86,53 @@ void verify(std::filesystem::path const& shaders) {
         }
     }
     require(maximum_error <= 2, "Separately composited scene and UI must match ordinary editor composition within RGBA8 quantization.");
+
+    // Independent text-visible region check: verify glyphs actually rendered inside the FG text box.
+    unsigned lit_text_pixels = 0;
+    for (unsigned y = 48; y < 62; ++y) {
+        for (unsigned x = 26; x < 58; ++x) {
+            auto const p = (x + y * width) * 4U;
+            if (complete[p + 2] > 120U) {
+                ++lit_text_pixels;
+            }
+        }
+    }
+    require(lit_text_pixels >= 8U, "Text rendering must produce visible glyph coverage inside the text bounds.");
+
+    // Two distinct styles in one draw list + forced small page budget eviction across style A/B/A and DPI changes.
+    compositor.set_atlas_page_budget(2U);
+    auto const style_a = ui::resolve_text_style(ui::TextRole::Control);
+    auto const style_b = ui::resolve_text_style(ui::TextRole::Title);
+    auto const render_two_styles = [&](ui::StyleRef const& primary, ui::StyleRef const& secondary, float dpi, std::wstring_view text) {
+        ui::DrawList list;
+        list.rectangle({0, 0, width, height}, {.r = .05F, .g = .05F, .b = .08F, .a = 1.F});
+        list.text({4, 6, 88, 28}, text, primary, {.r = 1.F, .g = 1.F, .b = 1.F, .a = 1.F});
+        list.text({4, 38, 88, 34}, text, secondary, {.r = .8F, .g = .95F, .b = 1.F, .a = 1.F});
+        auto& cmd = device.begin();
+        compositor.record(cmd, rtvs.cpu(3), width, height, dpi, list, {});
+        device.submit(true);
+        return device.read_rgba(*targets[3].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    };
+    auto const count_lit = [](std::vector<std::uint8_t> const& rgba) {
+        unsigned lit = 0;
+        for (std::size_t i = 0; i < rgba.size(); i += 4U) {
+            if (rgba[i] > 60U || rgba[i + 1] > 60U || rgba[i + 2] > 60U) {
+                ++lit;
+            }
+        }
+        return lit;
+    };
+    auto const pass_a1 = render_two_styles(style_a, style_b, 1.0F, L"Abc 123");
+    require(count_lit(pass_a1) >= 20U, "Two styles in one draw list must both render glyphs.");
+    for (int step = 0; step < 6; ++step) {
+        float const scale = 0.85F + 0.1F * static_cast<float>(step);
+        auto const  preview_style = ui::resolve_text_style(ui::TextRole::Title, {.text_scale = scale});
+        auto const  preview_rgba = render_two_styles(preview_style, style_b, step % 2 == 0 ? 1.25F : 2.0F, L"Preview 987");
+        require(count_lit(preview_rgba) >= 15U, "Repeated slider preview must keep rendering glyphs without silent omission.");
+    }
+    auto const pass_a2 = render_two_styles(style_a, style_b, 1.0F, L"Abc 123");
+    require(pass_a1 == pass_a2, "Returning to style A after preview/eviction and DPI shifts must reproduce identical output.");
+    require(compositor.stats().atlas_pages <= 512U, "Atlas page count must stay bounded within the descriptor budget.");
     device.wait_idle();
 }
 } // namespace

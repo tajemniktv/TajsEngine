@@ -11,18 +11,22 @@
 #include <hidusage.h>
 #include <imm.h>
 #include <shobjidl.h>
+#include <windows.ui.viewmanagement.h>
 #include <windowsx.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace tajs::platform {
 bool confirm_native(HWND owner, std::wstring const& title, std::wstring const& message) {
@@ -88,6 +92,210 @@ POINT raw_mouse_position(RAWMOUSE const& mouse) {
     int const  y = virtual_desktop ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
     return {.x = x + MulDiv(mouse.lLastX, std::max(0, width - 1), 65535), .y = y + MulDiv(mouse.lLastY, std::max(0, height - 1), 65535)};
 }
+
+using ABI::Windows::Foundation::ITypedEventHandler;
+using ABI::Windows::UI::ViewManagement::IUISettings;
+using ABI::Windows::UI::ViewManagement::IUISettings2;
+using ABI::Windows::UI::ViewManagement::UISettings;
+
+class TextScaleWatcher {
+public:
+    static TextScaleWatcher& instance() {
+        static TextScaleWatcher watcher;
+        return watcher;
+    }
+
+    void subscribe(HWND hwnd) {
+        if (!hwnd) {
+            return;
+        }
+        std::scoped_lock const lock(mutex_);
+        if (windows_.empty()) {
+            start_locked();
+        }
+        if (std::ranges::find(windows_, hwnd) == windows_.end()) {
+            windows_.push_back(hwnd);
+        }
+    }
+
+    void unsubscribe(HWND hwnd) noexcept {
+        if (!hwnd) {
+            return;
+        }
+        std::scoped_lock const lock(mutex_);
+        std::erase(windows_, hwnd);
+        if (windows_.empty()) {
+            stop_locked();
+        }
+    }
+
+    [[nodiscard]] float scale() noexcept {
+        {
+            std::scoped_lock const lock(mutex_);
+            if (!initialized_) {
+                query_once_locked();
+            }
+        }
+        return scale_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool available() noexcept {
+        {
+            std::scoped_lock const lock(mutex_);
+            if (!initialized_) {
+                query_once_locked();
+            }
+        }
+        return available_.load(std::memory_order_acquire);
+    }
+
+    void on_changed() noexcept {
+        std::vector<HWND> targets;
+        {
+            std::scoped_lock const lock(mutex_);
+            if (settings_) {
+                double factor = 1.0;
+                if (SUCCEEDED(settings_->get_TextScaleFactor(&factor)) && std::isfinite(factor) && factor > 0.0) {
+                    scale_.store(static_cast<float>(factor), std::memory_order_release);
+                }
+            }
+            targets = windows_;
+        }
+        for (HWND const target : targets) {
+            static_cast<void>(PostMessageW(target, Window::text_scale_message, 0U, 0));
+        }
+    }
+
+private:
+    using HandlerInterface = ITypedEventHandler<UISettings*, IInspectable*>;
+
+    struct Handler final : HandlerInterface {
+        explicit Handler(TextScaleWatcher& owner) noexcept : owner_(owner) {}
+
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) noexcept override {
+            if (!result) {
+                return E_POINTER;
+            }
+            *result = nullptr;
+            if (iid == __uuidof(IUnknown) || iid == __uuidof(IAgileObject) || iid == __uuidof(HandlerInterface)) {
+                *result = static_cast<HandlerInterface*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() noexcept override { return ++refs_; }
+        ULONG STDMETHODCALLTYPE Release() noexcept override {
+            auto const remaining = --refs_;
+            if (remaining == 0U) {
+                delete this;
+            }
+            return remaining;
+        }
+        HRESULT STDMETHODCALLTYPE Invoke(IUISettings*, IInspectable*) noexcept override {
+            owner_.on_changed();
+            return S_OK;
+        }
+
+    private:
+        TextScaleWatcher&  owner_;
+        std::atomic<ULONG> refs_{1U};
+    };
+
+    Microsoft::WRL::ComPtr<IUISettings2> activate_settings() noexcept {
+        HMODULE const combase = GetModuleHandleW(L"combase.dll") ? GetModuleHandleW(L"combase.dll") : LoadLibraryW(L"combase.dll");
+        if (!combase) {
+            return {};
+        }
+        using RoInitializeFn = HRESULT(WINAPI*)(int);
+        using WindowsCreateStringReferenceFn = HRESULT(WINAPI*)(PCWSTR, UINT32, HSTRING_HEADER*, HSTRING*);
+        using RoActivateInstanceFn = HRESULT(WINAPI*)(HSTRING, IInspectable**);
+
+        auto const ro_init = reinterpret_cast<RoInitializeFn>(GetProcAddress(combase, "RoInitialize"));
+        auto const make_ref = reinterpret_cast<WindowsCreateStringReferenceFn>(GetProcAddress(combase, "WindowsCreateStringReference"));
+        auto const activate = reinterpret_cast<RoActivateInstanceFn>(GetProcAddress(combase, "RoActivateInstance"));
+        if (!make_ref || !activate) {
+            return {};
+        }
+        if (ro_init) {
+            HRESULT const init_hr = ro_init(1 /* RO_INIT_MULTITHREADED */);
+            if (FAILED(init_hr) && init_hr != RPC_E_CHANGED_MODE) {
+                return {};
+            }
+        }
+        constexpr wchar_t class_id[] = L"Windows.UI.ViewManagement.UISettings";
+        HSTRING_HEADER    header{};
+        HSTRING           name = nullptr;
+        if (FAILED(make_ref(class_id, static_cast<UINT32>(std::size(class_id) - 1ULL), &header, &name))) {
+            return {};
+        }
+        Microsoft::WRL::ComPtr<IInspectable> inspectable;
+        if (FAILED(activate(name, inspectable.GetAddressOf())) || !inspectable) {
+            return {};
+        }
+        Microsoft::WRL::ComPtr<IUISettings2> ui_settings;
+        if (FAILED(inspectable.As(&ui_settings))) {
+            return {};
+        }
+        return ui_settings;
+    }
+
+    void query_once_locked() noexcept {
+        initialized_ = true;
+        auto const settings = settings_ ? settings_ : activate_settings();
+        if (!settings) {
+            available_.store(false, std::memory_order_release);
+            scale_.store(1.F, std::memory_order_release);
+            return;
+        }
+        double factor = 1.0;
+        if (SUCCEEDED(settings->get_TextScaleFactor(&factor)) && std::isfinite(factor) && factor > 0.0) {
+            scale_.store(static_cast<float>(factor), std::memory_order_release);
+            available_.store(true, std::memory_order_release);
+        } else {
+            scale_.store(1.F, std::memory_order_release);
+            available_.store(false, std::memory_order_release);
+        }
+    }
+
+    void start_locked() noexcept {
+        initialized_ = true;
+        settings_ = activate_settings();
+        if (!settings_) {
+            available_.store(false, std::memory_order_release);
+            scale_.store(1.F, std::memory_order_release);
+            return;
+        }
+        double factor = 1.0;
+        if (SUCCEEDED(settings_->get_TextScaleFactor(&factor)) && std::isfinite(factor) && factor > 0.0) {
+            scale_.store(static_cast<float>(factor), std::memory_order_release);
+            available_.store(true, std::memory_order_release);
+        }
+        Microsoft::WRL::ComPtr<HandlerInterface> handler;
+        handler.Attach(new (std::nothrow) Handler(*this));
+        if (handler && SUCCEEDED(settings_->add_TextScaleFactorChanged(handler.Get(), &token_))) {
+            subscribed_ = true;
+        }
+    }
+
+    void stop_locked() noexcept {
+        if (subscribed_ && settings_) {
+            static_cast<void>(settings_->remove_TextScaleFactorChanged(token_));
+        }
+        subscribed_ = false;
+        token_ = {};
+        settings_.Reset();
+    }
+
+    std::mutex                           mutex_;
+    std::vector<HWND>                    windows_;
+    Microsoft::WRL::ComPtr<IUISettings2> settings_;
+    EventRegistrationToken               token_{};
+    bool                                 subscribed_ = false;
+    bool                                 initialized_ = false;
+    std::atomic<float>                   scale_{1.F};
+    std::atomic<bool>                    available_{false};
+};
 }
 
 Window::Window(HMENU menu, HWND const owner, std::optional<SIZE> initial_client_pixels, Style frame) : tool_window_(owner != nullptr) {
@@ -130,9 +338,11 @@ Window::Window(HMENU menu, HWND const owner, std::optional<SIZE> initial_client_
     if (auto const result = DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, attr_size); FAILED(result)) {
         log_format(core::LogLevel::Debug, "window", "Dark title bar unavailable (HRESULT 0x{:08X})", static_cast<DWORD>(result));
     }
+    TextScaleWatcher::instance().subscribe(window_);
 }
 
 Window::~Window() {
+    TextScaleWatcher::instance().unsubscribe(window_);
     handler_ = {};
     ui_input_ = {};
     scene_hit_ = {};
@@ -387,6 +597,37 @@ bool Window::take_key(unsigned key, bool shifted) {
 }
 
 bool Window::take_redraw() { return std::exchange(redraw_, false); }
+
+bool Window::take_font_changed() noexcept { return std::exchange(font_changed_, false); }
+
+bool Window::take_text_scale_changed() noexcept { return std::exchange(text_scale_changed_, false); }
+
+void Window::refresh_ime_candidate() const {
+    if (!ime_composing_ || !window_ || !caret_) {
+        return;
+    }
+    auto const caret = caret_();
+    if (!caret) {
+        return;
+    }
+    HIMC const context = ImmGetContext(window_);
+    if (!context) {
+        return;
+    }
+    float const   scale = dpi_scale();
+    POINT const   insertion{.x = std::lround(caret->x * scale), .y = std::lround(caret->bottom() * scale)};
+    CANDIDATEFORM candidate{
+        .dwIndex = 0U,
+        .dwStyle = CFS_EXCLUDE,
+        .ptCurrentPos = insertion,
+        .rcArea = {.left = insertion.x, .top = std::lround(caret->y * scale), .right = insertion.x + 1, .bottom = insertion.y}};
+    static_cast<void>(ImmSetCandidateWindow(context, &candidate));
+    static_cast<void>(ImmReleaseContext(window_, context));
+}
+
+float Window::system_text_scale() noexcept { return TextScaleWatcher::instance().scale(); }
+
+bool Window::system_text_scale_available() noexcept { return TextScaleWatcher::instance().available(); }
 
 bool Window::down(int const key) const {
     return scene_focused_ && GetForegroundWindow() == window_ && GetFocus() == window_ && GetKeyState(key) < 0;
@@ -708,8 +949,17 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
                 log_format(core::LogLevel::Warning, "window", "DPI window resize failed (error {})", GetLastError());
             }
             redraw_ = true;
+            refresh_ime_candidate();
             return 0;
         }
+        case WM_FONTCHANGE:
+            font_changed_ = true;
+            redraw_ = true;
+            return 0;
+        case text_scale_message:
+            text_scale_changed_ = true;
+            redraw_ = true;
+            return 0;
         case WM_CLOSE:
             if (DestroyWindow(window_) == FALSE) {
                 log_format(core::LogLevel::Warning, "window", "Window close failed (error {})", GetLastError());
@@ -722,6 +972,7 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
             return 0;
         case WM_NCDESTROY: {
             auto const handle = std::exchange(window_, nullptr);
+            TextScaleWatcher::instance().unsubscribe(handle);
             static_cast<void>(RemovePropW(handle, native_appearance_property));
             static_cast<void>(SetWindowLongPtrW(handle, GWLP_USERDATA, 0));
             return DefWindowProcW(handle, message, wparam, lparam);

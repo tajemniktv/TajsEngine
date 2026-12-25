@@ -1,5 +1,6 @@
 #include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/interactions.h"
+#include "engine/ui/text_layout.h"
 
 #include <cmath>
 #include <utility>
@@ -9,13 +10,50 @@ bool CollectionView::update(std::vector<CollectionItem> items, unsigned columns,
     bool const changed = !std::ranges::equal(items_, items, [](CollectionItem const& first, CollectionItem const& next) {
         return first.id == next.id && first.label == next.label && first.parent == next.parent;
     });
-    arrange(items, changed, columns, row_height, viewport, offset);
+    if (changed || std::abs(base_row_height_ - row_height) > 0.01F) {
+        base_row_height_ = std::max(1.F, row_height);
+        high_water_pitch_ = base_row_height_;
+    }
+    arrange(items, changed, columns, std::max(row_height, high_water_pitch_), viewport, offset);
     items_ = std::move(items);
     return changed;
 }
 
 void CollectionView::layout(unsigned columns, float row_height, float viewport, float& offset) {
-    arrange(items_, false, columns, row_height, viewport, offset);
+    if (std::abs(base_row_height_ - row_height) > 0.01F) {
+        base_row_height_ = std::max(1.F, row_height);
+        high_water_pitch_ = base_row_height_;
+    }
+    arrange(items_, false, columns, std::max(row_height, high_water_pitch_), viewport, offset);
+}
+
+IndexRange CollectionView::visible_fitting(float& offset, StyleRef const& text_style, float vertical_padding) {
+    if (text_style && (!pitch_style_ || *pitch_style_ != *text_style)) {
+        pitch_style_ = text_style;
+        high_water_pitch_ = base_row_height_;
+        arrange(items_, false, columns_, high_water_pitch_, viewport_, offset);
+    }
+    for (unsigned pass = 0U; pass < 4U; ++pass) {
+        auto const range = visible(offset);
+        if (!text_style || range.begin >= range.end) {
+            return range;
+        }
+        float required = row_height_;
+        for (std::size_t i = range.begin; i < range.end; ++i) {
+            auto const& text = items_[i].label;
+            bool const  non_ascii = std::ranges::any_of(text, [](wchar_t ch) { return ch > 0x007F; });
+            if (non_ascii) {
+                float const h = std::ceil(measure_text(text, 65536.F, text_style, TextOverflow::Clip).height + vertical_padding);
+                required = std::max(required, h);
+            }
+        }
+        if (required <= row_height_ + 0.01F) {
+            return range;
+        }
+        high_water_pitch_ = required;
+        arrange(items_, false, columns_, high_water_pitch_, viewport_, offset);
+    }
+    return visible(offset);
 }
 
 void CollectionView::arrange(std::span<CollectionItem const> items, bool changed, unsigned columns, float row_height, float viewport,

@@ -264,11 +264,15 @@ void Workspace::State::build_reference_results(Item& root) {
     std::array const columns{ui::TableColumn{"references.owner", L"Document / entity", .6F},
                              ui::TableColumn{"references.property", L"Property", .4F}};
     auto const       layout =
-        ui::bind_table(list, header_row, columns, static_cast<int>(count), area.width, [](ui::TableColumn const& column, Rect bounds) {
-            auto item = node(column.id, Role::Header, bounds, column.title);
-            item.on_paint = [](Item const& self, DrawList& out) { caption(out, self.bounds, self.label, muted, true); };
-            return item;
-        });
+        ui::bind_table(list, header_row, columns, static_cast<int>(count), area.width,
+                       [heading_style = ui_style->role(TextRole::ControlStrong)](ui::TableColumn const& column, Rect bounds) {
+                           auto item = node(column.id, Role::Header, bounds, column.title);
+                           item.text_style = heading_style;
+                           item.on_paint = [heading_style](Item const& self, DrawList& out) {
+                               caption(out, self.bounds, self.label, heading_style, muted);
+                           };
+                           return item;
+                       });
     auto const show = [this](std::size_t index) {
         reference_results_y = reference_model.reveal(index, reference_results_y);
         pending_focus = reference_model.items()[index].id;
@@ -451,7 +455,7 @@ void Workspace::State::paint_asset_preview(DrawList& out, Box bounds, AssetId as
         return;
     }
     if (preview.state == AssetPreviewState::Loading) {
-        caption(out, bounds, L"Loading", muted);
+        caption(out, bounds, L"Loading", ui_style->role(TextRole::Control), muted);
     }
     auto const side = std::min(bounds.width, bounds.height);
     Box const  image{
@@ -1057,8 +1061,8 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                 Box{.x = bounds.x + 8.F, .y = bounds.y + 8.F, .width = std::min(bounds.width - 16.F, 220.F), .height = 24.F};
             if (status.width > 12.F) {
                 surface(out, status, panel, true);
-                out.text({.x = status.x + 6.F, .y = status.y, .width = status.width - 12.F, .height = status.height}, self.value, 12.F,
-                         text);
+                out.text({.x = status.x + 6.F, .y = status.y, .width = status.width - 12.F, .height = status.height}, self.value,
+                         ui_style->role(TextRole::Caption), text);
             }
         }
         out.pop_clip();
@@ -1635,7 +1639,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             }
             tooltips["asset_inspector.parent"] = chain;
             if (view.show_material_sources) {
-                auto const height = std::ceil(ui::measure_text(chain, w - 8.F, editor_theme.control_font_size).height) + 6.F;
+                auto const height =
+                    std::ceil(ui::measure_text(chain, w - 8.F, ui_style->role(TextRole::Control), TextOverflow::Wrap).height) + 6.F;
                 label(list, "asset_inspector.chain", {.x = 4.F, .y = y, .width = w - 8.F, .height = height}, chain, muted, false,
                       TextOverflow::Wrap);
                 y += height;
@@ -1978,12 +1983,14 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                                [change](std::wstring result) { change(std::move(result)); });
                             },
                             true, false, Role::Button, inherited ? L"Inherited: " + rgb_text : rgb_text);
-                        pick.on_paint = [fill = display_color(*color), rgb_text](Item const& item, DrawList& out) {
+                        pick.on_paint = [fill = display_color(*color), rgb_text,
+                                         control_style = ui_style->role(TextRole::Control)](Item const& item, DrawList& out) {
                             auto const b = item.bounds;
                             surface(out, b, item.hovered ? selected : State::field, item.focused);
                             out.rectangle({.x = b.x + 4.0F, .y = b.y + 4.0F, .width = 20.0F, .height = b.height - 8.0F}, fill, 4.0F,
                                           border);
-                            caption(out, {.x = b.x + 29.0F, .y = b.y, .width = b.width - 34.0F, .height = b.height}, rgb_text);
+                            caption(out, {.x = b.x + 29.0F, .y = b.y, .width = b.width - 34.0F, .height = b.height}, rgb_text,
+                                    control_style);
                         };
                     }
                 } else if (auto const* numeric = std::get_if<float>(&value)) {

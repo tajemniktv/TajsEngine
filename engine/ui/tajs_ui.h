@@ -2,7 +2,9 @@
 
 #include "engine/core/input_event.h"
 #include "engine/ui/semantics.h"
+#include "engine/ui/typography.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -47,24 +49,17 @@ using TextureId = std::uint64_t;
 
 enum class DrawType { Rectangle, Image, Text };
 
-enum class Font { Interface, Symbol };
-
-enum class TextOverflow { Clip, Ellipsis, Wrap };
-
 struct DrawCommand {
-    DrawType     type;
-    Rect         bounds;
-    Rect         clip;
-    Color        color;
+    DrawType     type = DrawType::Rectangle;
+    Rect         bounds{};
+    Rect         clip{};
+    Color        color{};
     TextureId    texture = 0;
     Rect         uv{.x = 0, .y = 0, .width = 1, .height = 1};
     std::wstring text{};
-    float        font_size = 0;
-    bool         semibold = false;
+    TextRequest  text_request{};
     float        radius = 0;
     Color        stroke{.r = 0, .g = 0, .b = 0, .a = 0};
-    Font         font = Font::Interface;
-    TextOverflow text_overflow = TextOverflow::Clip;
 };
 
 // Commands retain painter order. Backends can batch compatible adjacent items.
@@ -76,8 +71,9 @@ public:
     void rectangle(Rect bounds, Color color, float radius = 0, Color stroke = {.r = 0, .g = 0, .b = 0, .a = 0});
     void image(Rect bounds, TextureId texture, Rect uv = {.x = 0, .y = 0, .width = 1, .height = 1},
                Color color = {.r = 1, .g = 1, .b = 1, .a = 1}, float radius = 0);
-    void text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold = false, Font font = Font::Interface,
-              TextOverflow overflow = TextOverflow::Clip);
+    void text(Rect bounds, std::wstring_view text, StyleRef style, Color color, TextOverflow overflow = TextOverflow::Clip);
+    void text(Rect bounds, std::wstring_view text, TextRequest request, Color color);
+    void symbol(Rect bounds, wchar_t codepoint, float token_em_dip, Color color, std::wstring_view fallback_label = {});
     [[nodiscard]] std::span<DrawCommand const> commands() const { return commands_; }
 
 private:
@@ -88,6 +84,7 @@ private:
     std::vector<Rect>        clips_;
 };
 
+// Palette and corner radii remain constexpr-capable and separate from typography and density.
 struct Theme {
     Color canvas = rgb(0x1a1a28);
     Color chrome = rgb(0x202030);
@@ -103,14 +100,40 @@ struct Theme {
     Color disabled_text = rgb(0x777f9d);
     Color focus = rgb(0xca9ee6);
     Color modal_tint = rgb(0x101019, .72F);
-    float font_size = 14;
-    float control_font_size = 13;
-    float heading_font_size = 15;
-    float spacing = 8;
-    float control_height = 28;
     float control_radius = 7;
     float panel_radius = 9;
+    bool operator==(Theme const&) const = default;
 };
+
+// Immutable host or subtree style snapshot combining palette, resolved text roles, and density metrics.
+struct UiStyle {
+    Theme                                 theme{};
+    TypographyProfile                     profile{};
+    Density                               density = Density::Standard;
+    DensityMetrics                        metrics = density_metrics(Density::Standard);
+    float                                 system_scale = 1.F;
+    std::array<StyleRef, text_role_count> roles{};
+    std::array<float, text_role_count>    line_heights{};
+
+    [[nodiscard]] StyleRef const& role(TextRole r) const noexcept { return roles[static_cast<std::size_t>(r)]; }
+    [[nodiscard]] float line_height(TextRole r) const noexcept { return line_heights[static_cast<std::size_t>(r)]; }
+    [[nodiscard]] StyleRef icon(float token_em_dip, bool center = true) const;
+    [[nodiscard]] StyleRef override_role(TextRole r, RoleOverride const& over) const;
+
+    [[nodiscard]] float section_gap() const noexcept { return metrics.section_gap; }
+    [[nodiscard]] float field_inset_x() const noexcept { return metrics.field_inset_x; }
+    [[nodiscard]] Rect field_interior(Rect bounds) const noexcept;
+    [[nodiscard]] float control_height() const noexcept;
+    [[nodiscard]] float inspector_row_height() const noexcept;
+    [[nodiscard]] float folder_row_height() const noexcept;
+    [[nodiscard]] float caption_height(float nominal = 44.F) const noexcept;
+};
+
+[[nodiscard]] UiStyle make_ui_style(Theme const& theme = {}, TypographyProfile const& profile = {},
+                                    std::optional<float> explicit_system_scale = std::nullopt);
+[[nodiscard]] std::shared_ptr<UiStyle const> make_shared_ui_style(Theme const& theme = {}, TypographyProfile const& profile = {},
+                                                                  std::optional<float> explicit_system_scale = std::nullopt);
+[[nodiscard]] std::shared_ptr<UiStyle const> default_ui_style();
 
 enum class Dirty : std::uint8_t { None = 0, Layout = 1, Paint = 2, Scene = 4, View = 8, Present = 16 };
 
@@ -201,11 +224,14 @@ enum class VirtualItems { BeforeRealized, AfterRealized };
 struct SemanticNode;
 
 struct Widget {
-    std::string         id; // Nonempty IDs must be unique within a tree.
-    Role                role = Role::None;
-    std::wstring        label;
-    std::wstring        value;
-    std::vector<Action> actions;
+    std::string                    id;          // Nonempty IDs must be unique within a tree.
+    std::string                    target_id{}; // Optional logical item identity preventing recycled-row state transfer.
+    Role                           role = Role::None;
+    std::wstring                   label;
+    std::wstring                   value;
+    std::vector<Action>            actions;
+    std::shared_ptr<UiStyle const> style{};
+    StyleRef                       text_style{};
 
     bool     enabled = true;
     bool     visible = true;
@@ -243,6 +269,7 @@ struct Widget {
     float    splitter_fraction = 0.5F;
 
     std::function<Size(Widget const&, Size)>                         on_measure;
+    std::function<void(Widget&)>                                     on_arrange;
     std::function<void(Widget const&, DrawList&)>                    on_paint;
     std::function<InputReply(Widget&, InputEvent const&)>            on_input;
     std::function<bool(Widget&, Action, std::wstring_view)>          on_action;
@@ -268,6 +295,7 @@ struct SemanticNode {
     bool                focused;
     std::vector<Action> actions;
     Semantics           capabilities;
+    std::string         target_id{};
 };
 
 // Installs standard pointer, keyboard, and semantic activation. The host

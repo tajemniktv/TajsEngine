@@ -47,9 +47,23 @@ void NativeUiHost::bind_ui(TreeQuery tree, platform::Window::UiHandler input, pl
 }
 
 void NativeUiHost::publish_ui(ui::Tree const& tree) {
+    window.refresh_ime_candidate();
     if (automation.requested()) {
         automation.publish(tree);
     }
+}
+
+bool NativeUiHost::sync_platform_typography() {
+    bool changed = false;
+    if (window.take_font_changed()) {
+        ui::refresh_font_catalog();
+        changed = true;
+    }
+    if (window.take_text_scale_changed()) {
+        ui::notify_system_text_scale(window.system_text_scale(), window.system_text_scale_available());
+        changed = true;
+    }
+    return changed;
 }
 
 void NativeUiHost::use_window_chrome() {
@@ -57,7 +71,7 @@ void NativeUiHost::use_window_chrome() {
     window.use_client_caption(
         [this](POINT point) {
             auto const dip = dip_point(point);
-            if (!tree_ || dip.y < 0.F || dip.y >= window_caption_height) {
+            if (!tree_ || dip.y < 0.F) {
                 return platform::CaptionHit::None;
             }
             return window_caption_hit(tree_(), dip);

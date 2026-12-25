@@ -765,12 +765,14 @@ void UiScript::report(std::string_view const operation, Command const& command, 
     evidence += extra;
     output_
         << std::format(
-               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"probes_pending":{},"temporal_pending":{},"generated_frames":{},"frame_generation_active":{},"animation_players":{},"animations_playing":{},"animation_time_ms":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
+               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"probes_pending":{},"temporal_pending":{},"generated_frames":{},"frame_generation_active":{},"animation_players":{},"animations_playing":{},"animation_time_ms":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_evictions":{},"layout_creation_ms":{:.4f},"format_hits":{},"format_misses":{},"format_evictions":{},"retained_layouts":{},"retained_formats":{},"retained_string_bytes":{},"glyphs":{},"atlas_pages":{},"atlas_evictions":{},"active_faces":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
                json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, state.probes_pending,
                state.temporal_pending, state.generated_frames, state.frame_generation_active, state.animation_players,
                state.animations_playing, state.animation_time_ms, state.resident_render_views, workspace.rebuilds, workspace.rebuild_ms,
-               workspace.draws, workspace.draw_ms, text.hits, text.misses, text.creation_ms, composition.glyphs, composition.atlas_pages,
-               composition.batches, composition.frames, composition.cpu_ms, composition.gpu_samples, composition.gpu_ms, evidence)
+               workspace.draws, workspace.draw_ms, text.hits, text.misses, text.evictions, text.creation_ms, text.format_hits,
+               text.format_misses, text.format_evictions, text.retained_layouts, text.retained_formats, text.retained_string_bytes,
+               composition.glyphs, composition.atlas_pages, composition.atlas_evictions, composition.active_faces, composition.batches,
+               composition.frames, composition.cpu_ms, composition.gpu_samples, composition.gpu_ms, evidence)
         << '\n'
         << std::flush;
 }

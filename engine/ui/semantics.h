@@ -1,8 +1,10 @@
 #pragma once
 
 #include "engine/core/input_event.h"
+#include "engine/ui/typography.h"
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -62,14 +64,75 @@ struct CellSemantics {
     bool operator==(CellSemantics const&) const = default;
 };
 
+struct TextVisualFragment {
+    std::size_t logical_first = 0;
+    std::size_t logical_last = 0;
+    std::size_t display_first = 0;
+    std::size_t display_last = 0;
+    core::Rect  local{};
+    bool        rtl = false;
+    bool operator==(TextVisualFragment const&) const = default;
+};
+
+// Immutable plain-data text layout snapshot built on the UI owner thread.
+// Providers consume this directly without widget pointers or mutable COM layouts.
+struct TextGeometrySnapshot {
+    StyleRef                        style{};
+    core::Rect                      interior{};
+    core::Rect                      clipped{};
+    float                           scroll = 0.F;
+    float                           layout_width = 0.F;
+    std::size_t                     logical_length = 0;
+    std::size_t                     display_length = 0;
+    std::size_t                     replace_first = 0;
+    std::size_t                     replace_last = 0;
+    std::size_t                     preedit_length = 0;
+    bool                            ellipsized = false;
+    std::vector<std::size_t>        cluster_boundaries{};
+    std::vector<std::size_t>        word_boundaries{};
+    std::vector<TextVisualFragment> fragments{};
+
+    [[nodiscard]] std::size_t display_to_logical(std::size_t display_offset) const noexcept {
+        if (preedit_length == 0ULL && replace_first == replace_last) {
+            return display_offset <= logical_length ? display_offset : logical_length;
+        }
+        if (display_offset <= replace_first) {
+            return display_offset;
+        }
+        if (display_offset < replace_first + preedit_length) {
+            return replace_first;
+        }
+        auto const after = display_offset - (replace_first + preedit_length);
+        auto const mapped = replace_last + after;
+        return mapped <= logical_length ? mapped : logical_length;
+    }
+
+    bool operator==(TextGeometrySnapshot const& other) const noexcept {
+        bool const same_style = (style == other.style) || (style && other.style && *style == *other.style);
+        return same_style && interior == other.interior && clipped == other.clipped && scroll == other.scroll &&
+               layout_width == other.layout_width && logical_length == other.logical_length && display_length == other.display_length &&
+               replace_first == other.replace_first && replace_last == other.replace_last && preedit_length == other.preedit_length &&
+               ellipsized == other.ellipsized && cluster_boundaries == other.cluster_boundaries &&
+               word_boundaries == other.word_boundaries && fragments == other.fragments;
+    }
+};
+
 struct TextSemantics {
-    std::size_t anchor = 0;
-    std::size_t caret = 0;
-    core::Rect  interior;
-    float       scroll = 0;
-    float       font_size = 13.F;
-    bool        read_only = false;
-    bool operator==(TextSemantics const&) const = default;
+    std::size_t                                 anchor = 0;
+    std::size_t                                 caret = 0;
+    core::Rect                                  interior{};
+    core::Rect                                  clipped{};
+    float                                       scroll = 0;
+    StyleRef                                    style{};
+    std::shared_ptr<TextGeometrySnapshot const> geometry{};
+    bool                                        read_only = false;
+
+    bool operator==(TextSemantics const& other) const noexcept {
+        bool const same_style = (style == other.style) || (style && other.style && *style == *other.style);
+        bool const same_geom = (geometry == other.geometry) || (geometry && other.geometry && *geometry == *other.geometry);
+        return anchor == other.anchor && caret == other.caret && interior == other.interior && clipped == other.clipped &&
+               scroll == other.scroll && read_only == other.read_only && same_style && same_geom;
+    }
 };
 
 struct Semantics {

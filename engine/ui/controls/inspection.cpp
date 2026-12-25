@@ -6,49 +6,68 @@
 
 namespace tajs::ui {
 namespace {
-void caption(DrawList& out, Rect bounds, std::wstring_view text, Color color, Theme const& theme) {
-    if (bounds.width > 0 && bounds.height > 0) {
-        out.text(bounds, text, theme.control_font_size, color, false, Font::Interface, TextOverflow::Ellipsis);
+void caption(DrawList& out, Rect bounds, std::wstring_view text, Color color, StyleRef const& text_style) {
+    if (bounds.width > 0.F && bounds.height > 0.F && !text.empty() && text_style) {
+        out.text(bounds, text, text_style, color, TextOverflow::Ellipsis);
     }
 }
 
 float label_width(float width) { return std::min(160.F, width * .35F); }
 } // namespace
 
-Widget& property_inspector(Widget& parent, std::string id, Rect bounds, Theme const& theme, std::span<InspectionField const> fields) {
+float property_inspector_height(UiStyle const& style, std::size_t field_count) noexcept {
+    return style.inspector_row_height() * static_cast<float>(field_count);
+}
+
+Widget& property_inspector(Widget& parent, std::string id, Rect bounds, UiStyle const& style, std::span<InspectionField const> fields) {
+    auto const row_h = style.inspector_row_height();
+    auto const text_style = style.role(TextRole::Control);
+    auto const theme = style.theme;
+    if (bounds.height <= 0.F) {
+        bounds.height = property_inspector_height(style, fields.size());
+    }
     auto& group = parent.add(control_widget(std::move(id), Role::Group, bounds, L"Properties"));
     group.clip_children = true;
-    float y = 0;
+    float y = 0.F;
     for (auto const& field : fields) {
-        auto& row = group.add(control_widget(group.id + "." + field.id, Role::Label, {0, y, bounds.width, 26.F}, field.label));
+        auto& row = group.add(control_widget(group.id + "." + field.id, Role::Label, {0.F, y, bounds.width, row_h}, field.label));
         row.value = field.value;
-        row.on_paint = [theme](Widget const& self, DrawList& out) {
+        row.text_style = text_style;
+        row.on_paint = [theme, text_style](Widget const& self, DrawList& out) {
             auto const  b = self.bounds;
             float const split = label_width(b.width);
-            caption(out, {b.x, b.y, split - 6.F, b.height}, self.label, theme.muted, theme);
-            caption(out, {b.x + split, b.y, b.width - split, b.height}, self.value, theme.text, theme);
+            caption(out, {b.x, b.y, std::max(0.F, split - 6.F), b.height}, self.label, theme.muted, text_style);
+            caption(out, {b.x + split, b.y, std::max(0.F, b.width - split), b.height}, self.value, theme.text, text_style);
         };
-        y += 26.F;
+        y += row_h;
     }
     return group;
 }
 
-Widget& comparison_row(Widget& parent, std::string id, Rect bounds, Theme const& theme, std::wstring label, std::wstring before,
+Widget& comparison_row(Widget& parent, std::string id, Rect bounds, UiStyle const& style, std::wstring label, std::wstring before,
                        std::wstring after) {
+    auto const text_style = style.role(TextRole::Control);
+    auto const theme = style.theme;
+    if (bounds.height <= 0.F) {
+        bounds.height = std::max(30.F, style.control_height() + 2.F);
+    }
     auto& row = parent.add(control_widget(std::move(id), Role::Group, bounds, std::move(label)));
     row.clip_children = true;
     float const split = label_width(bounds.width);
     float const gap = std::min(24.F, bounds.width * .12F);
-    float const width = (bounds.width - split - gap) * .5F;
-    row.on_paint = [theme, split, width, gap](Widget const& self, DrawList& out) {
+    float const width = std::max(0.F, (bounds.width - split - gap) * .5F);
+    row.on_paint = [theme, text_style, split, width, gap](Widget const& self, DrawList& out) {
         auto const b = self.bounds;
-        caption(out, {b.x, b.y, split - 6.F, b.height}, self.label, theme.muted, theme);
-        caption(out, {b.x + split + width, b.y, gap, b.height}, L"→", theme.muted, theme);
+        caption(out, {b.x, b.y, std::max(0.F, split - 6.F), b.height}, self.label, theme.muted, text_style);
+        caption(out, {b.x + split + width, b.y, gap, b.height}, L"→", theme.muted, text_style);
     };
     auto cell = [&](std::string suffix, std::wstring title, float x, std::wstring value, Color color) {
-        auto& item = row.add(control_widget(row.id + suffix, Role::Label, {x, 0, width, bounds.height}, std::move(title)));
+        auto& item = row.add(control_widget(row.id + suffix, Role::Label, {x, 0.F, width, bounds.height}, std::move(title)));
         item.value = std::move(value);
-        item.on_paint = [theme, color](Widget const& self, DrawList& out) { caption(out, self.bounds, self.value, color, theme); };
+        item.text_style = text_style;
+        item.on_paint = [text_style, color](Widget const& self, DrawList& out) {
+            caption(out, self.bounds, self.value, color, text_style);
+        };
     };
     bool const changed = before != after;
     cell(".before", L"Before", split, std::move(before), theme.text);
@@ -56,9 +75,11 @@ Widget& comparison_row(Widget& parent, std::string id, Rect bounds, Theme const&
     return row;
 }
 
-Widget& task_progress(Widget& parent, std::string id, Rect bounds, Theme const& theme, std::wstring label, std::optional<float> fraction,
+Widget& task_progress(Widget& parent, std::string id, Rect bounds, UiStyle const& style, std::wstring label, std::optional<float> fraction,
                       std::function<void()> cancel, bool cancelling) {
-    auto& task = parent.add(control_widget(std::move(id), Role::Group, bounds, std::move(label)));
+    auto const text_style = style.role(TextRole::Control);
+    auto const theme = style.theme;
+    auto&      task = parent.add(control_widget(std::move(id), Role::Group, bounds, std::move(label)));
     task.clip_children = true;
     if (fraction && std::isfinite(*fraction)) {
         *fraction = std::clamp(*fraction, 0.F, 1.F);
@@ -67,24 +88,26 @@ Widget& task_progress(Widget& parent, std::string id, Rect bounds, Theme const& 
     } else {
         fraction.reset();
     }
-    float const button = cancel || cancelling ? std::min(bounds.width, cancelling ? 110.F : 82.F) : 0.F;
-    task.on_paint = [theme, button, fraction](Widget const& self, DrawList& out) {
+    float const cancel_label_w =
+        cancel || cancelling ? std::ceil(TextLine(cancelling ? L"Cancelling…" : L"Cancel", 28.F, text_style).width()) + 24.F : 0.F;
+    float const button = cancel || cancelling ? std::min(bounds.width, std::max(cancelling ? 110.F : 82.F, cancel_label_w)) : 0.F;
+    task.on_paint = [theme, text_style, button, fraction](Widget const& self, DrawList& out) {
         auto const  b = self.bounds;
         float const width = std::max(0.F, b.width - button - (button > 0 ? 8.F : 0.F));
-        float const percent = fraction ? std::min(48.F, width) : 0.F;
+        float const percent = fraction ? std::min(56.F, width) : 0.F;
         float const height = std::max(0.F, b.height - 6.F);
-        caption(out, {b.x, b.y, width - percent, height}, self.label, theme.text, theme);
-        caption(out, {b.x + width - percent, b.y, percent, height}, self.value, theme.muted, theme);
-        if (width > 0 && fraction) {
+        caption(out, {b.x, b.y, std::max(0.F, width - percent), height}, self.label, theme.text, text_style);
+        caption(out, {b.x + width - percent, b.y, percent, height}, self.value, theme.muted, text_style);
+        if (width > 0.F && fraction) {
             Rect track{b.x, b.bottom() - 5.F, width, 3.F};
             out.rectangle(track, theme.field, 1.5F);
             track.width *= *fraction;
-            if (track.width > 0) {
+            if (track.width > 0.F) {
                 out.rectangle(track, theme.live, 1.5F);
             }
         }
     };
-    if (button > 0) {
+    if (button > 0.F) {
         auto& action = task.add(control_widget(task.id + ".cancel", Role::Button,
                                                {bounds.width - button, 2.F, button, std::max(0.F, bounds.height - 4.F)},
                                                cancelling ? L"Cancelling…" : L"Cancel"));
@@ -92,7 +115,7 @@ Widget& task_progress(Widget& parent, std::string id, Rect bounds, Theme const& 
         if (action.enabled) {
             bind_button(action, std::move(cancel));
         }
-        style_button(action, theme);
+        style_button(action, style);
     }
     return task;
 }

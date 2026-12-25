@@ -211,7 +211,7 @@ public:
     void set_viewport_input(std::function<ui::InputReply(ui::InputEvent const&, ui::Rect)> input);
     void set_navigation(scene::NavigationSettings const* settings, std::wstring status, bool preview, bool busy);
     ui::Rect asset_document_preview_rect();
-    void resize(float width_dip, float height_dip);
+    void resize(float width_dip, float height_dip, float dpi_scale = 1.F);
     ui::Rect viewport_rect();
     bool viewport_interactive(ui::Point point);
     [[nodiscard]] bool viewport_input_allowed() const;

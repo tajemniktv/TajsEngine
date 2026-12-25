@@ -3,6 +3,7 @@
 #include "editor/editor.h"
 #include "editor/native_ui_host.h"
 #include "editor/recent_projects.h"
+#include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
 #include "editor/ui_theme.h"
 #include "editor/window_chrome.h"
@@ -27,20 +28,28 @@ namespace tajs::application {
 namespace {
 using editor::editor_theme;
 using editor::window_caption_height;
-constexpr std::string_view  recent_list = "launcher.recent";
-constexpr std::string_view  browse_button = "launcher.browse";
-constexpr std::wstring_view folder_icon = L"\uE8B7";
-constexpr float             margin = 24.F;
-constexpr float             row_height = 62.F;
-constexpr float             button_height = 36.F;
+constexpr std::string_view recent_list = "launcher.recent";
+constexpr std::string_view browse_button = "launcher.browse";
+constexpr wchar_t          folder_icon = L'\uE8B7';
+constexpr float            margin = 24.F;
 
 enum class Command { None, Browse, Create, Open, Forget, Close };
 
-void add_label(ui::Widget& parent, std::string id, ui::Rect bounds, std::wstring text, float size, ui::Color color, bool semibold = false,
+ui::TypographyProfile load_launcher_profile() {
+    try {
+        return editor::load_or_migrate_editor_preferences().typography_profile();
+    } catch (std::exception const& error) {
+        core::log_format(core::LogLevel::Warning, "launcher", "Could not read saved typography profile: {}", error.what());
+        return {};
+    }
+}
+
+void add_label(ui::Widget& parent, std::string id, ui::Rect bounds, std::wstring text, ui::StyleRef style, ui::Color color,
                ui::TextOverflow overflow = ui::TextOverflow::Ellipsis) {
     auto label = ui::control_widget(std::move(id), ui::Role::Label, bounds, std::move(text));
-    label.on_paint = [size, color, semibold, overflow](ui::Widget const& self, ui::DrawList& out) {
-        out.text(self.bounds, self.label, size, color, semibold, ui::Font::Interface, overflow);
+    label.text_style = style;
+    label.on_paint = [style = std::move(style), color, overflow](ui::Widget const& self, ui::DrawList& out) {
+        out.text(self.bounds, self.label, style, color, overflow);
     };
     parent.add(std::move(label));
 }
@@ -160,6 +169,11 @@ public:
                 }
                 continue;
             }
+            if (host_.sync_platform_typography()) {
+                style_ = ui::make_shared_ui_style(editor_theme, profile_);
+                controls_.set_style(style_);
+                tree_.invalidate(ui::Dirty::Layout);
+            }
             if (host_.window.presentable() && ui::has(tree_.dirty(), ui::Dirty::Present)) {
                 host_.invalidate();
                 continue;
@@ -243,7 +257,7 @@ private:
                     bool enabled = true) {
         auto button = ui::control_widget(std::move(id), ui::Role::Button, bounds, std::move(label));
         button.enabled = enabled;
-        ui::style_button(button, editor_theme, style);
+        ui::style_button(button, *style_, style);
         ui::bind_button(button, [this, command] { queue(command); });
         if (command == Command::Forget) {
             button.semantics.help = L"Remove this entry from Recent projects.";
@@ -259,25 +273,32 @@ private:
         panel.clip_children = true;
         if (recent_.empty()) {
             auto const center = area.height * .5F;
-            // The symbol font centers its glyph within this box.
-            auto icon = ui::control_widget({}, ui::Role::None, {0.F, center - 54.F, area.width, 40.F});
+            auto       icon = ui::control_widget({}, ui::Role::None, {0.F, center - 54.F, area.width, 40.F});
             icon.on_paint = [](ui::Widget const& self, ui::DrawList& out) {
-                out.text(self.bounds, folder_icon, 28.F, editor_theme.accent, false, ui::Font::Symbol);
+                out.symbol(self.bounds, folder_icon, 28.F, editor_theme.accent);
             };
             panel.add(std::move(icon));
-            auto center_label = [&](std::string id, std::wstring text, float y, float size, ui::Color color, bool semibold) {
-                auto const width = std::min(area.width - 16.F, std::ceil(ui::measure_text(text, area.width, size, semibold).width) + 2.F);
-                add_label(panel, std::move(id), {(area.width - width) * .5F, y, width, 24.F}, std::move(text), size, color, semibold);
+            auto center_label = [&](std::string id, std::wstring text, float y, ui::StyleRef const& text_style, ui::Color color) {
+                auto const m = ui::measure_text(text, area.width, text_style, ui::TextOverflow::Clip);
+                auto const width = std::min(area.width - 16.F, std::ceil(m.width) + 2.F);
+                auto const height = std::max(24.F, std::ceil(m.height) + 4.F);
+                add_label(panel, std::move(id), {(area.width - width) * .5F, y, width, height}, std::move(text), text_style, color);
             };
-            center_label("launcher.empty", L"No recent projects", center - 6.F, 19.F, editor_theme.text, true);
-            center_label("launcher.empty-help", L"Open or create a project to see it here.", center + 22.F, 14.F, editor_theme.muted,
-                         false);
+            auto const empty_title_style = style_->override_role(ui::TextRole::Title, {.em_dip = 19.F});
+            center_label("launcher.empty", L"No recent projects", center - 6.F, empty_title_style, editor_theme.text);
+            center_label("launcher.empty-help", L"Open or create a project to see it here.", center + 24.F,
+                         style_->role(ui::TextRole::Body), editor_theme.muted);
             root.add(std::move(panel));
             return;
         }
 
         constexpr float                 inset = 8.F;
         auto const                      height = area.height - 2.F * inset;
+        auto const                      name_style = style_->role(ui::TextRole::Heading);
+        auto const                      path_style = style_->role(ui::TextRole::Caption);
+        float const                     name_h = std::max(22.F, std::ceil(style_->line_height(ui::TextRole::Heading)) + 2.F);
+        float const                     path_h = std::max(18.F, std::ceil(style_->line_height(ui::TextRole::Caption)) + 2.F);
+        float const                     row_height = std::max(62.F, name_h + path_h + 22.F);
         std::vector<ui::CollectionItem> items;
         items.reserve(recent_.size());
         for (auto const& entry : recent_) {
@@ -298,7 +319,9 @@ private:
                                                  {0.F, static_cast<float>(index) * row_height, width, row_height - 4.F}, item.label);
             row.semantics.help = recent_[index].path.native();
             row.tab_stop = index == selection_;
-            row.on_paint = [current = index == selection_](ui::Widget const& self, ui::DrawList& out) {
+            row.text_style = name_style;
+            row.on_paint = [current = index == selection_, name_style, path_style, name_h, path_h](ui::Widget const& self,
+                                                                                                   ui::DrawList&     out) {
                 auto const b = self.bounds;
                 if (current || self.hovered || self.focused) {
                     auto const fill = current ? editor_theme.selection : editor_theme.field;
@@ -307,11 +330,11 @@ private:
                 }
                 ui::Rect const icon{b.x + 10.F, b.y + 10.F, 38.F, b.height - 20.F};
                 out.rectangle(icon, editor_theme.chrome, editor_theme.control_radius);
-                out.text(icon, folder_icon, 17.F, editor_theme.accent, false, ui::Font::Symbol);
-                out.text({b.x + 60.F, b.y + 8.F, b.width - 72.F, 22.F}, self.label, 15.F, editor_theme.text, true, ui::Font::Interface,
+                out.symbol(icon, folder_icon, 17.F, editor_theme.accent);
+                out.text({b.x + 60.F, b.y + 8.F, b.width - 72.F, name_h}, self.label, name_style, editor_theme.text,
                          ui::TextOverflow::Ellipsis);
-                out.text({b.x + 60.F, b.y + 30.F, b.width - 72.F, 18.F}, self.semantics.help, 12.F, editor_theme.muted, false,
-                         ui::Font::Interface, ui::TextOverflow::Ellipsis);
+                out.text({b.x + 60.F, b.y + 8.F + name_h, b.width - 72.F, path_h}, self.semantics.help, path_style, editor_theme.muted,
+                         ui::TextOverflow::Ellipsis);
             };
             auto activate = [this, index](ui::InputEvent const&) {
                 select(index);
@@ -352,40 +375,58 @@ private:
         if (!ui::has(tree_.dirty(), ui::Dirty::Layout)) {
             return;
         }
-        auto const size = host_.client().dips();
-        auto const width = size.width - 2.F * margin;
-        auto const content_bottom = size.height - margin - (recent_.empty() ? 0.F : button_height + 16.F);
-        auto const footer = size.height - margin - button_height;
-        auto       root = ui::control_widget("launcher", ui::Role::Window, {}, L"TajsEngine Projects");
-        editor::add_window_caption(root, host_.window, size.width, L"TajsEngine Projects");
-        add_label(root, "launcher.title", {margin, window_caption_height + 18.F, width, 42.F}, L"Projects", 32.F, editor_theme.text, true);
-        add_button(root, std::string(browse_button), {size.width - margin - 222.F, window_caption_height + 22.F, 98.F, button_height},
-                   L"Browse…", Command::Browse);
-        add_button(root, "launcher.create", {size.width - margin - 116.F, window_caption_height + 22.F, 116.F, button_height},
-                   L"New project…", Command::Create, {.active = recent_.empty()});
-        add_label(root, "launcher.recent-title", {margin, window_caption_height + 77.F, width, 23.F}, L"Recent projects", 15.F,
-                  editor_theme.text, true);
+        auto const  size = host_.client().dips();
+        auto const  width = size.width - 2.F * margin;
+        float const caption_h = style_->caption_height(window_caption_height);
+        float const button_h = std::max(36.F, style_->control_height() + 8.F);
+        auto const  content_bottom = size.height - margin - (recent_.empty() ? 0.F : button_h + 16.F);
+        auto const  footer = size.height - margin - button_h;
+        auto        root = ui::control_widget("launcher", ui::Role::Window, {}, L"TajsEngine Projects");
+        root.style = style_;
+        editor::add_window_caption(root, host_.window, size.width, L"TajsEngine Projects", *style_);
+        auto const  title_style = style_->override_role(ui::TextRole::Title, {.em_dip = 32.F});
+        float const title_h = std::max(42.F, std::ceil(ui::role_line_height(title_style)) + 4.F);
+        add_label(root, "launcher.title", {margin, caption_h + 18.F, width, title_h}, L"Projects", title_style, editor_theme.text);
+        auto const btn_w = [&](std::wstring_view text, float floor_w) {
+            return std::max(floor_w,
+                            std::ceil(ui::measure_text(text, 500.F, style_->role(ui::TextRole::Control), ui::TextOverflow::Clip).width) +
+                                style_->field_inset_x() * 4.F);
+        };
+        float const create_w = btn_w(L"New project…", 116.F);
+        float const browse_w = btn_w(L"Browse…", 98.F);
+        add_button(root, std::string(browse_button),
+                   {size.width - margin - create_w - browse_w - 8.F, caption_h + 22.F, browse_w, button_h}, L"Browse…", Command::Browse);
+        add_button(root, "launcher.create", {size.width - margin - create_w, caption_h + 22.F, create_w, button_h}, L"New project…",
+                   Command::Create, {.active = recent_.empty()});
+        float const recent_title_y = caption_h + std::max(77.F, 18.F + title_h + 17.F);
+        float const recent_title_h = std::max(23.F, std::ceil(style_->line_height(ui::TextRole::Heading)) + 4.F);
+        add_label(root, "launcher.recent-title", {margin, recent_title_y, width, recent_title_h}, L"Recent projects",
+                  style_->role(ui::TextRole::Heading), editor_theme.text);
 
         float error_height = 0.F;
         if (!error_.empty() && width > 24.F) {
-            error_height = std::min(78.F, std::ceil(ui::measure_text(error_, width - 24.F, 13.F).height) + 18.F);
+            error_height =
+                std::min(96.F, std::ceil(ui::measure_text(error_, width - 24.F, style_->role(ui::TextRole::Control)).height) + 18.F);
         }
-        constexpr float list_top = window_caption_height + 108.F;
-        add_recent_projects(root, {margin, list_top, width, content_bottom - list_top - (error_height > 0.F ? error_height + 12.F : 0.F)});
+        float const list_top = recent_title_y + recent_title_h + 8.F;
+        add_recent_projects(
+            root, {margin, list_top, width, std::max(0.F, content_bottom - list_top - (error_height > 0.F ? error_height + 12.F : 0.F))});
         if (error_height > 0.F) {
             auto error =
                 ui::control_widget("launcher.error", ui::Role::Panel, {margin, content_bottom - error_height, width, error_height});
             error.on_paint = [](ui::Widget const& self, ui::DrawList& out) {
                 out.rectangle(self.bounds, editor_theme.chrome, editor_theme.control_radius, editor_theme.warning);
             };
-            add_label(error, "launcher.error-message", {12.F, 9.F, width - 24.F, error_height - 18.F}, error_, 13.F, editor_theme.warning,
-                      false, ui::TextOverflow::Wrap);
+            add_label(error, "launcher.error-message", {12.F, 9.F, width - 24.F, error_height - 18.F}, error_,
+                      style_->role(ui::TextRole::Control), editor_theme.warning, ui::TextOverflow::Wrap);
             root.add(std::move(error));
         }
         if (!recent_.empty()) {
-            add_button(root, "launcher.forget", {margin, footer, 116.F, button_height}, L"Remove from list", Command::Forget,
+            float const forget_w = btn_w(L"Remove from list", 116.F);
+            float const open_w = btn_w(L"Open project", 108.F);
+            add_button(root, "launcher.forget", {margin, footer, forget_w, button_h}, L"Remove from list", Command::Forget,
                        {.quiet = true});
-            add_button(root, "launcher.open", {size.width - margin - 108.F, footer, 108.F, button_height}, L"Open project", Command::Open,
+            add_button(root, "launcher.open", {size.width - margin - open_w, footer, open_w, button_h}, L"Open project", Command::Open,
                        {.active = true});
         }
 
@@ -409,6 +450,8 @@ private:
         return handled;
     }
 
+    ui::TypographyProfile              profile_ = load_launcher_profile();
+    std::shared_ptr<ui::UiStyle const> style_ = ui::make_shared_ui_style(editor_theme, profile_);
     std::vector<editor::RecentProject> recent_;
     std::size_t                        selection_ = 0;
     float                              scroll_ = 0.F;
@@ -419,7 +462,7 @@ private:
     Command                            pending_ = Command::None;
     ui::Tree                           tree_;
     ui::CollectionView                 collection_;
-    ui::Controls   controls_{tree_, editor_theme, [this](bool layout) { tree_.invalidate(layout ? ui::Dirty::Layout : ui::Dirty::Paint); }};
+    ui::Controls   controls_{tree_, style_, [this](bool layout) { tree_.invalidate(layout ? ui::Dirty::Layout : ui::Dirty::Paint); }};
     SoftwareWindow host_{L"TajsEngine Projects", {.cx = 728, .cy = 476 + static_cast<LONG>(window_caption_height)}};
 };
 } // namespace
@@ -460,13 +503,15 @@ private:
         constexpr std::array stages{L"Initializing graphics device…", L"Preparing editor graphics…", L"Opening project…"};
         auto const           active = stage_;
         auto const           size = host_.client().dips();
+        float const          caption_h = style_->caption_height(window_caption_height);
         auto                 root = ui::control_widget("startup", ui::Role::Window, {}, L"Starting TajsEngine");
-        editor::add_window_caption(root, host_.window, size.width, L"Starting TajsEngine");
-        root.on_paint = [active](ui::Widget const& self, ui::DrawList& out) {
+        root.style = style_;
+        editor::add_window_caption(root, host_.window, size.width, L"Starting TajsEngine", *style_);
+        root.on_paint = [active, caption_h](ui::Widget const& self, ui::DrawList& out) {
             auto const     bounds = self.bounds;
-            ui::Rect const icon{margin, window_caption_height + margin, 46.F, 46.F};
+            ui::Rect const icon{margin, caption_h + margin, 46.F, 46.F};
             out.rectangle(icon, editor_theme.panel, editor_theme.panel_radius, editor_theme.border);
-            out.text(icon, folder_icon, 20.F, editor_theme.accent, false, ui::Font::Symbol);
+            out.symbol(icon, folder_icon, 20.F, editor_theme.accent);
             constexpr float gap = 5.F;
             auto const      width = (bounds.width - 2.F * (margin + gap)) / 3.F;
             for (int step = 0; step < 3; ++step) {
@@ -476,18 +521,22 @@ private:
         };
         constexpr float text_x = margin + 62.F;
         auto const      text_width = size.width - text_x - margin;
-        add_label(root, "startup.project", {text_x, window_caption_height + margin - 2.F, text_width, 29.F}, name_, 22.F, editor_theme.text,
-                  true);
-        auto const status = active >= 0 ? stages[static_cast<std::size_t>(active)] : L"Starting editor…";
-        add_label(root, "startup.stage", {text_x, window_caption_height + margin + 29.F, text_width, 22.F}, status, 14.F,
-                  editor_theme.muted);
+        auto const      project_style = style_->override_role(ui::TextRole::Title, {.em_dip = 22.F});
+        float const     project_h = std::max(29.F, std::ceil(ui::role_line_height(project_style)) + 2.F);
+        add_label(root, "startup.project", {text_x, caption_h + margin - 2.F, text_width, project_h}, name_, project_style,
+                  editor_theme.text);
+        auto const  status = active >= 0 ? stages[static_cast<std::size_t>(active)] : L"Starting editor…";
+        float const status_h = std::max(22.F, std::ceil(style_->line_height(ui::TextRole::Body)) + 2.F);
+        add_label(root, "startup.stage", {text_x, caption_h + margin + project_h, text_width, status_h}, status,
+                  style_->role(ui::TextRole::Body), editor_theme.muted);
         tree_.replace(std::move(root));
         tree_.arrange({0.F, 0.F, size.width, size.height});
     }
 
-    std::wstring   name_;
-    int            stage_ = -1;
-    ui::Tree       tree_;
+    std::shared_ptr<ui::UiStyle const> style_ = ui::make_shared_ui_style(editor_theme, load_launcher_profile());
+    std::wstring                       name_;
+    int                                stage_ = -1;
+    ui::Tree                           tree_;
     SoftwareWindow host_{L"Starting TajsEngine", {.cx = 460, .cy = 118 + static_cast<LONG>(window_caption_height)}, false};
 };
 } // namespace

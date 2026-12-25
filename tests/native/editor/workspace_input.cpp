@@ -471,25 +471,33 @@ TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
     auto const initial = core::read_log_history(0);
     auto const cursor = initial ? initial->sequence : 0U;
     workspace.set_completed_frame(completed);
-    for (float width : {1280.F, 1000.F}) {
-        workspace.resize(width, 720.F);
-        auto const& tree = workspace.semantic_tree();
-        auto const* first = tree.find("viewport.fallback");
-        auto const* second = tree.find("viewport.fallback.1");
-        ASSERT_NE(first, nullptr);
-        ASSERT_NE(second, nullptr);
-        EXPECT_EQ(first->label, renderer::fallback_label(completed->plan.primary.fallback));
-        EXPECT_EQ(second->label, renderer::fallback_label(completed->plan.reconstruction.fallback));
-        EXPECT_GT(second->bounds.y, first->bounds.bottom());
-        EXPECT_GT(second->bounds.height, 30.F);
-        EXPECT_LE(second->bounds.bottom(), 720.F);
-        auto const commands = workspace.draw_list().commands();
-        for (auto const* chip : {first, second}) {
-            auto const it = std::ranges::find(commands, chip->label, &ui::DrawCommand::text);
-            ASSERT_NE(it, commands.end());
-            EXPECT_EQ(it->text_overflow, ui::TextOverflow::Wrap);
-            EXPECT_GE(it->clip.width, it->bounds.width);
-            EXPECT_GE(it->clip.height, ui::measure_text(it->text, it->bounds.width, it->font_size).height);
+    for (float const sys_scale : {1.0F, 1.5F}) {
+        ui::set_system_text_scale_override_for_testing(sys_scale);
+        struct ResetScale {
+            ~ResetScale() { ui::set_system_text_scale_override_for_testing(std::nullopt); }
+        } guard;
+        for (float width : {1280.F, 1000.F, 640.F}) {
+            workspace.resize(width, 720.F);
+            auto const& tree = workspace.semantic_tree();
+            auto const* first = tree.find("viewport.fallback");
+            auto const* second = tree.find("viewport.fallback.1");
+            ASSERT_NE(first, nullptr);
+            ASSERT_NE(second, nullptr);
+            EXPECT_EQ(first->label, renderer::fallback_label(completed->plan.primary.fallback));
+            EXPECT_EQ(second->label, renderer::fallback_label(completed->plan.reconstruction.fallback));
+            EXPECT_GT(second->bounds.y, first->bounds.bottom());
+            EXPECT_GT(second->bounds.height, 30.F);
+            EXPECT_LE(second->bounds.bottom(), 720.F);
+            auto const commands = workspace.draw_list().commands();
+            for (auto const* chip : {first, second}) {
+                auto const it = std::ranges::find(commands, chip->label, &ui::DrawCommand::text);
+                ASSERT_NE(it, commands.end());
+                EXPECT_EQ(it->text_request.overflow, ui::TextOverflow::Wrap);
+                ASSERT_TRUE(it->text_request.style);
+                EXPECT_GE(it->clip.width, it->bounds.width);
+                EXPECT_GE(it->clip.height,
+                          ui::measure_text(it->text, it->bounds.width, it->text_request.style, ui::TextOverflow::Wrap).height);
+            }
         }
     }
     auto next = std::make_shared<renderer::CompletedRenderFrame>(*completed);
@@ -1109,4 +1117,73 @@ TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
     auto const* event = std::get_if<editor::Event>(&commands.front());
     ASSERT_NE(event, nullptr);
     EXPECT_EQ(event->action, editor::Action::GeometryLab);
+}
+
+TEST(EditorInputDesktop, AppearancePreviewRevertSaveFailureAndMultiHostSync) {
+    using namespace tajs;
+    platform::Window          main_win(nullptr), secondary_win(nullptr);
+    editor::Workspace         main_host(main_win), secondary_host(secondary_win);
+    editor::EditorPreferences applied{};
+    bool                      fail_save = true;
+    auto const                sync_hosts = [&] {
+        main_host.set_view(L"Scene", L"Proj", false, editor::TransformTool::Select, false, false, {}, applied, true);
+        secondary_host.set_view(L"Scene", L"Proj", false, editor::TransformTool::Select, false, false, {}, applied, true);
+    };
+    std::shared_ptr<editor::Workspace::PreferencesView> view;
+    view = editor::Workspace::create_preferences_view(applied, [&] {
+        editor::Workspace::apply_preferences_draft(*view, [&](editor::EditorPreferences const& draft) {
+            if (fail_save) {
+                throw std::runtime_error("Simulated save failure");
+            }
+            applied = draft;
+            sync_hosts();
+        });
+    });
+    main_host.bind_preferences(view);
+    main_host.set_document_tabs(
+        {{.view = 1, .document = {scene::DocumentKind::ProjectSettings, assets::new_asset_id()}, .title = L"Settings", .dirty = false}}, 1);
+    secondary_host.set_document_tabs({{.view = 2,
+                                       .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
+                                       .title = L"Detached",
+                                       .dirty = false,
+                                       .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                     2);
+    sync_hosts();
+    main_host.resize(1280.F, 840.F);
+    secondary_host.resize(900.F, 640.F);
+
+    auto const initial_main_em = main_host.semantic_tree().find("status.message")->text_style->effective_em_dip;
+    auto const initial_sec_em = secondary_host.semantic_tree().find("status.message")->text_style->effective_em_dip;
+    EXPECT_FLOAT_EQ(initial_main_em, 13.F);
+    EXPECT_FLOAT_EQ(initial_sec_em, 13.F);
+
+    // Edit text scale in Settings draft: preview updates inside Settings, while both live hosts stay unchanged before Apply.
+    ASSERT_TRUE(main_host.semantic_tree().perform("prefs.appearance.text_scale.value", ui::Action::SetValue, L"125"));
+    EXPECT_TRUE(editor::Workspace::preferences_dirty(*view));
+    auto const* preview_btn = main_host.semantic_tree().find("prefs.appearance.preview.button");
+    ASSERT_NE(preview_btn, nullptr);
+    ASSERT_NE(preview_btn->text_style, nullptr);
+    EXPECT_NEAR(preview_btn->text_style->effective_em_dip, 13.F * 1.25F, 0.05F);
+    EXPECT_FLOAT_EQ(main_host.semantic_tree().find("status.message")->text_style->effective_em_dip, 13.F);
+    EXPECT_FLOAT_EQ(secondary_host.semantic_tree().find("status.message")->text_style->effective_em_dip, 13.F);
+
+    // Failed persistence retains draft and leaves applied host profile untouched.
+    ASSERT_TRUE(main_host.semantic_tree().perform("settings.apply", ui::Action::Activate));
+    EXPECT_TRUE(editor::Workspace::preferences_dirty(*view));
+    EXPECT_FLOAT_EQ(applied.ui_text_scale, 100.F);
+    EXPECT_FLOAT_EQ(main_host.semantic_tree().find("status.message")->text_style->effective_em_dip, 13.F);
+
+    // Revert restores the saved draft and preview.
+    ASSERT_TRUE(main_host.semantic_tree().perform("settings.revert", ui::Action::Activate));
+    EXPECT_FALSE(editor::Workspace::preferences_dirty(*view));
+    EXPECT_NEAR(main_host.semantic_tree().find("prefs.appearance.preview.button")->text_style->effective_em_dip, 13.F, 0.05F);
+
+    // Applying when save succeeds broadcasts the updated typography profile to both main and secondary hosts.
+    fail_save = false;
+    ASSERT_TRUE(main_host.semantic_tree().perform("prefs.appearance.text_scale.value", ui::Action::SetValue, L"120"));
+    ASSERT_TRUE(main_host.semantic_tree().perform("settings.apply", ui::Action::Activate));
+    EXPECT_FALSE(editor::Workspace::preferences_dirty(*view));
+    EXPECT_FLOAT_EQ(applied.ui_text_scale, 120.F);
+    EXPECT_NEAR(main_host.semantic_tree().find("status.message")->text_style->effective_em_dip, 13.F * 1.2F, 0.05F);
+    EXPECT_NEAR(secondary_host.semantic_tree().find("status.message")->text_style->effective_em_dip, 13.F * 1.2F, 0.05F);
 }

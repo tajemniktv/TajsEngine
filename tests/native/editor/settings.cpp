@@ -710,3 +710,83 @@ TEST(SettingsTypedScopes, EditorGpuMemoryBudgetRoundTrip) {
     EXPECT_EQ(reset_mesh_pages.soft_bytes, mesh_pages.soft_bytes);
     EXPECT_EQ(reset_mesh_pages.priority, mesh_pages.priority);
 }
+
+TEST(SettingsTypedScopes, EditorAppearanceRoundTripValidationAndReset) {
+    using namespace tajs;
+    test::TestDirectory temp;
+    auto const          path = std::filesystem::path(temp.path()) / "appearance.ini";
+    auto const          schema = editor::editor_setting_schema();
+    auto const          find_setting = [&](std::string_view key) -> editor::EditorSetting const& {
+        auto const it = std::ranges::find(schema, key, &editor::EditorSetting::key);
+        expect(it != schema.end(), "Appearance setting must be in editor schema.");
+        return *it;
+    };
+
+    editor::EditorPreferences prefs;
+    prefs.frame_limit = 90U;
+    prefs.workspace.left_dock_width = 277;
+
+    // Every choice setting in editor_setting_schema must provide matching human-readable labels.
+    for (auto const& setting : schema) {
+        if (auto const* choices = std::get_if<core::SettingChoices>(&setting.constraint)) {
+            EXPECT_EQ(setting.choice_labels.size(), choices->size()) << setting.key;
+        }
+    }
+
+    // UTF-8 family name with #, ;, quotes, and Polish characters must round-trip losslessly.
+    std::string const tricky_family = "Trial #1; \"Żółć\" Sans  ";
+    editor::edit_editor_setting(prefs, find_setting("ui_family"), tricky_family);
+    editor::edit_editor_setting(prefs, find_setting("ui_code_family"), "Cascadia Code #2");
+    editor::edit_editor_setting(prefs, find_setting("ui_text_scale"), "96");
+    editor::edit_editor_setting(prefs, find_setting("ui_density"), "compact");
+    editor::edit_editor_setting(prefs, find_setting("ui_control_weight"), "375");
+    editor::edit_editor_setting(prefs, find_setting("ui_heading_weight"), "650");
+    editor::edit_editor_setting(prefs, find_setting("ui_width"), "97");
+    editor::edit_editor_setting(prefs, find_setting("ui_optical_mode"), "fixed");
+    editor::edit_editor_setting(prefs, find_setting("ui_optical_points"), "11.25");
+
+    // Reject invalid values per field while preserving authored values.
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_width"), "narrow"), std::invalid_argument);
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_width"), "10"), std::invalid_argument);
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_text_scale"), "30"), std::invalid_argument);
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_control_weight"), "950"), std::invalid_argument);
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_density"), "tiny"), std::invalid_argument);
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_optical_mode"), "magic"), std::invalid_argument);
+    EXPECT_THROW(editor::edit_editor_setting(prefs, find_setting("ui_family"), std::string("Bad\nFont")), std::invalid_argument);
+
+    editor::save_editor_preferences(path, prefs);
+    auto const reopened = editor::load_editor_preferences(path);
+    EXPECT_EQ(reopened, prefs);
+    EXPECT_EQ(reopened.ui_family, tricky_family);
+    EXPECT_EQ(reopened.ui_code_family, "Cascadia Code #2");
+    EXPECT_FLOAT_EQ(reopened.ui_text_scale, 96.F);
+    EXPECT_EQ(reopened.ui_density, ui::Density::Compact);
+    EXPECT_EQ(reopened.ui_control_weight, 375U);
+    EXPECT_EQ(reopened.ui_heading_weight, 650U);
+    EXPECT_EQ(reopened.ui_width, "97");
+    EXPECT_EQ(reopened.ui_optical_mode, ui::OpticalMode::Fixed);
+    EXPECT_FLOAT_EQ(reopened.ui_optical_points, 11.25F);
+
+    // Temporarily unavailable family is retained in profile and resolves to fallback without error.
+    auto const profile = reopened.typography_profile();
+    auto const resolved = ui::resolve_text_style(ui::TextRole::Control, profile);
+    EXPECT_TRUE(resolved->used_fallback_family);
+    EXPECT_FALSE(resolved->effective_family.empty());
+
+    // Malformed per-field lines on disk are rejected individually without corrupting valid siblings.
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        out << "ui_width=not_a_number\nui_text_scale=999\nui_family=\"unterminated\n";
+    }
+    auto const tolerant = editor::load_editor_preferences(path);
+    EXPECT_EQ(tolerant.ui_family, tricky_family);
+    EXPECT_EQ(tolerant.ui_width, "97");
+    EXPECT_FLOAT_EQ(tolerant.ui_text_scale, 96.F);
+
+    // Reset Appearance restores appearance defaults without touching general settings or docking layout.
+    prefs.reset_appearance();
+    EXPECT_TRUE(prefs.appearance_is_default());
+    EXPECT_EQ(prefs.ui_width, "default");
+    EXPECT_EQ(prefs.frame_limit, 90U);
+    EXPECT_EQ(prefs.workspace.left_dock_width, 277);
+}

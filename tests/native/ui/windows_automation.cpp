@@ -16,26 +16,117 @@
 #include <string_view>
 #include <thread>
 
+namespace {
+using Microsoft::WRL::ComPtr;
+
+// Independent DirectWrite oracle using IDWriteFactory directly rather than TextLine.
+std::vector<DWRITE_HIT_TEST_METRICS> directwrite_hit_ranges(std::wstring_view text, std::wstring const& family, float em_dip,
+                                                            unsigned weight, float width, float height, std::size_t first,
+                                                            std::size_t last) {
+    ComPtr<IDWriteTextFormat> format;
+    if (FAILED(tajs::ui::text_factory().CreateTextFormat(family.c_str(), nullptr, static_cast<DWRITE_FONT_WEIGHT>(weight),
+                                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, em_dip, L"",
+                                                         format.GetAddressOf()))) {
+        return {};
+    }
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(tajs::ui::text_factory().CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(), width, height,
+                                                         layout.GetAddressOf()))) {
+        return {};
+    }
+    UINT32 count = 0;
+    layout->HitTestTextRange(static_cast<UINT32>(first), static_cast<UINT32>(last - first), 0.F, 0.F, nullptr, 0, &count);
+    std::vector<DWRITE_HIT_TEST_METRICS> out(count);
+    if (count > 0 && SUCCEEDED(layout->HitTestTextRange(static_cast<UINT32>(first), static_cast<UINT32>(last - first), 0.F, 0.F, out.data(),
+                                                        count, &count))) {
+        out.resize(count);
+    } else {
+        out.clear();
+    }
+    return out;
+}
+
+std::vector<double> read_safe_array_doubles(SAFEARRAY* array) {
+    if (!array) {
+        return {};
+    }
+    LONG lower = 0, upper = -1;
+    if (FAILED(SafeArrayGetLBound(array, 1, &lower)) || FAILED(SafeArrayGetUBound(array, 1, &upper)) || upper < lower) {
+        return {};
+    }
+    std::vector<double> out(static_cast<std::size_t>(upper - lower + 1));
+    for (LONG i = lower; i <= upper; ++i) {
+        double value = 0.0;
+        SafeArrayGetElement(array, &i, &value);
+        out[static_cast<std::size_t>(i - lower)] = value;
+    }
+    return out;
+}
+} // namespace
+
 TEST(UiAutomationText, RangeBoundsFollowFieldFontSize) {
     using namespace tajs::ui;
-    AutomationText const                       view{.text = L"Wide text",
-                                                    .edit = {.interior = {10, 12, 280, 46}, .font_size = 27},
-                                                    .visible = {0, 0, 300, 65},
-                                                    .origin = {50, 80},
-                                                    .dpi = 2};
-    Microsoft::WRL::ComPtr<ITextRangeProvider> range;
-    TextRangeSource source{.host = {}, .id = "test.field", .text = [&view] { return std::optional(view); }, .element = {}, .select = {}};
-    ASSERT_EQ(make_text_range(std::move(source), 0, view.text.size(), range.GetAddressOf()), S_OK);
-    SAFEARRAY* raw = nullptr;
-    ASSERT_EQ(range->GetBoundingRectangles(&raw), S_OK);
-    std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> bounds(raw, &SafeArrayDestroy);
-    ASSERT_TRUE(bounds);
-    LONG   width_index = 2;
-    double width = 0;
-    ASSERT_EQ(SafeArrayGetElement(bounds.get(), &width_index, &width), S_OK);
-    auto const reference = TextLine(view.text, view.edit.interior.height, view.edit.font_size).selection(0, view.text.size());
-    ASSERT_EQ(reference.size(), 1U);
-    EXPECT_NEAR(width, reference.front().width * view.dpi, .01);
+    RoleOverride const large_override{.em_dip = 27.F};
+    auto const         style = resolve_text_style(TextRole::Body, {}, nullptr, &large_override);
+    for (double const dpi : {1.25, 2.0}) {
+        Rect const           interior{10.F, 12.F, 280.F, 46.F};
+        Rect const           visible{10.F, 12.F, 120.F, 46.F}; // partial clip on the right
+        float const          scroll = 14.F;
+        std::wstring         text = L"Wide text sample";
+        auto const           snapshot = make_text_geometry_snapshot(text, text, 0, 0, 0, interior, visible, scroll, style, true);
+        AutomationText const view{
+            .text = text,
+            .edit = {.interior = interior, .clipped = visible, .scroll = scroll, .style = style, .geometry = snapshot},
+            .visible = visible,
+            .origin = {50.F, 80.F},
+            .dpi = dpi,
+            .focused = true};
+        ComPtr<ITextRangeProvider> range;
+        TextRangeSource            source{
+            .host = {}, .id = "test.field", .text = [&view] { return std::optional(view); }, .element = {}, .select = {}};
+        ASSERT_EQ(make_text_range(std::move(source), 0, text.size(), range.GetAddressOf()), S_OK);
+        SAFEARRAY* raw = nullptr;
+        ASSERT_EQ(range->GetBoundingRectangles(&raw), S_OK);
+        std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> bounds(raw, &SafeArrayDestroy);
+        auto const                                              rects = read_safe_array_doubles(bounds.get());
+        ASSERT_EQ(rects.size(), 4U);
+
+        auto const oracle = directwrite_hit_ranges(text, style->effective_family, style->effective_em_dip, style->effective_weight, 65536.F,
+                                                   interior.height, 0, text.size());
+        ASSERT_FALSE(oracle.empty());
+        Rect const client_rect{interior.x + oracle.front().left - scroll, interior.y + oracle.front().top, oracle.front().width,
+                               oracle.front().height};
+        Rect const clipped = intersect(client_rect, visible);
+        ASSERT_FALSE(clipped.empty());
+        EXPECT_NEAR(rects[0], view.origin.x + clipped.x * dpi, 0.5);
+        EXPECT_NEAR(rects[1], view.origin.y + clipped.y * dpi, 0.5);
+        EXPECT_NEAR(rects[2], clipped.width * dpi, 0.5);
+        EXPECT_NEAR(rects[3], clipped.height * dpi, 0.5);
+    }
+
+    // Mixed bidi produces visual fragments without losing logical characters.
+    std::wstring const bidi = L"abc \u05d0\u05d1\u05d2 123";
+    auto const         control = resolve_text_style(TextRole::Control);
+    auto const         bidi_snap = make_text_geometry_snapshot(bidi, bidi, 0, 0, 0, {0, 0, 260, 28}, {0, 0, 260, 28}, 0.F, control, true);
+    EXPECT_TRUE(std::ranges::any_of(bidi_snap->fragments, [](TextVisualFragment const& f) { return f.rtl; }));
+    EXPECT_TRUE(std::ranges::any_of(bidi_snap->fragments, [](TextVisualFragment const& f) { return !f.rtl; }));
+
+    // Inactive ellipsized field exposes full value while omitting trimmed characters and ellipsis inline object from fragments.
+    std::wstring const long_text = L"Very long inactive field value that must be ellipsized cleanly";
+    auto const ellip_snap = make_text_geometry_snapshot(long_text, long_text, 0, 0, 0, {0, 0, 72, 26}, {0, 0, 72, 26}, 0.F, control, false);
+    EXPECT_EQ(ellip_snap->logical_length, long_text.size());
+    EXPECT_TRUE(ellip_snap->ellipsized);
+    EXPECT_LT(ellip_snap->fragments.size(), long_text.size());
+
+    // IME preedit display-to-logical mapping maps preedit hits to replace_first and shifts subsequent offsets.
+    auto const ime_snap =
+        make_text_geometry_snapshot(L"hello world", L"he\u65e5\u672c world", 2, 5, 2, {0, 0, 200, 26}, {0, 0, 200, 26}, 0.F, control, true);
+    EXPECT_EQ(ime_snap->display_to_logical(1), 1U);
+    EXPECT_EQ(ime_snap->display_to_logical(3), 2U);
+    EXPECT_EQ(ime_snap->display_to_logical(4), 5U);
+    EXPECT_EQ(ime_snap->display_to_logical(5), 6U);
 }
 
 namespace {
@@ -334,4 +425,85 @@ TEST(UiAutomationDesktop, QueuedActionDoesNotInvokeReboundInspectorRow) {
     EXPECT_EQ(dispatched, 2);
     EXPECT_EQ(original_invocations, 0);
     EXPECT_EQ(replacement_invocations, 1);
+}
+
+TEST(UiAutomationDesktop, RangeFromPointAndTargetIdRebindRejectStaleAction) {
+    using namespace tajs::ui;
+    tajs::platform::Window window(nullptr);
+    window.set_quit_on_destroy(false);
+    UiAutomation provider(window.handle());
+    Tree         tree;
+    Controls     controls(tree, default_ui_style(), [](bool) {});
+    int          first_invocations = 0, second_invocations = 0;
+    std::wstring text = L"Alpha Beta Gamma";
+    auto const   build = [&](std::string target_id, int& invocations) {
+        Widget root;
+        root.id = "workspace";
+        root.role = Role::Window;
+        root.label = L"Workspace";
+        Widget field;
+        field.id = "text.field";
+        field.role = Role::TextField;
+        field.label = L"Field";
+        field.placement = {10, 10, 220, 28};
+        controls.bind_text(field, text, [&](std::wstring next) { text = std::move(next); });
+        root.add(std::move(field));
+        Widget row;
+        row.id = "recycled.row";
+        row.target_id = std::move(target_id);
+        row.role = Role::Button;
+        row.label = L"Row action";
+        row.placement = {10, 50, 180, 28};
+        bind_button(row, [&invocations] { ++invocations; });
+        root.add(std::move(row));
+        tree.replace(std::move(root));
+        tree.arrange({0, 0, 320, 140});
+    };
+    build("entity.first", first_invocations);
+
+    window.set_handler([&](UINT msg, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
+        if (msg == WM_GETOBJECT) {
+            return provider.object(wparam, lparam, tree);
+        }
+        if (msg == UiAutomation::action_message) {
+            build("entity.second", second_invocations);
+            provider.perform_pending(tree);
+            provider.publish(tree);
+            return 0;
+        }
+        return std::nullopt;
+    });
+    window.show(false);
+    auto sample = std::async(std::launch::async, [&] {
+        Client client(window.handle());
+        ASSERT_NE(client.root(), nullptr);
+        auto field = client.find(L"text.field");
+        ASSERT_TRUE(field);
+        auto text_pattern = pattern<IUIAutomationTextPattern>(field.Get(), UIA_TextPatternId);
+        ASSERT_TRUE(text_pattern);
+        ComPtr<IUIAutomationTextRange> doc;
+        ASSERT_EQ(text_pattern->get_DocumentRange(doc.GetAddressOf()), S_OK);
+        SAFEARRAY* raw = nullptr;
+        ASSERT_EQ(doc->GetBoundingRectangles(&raw), S_OK);
+        std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> bounds(raw, &SafeArrayDestroy);
+        auto const                                              rects = read_safe_array_doubles(bounds.get());
+        ASSERT_EQ(rects.size(), 4U);
+        POINT mid{static_cast<LONG>(std::lround(rects[0] + rects[2] * 0.5)), static_cast<LONG>(std::lround(rects[1] + rects[3] * 0.5))};
+        ComPtr<IUIAutomationTextRange> hit;
+        ASSERT_EQ(text_pattern->RangeFromPoint(mid, hit.GetAddressOf()), S_OK);
+        ASSERT_TRUE(hit);
+
+        // Stale invoke on a recycled row whose target_id changed under the same parent must not execute.
+        auto row_invoke = pattern<IUIAutomationInvokePattern>(client.find(L"recycled.row").Get(), UIA_InvokePatternId);
+        ASSERT_TRUE(row_invoke);
+        ASSERT_EQ(row_invoke->Invoke(), S_OK);
+        std::this_thread::sleep_for(60ms);
+    });
+    while (sample.wait_for(0ms) != std::future_status::ready && window.poll()) {
+        tajs::platform::Window::wait_for_events(10);
+    }
+    sample.get();
+    window.set_handler({});
+    EXPECT_EQ(first_invocations, 0);
+    EXPECT_EQ(second_invocations, 0);
 }
