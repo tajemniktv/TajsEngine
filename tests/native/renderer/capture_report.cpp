@@ -311,38 +311,55 @@ TEST(RendererCaptureReport, MatchedSamplesDistinguishCoverageFullWidthIdsAndComm
     test::TestDirectory     temp;
     auto const              root = temp.path();
     constexpr std::uint64_t high = 1ULL << 53;
-    Json                    run = {{"width", 4}, {"height", 1}};
-    auto const              write = [&](std::string const& side, std::array<std::uint64_t, 4> ids, std::array<float, 4> depth) {
+    Json                    run = {{"width", 6}, {"height", 1}};
+    auto const              write = [&](std::string const& side, std::array<std::uint64_t, 6> ids, std::array<float, 6> depth) {
         auto const id_file = side + ".u64";
         auto const depth_file = side + ".pfm";
+        auto const triangle_file = side + "-triangles.pfm";
         std::ofstream(root / id_file, std::ios::binary).write(reinterpret_cast<char const*>(ids.data()), sizeof(ids));
-        core::LinearImage image{4, 1, {}};
+        core::LinearImage image{6, 1, {}};
         for (auto d : depth) {
             image.pixels.insert(image.pixels.end(), {d, d, d, 1.F});
         }
         platform::write_pfm(root / depth_file, image);
+        // Same entity, different high triangle bits at 2, different
+        // section at 4 and the same triangle at 5. The first two pixels
+        // are excluded even though the row numbers also disagree.
+        bool const a = side == "A";
+        image.pixels = {
+            a ? 1.F : 9.F, 1, 0, 1, a ? 0.F : 5.F, 0, 0, 1, 1, 8, a ? 1.F : 2.F, 1, 0, 0, 0, 1, a ? 2.F : 4.F, 8, 1, 1, 2, 5, 0, 1};
+        platform::write_pfm(root / triangle_file, image);
         auto& rows = run["variants"][side]["observations"];
         for (auto key : {"surface-id", "linear-depth", "lighting"}) {
             rows[key] = {{"available", true},
                          {"raw", std::string_view(key) == "surface-id" ? id_file : depth_file},
                          {"providers", {{"output", Json::object()}}}};
         }
+        rows["triangle-identity"] = {{"available", true}, {"raw", triangle_file}, {"providers", {{"output", Json::object()}}}};
     };
-    write("A", {high, 0, 7, 0}, {10, 20, 3, 5});
-    write("B", {high + 1, 42, 7, 0}, {11, 22, 3.25F, 1});
+    write("A", {high, 0, 7, 0, 7, 7}, {10, 20, 3, 5, 4, 8});
+    write("B", {high + 1, 42, 7, 0, 7, 7}, {11, 22, 3.25F, 1, 4.25F, 7.75F});
     ASSERT_NO_THROW(capture::storage::compare_observations(root, run)) << run.dump();
     auto const& ids = run.at("comparisons").at("surface-id");
-    EXPECT_EQ(ids.at("samples"), 4);
+    EXPECT_EQ(ids.at("samples"), 6);
     EXPECT_EQ(ids.at("different_entities"), 1);
     EXPECT_EQ(ids.at("coverage_changes"), 1);
     EXPECT_EQ(ids.at("probe").at("A"), "9007199254740992");
     EXPECT_EQ(ids.at("probe").at("B"), "9007199254740993");
     auto const& depth = run.at("comparisons").at("linear-depth");
-    EXPECT_EQ(depth.at("samples"), 1);
+    EXPECT_EQ(depth.at("samples"), 3);
     EXPECT_EQ(depth.at("probe").at("x"), 2);
     EXPECT_EQ(depth.at("peak"), .25);
     EXPECT_EQ(depth.at("rms"), .25);
-    EXPECT_EQ(run.at("comparisons").at("lighting").at("samples"), 4);
+    auto const& triangles = run.at("comparisons").at("triangle-identity");
+    EXPECT_EQ(triangles.at("samples"), 3);
+    EXPECT_EQ(triangles.at("changed"), 2);
+    EXPECT_FALSE(triangles.contains("rms"));
+    EXPECT_FALSE(triangles.contains("peak"));
+    EXPECT_EQ(triangles.at("probe").at("x"), 2);
+    EXPECT_EQ(triangles.at("different_rows"), 1);
+    EXPECT_EQ(triangles.at("different_triangles"), 1);
+    EXPECT_EQ(run.at("comparisons").at("lighting").at("samples"), 6);
     EXPECT_EQ(run.at("comparisons").at("lighting").at("peak"), 4);
     auto& other = run.at("variants").at("B").at("observations");
     other["surface-id"]["available"] = false;
@@ -350,6 +367,7 @@ TEST(RendererCaptureReport, MatchedSamplesDistinguishCoverageFullWidthIdsAndComm
     ASSERT_NO_THROW(capture::storage::compare_observations(root, run)) << run.dump();
     EXPECT_EQ(run.at("comparisons").at("surface-id").at("status"), "unavailable");
     EXPECT_EQ(run.at("comparisons").at("linear-depth").at("status"), "no_surface_identity");
+    EXPECT_EQ(run.at("comparisons").at("triangle-identity").at("status"), "no_surface_identity");
     EXPECT_EQ(run.at("comparisons").at("lighting").at("status"), "incompatible_surfaces");
     EXPECT_FALSE(run.at("comparisons").at("lighting").contains("rms"));
     other["surface-id"]["available"] = true;

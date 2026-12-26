@@ -482,7 +482,7 @@ bool has_capture_options(capture::CaptureOptions const& capture) {
 
 void write_usage() {
     std::cout
-        << "TajsEngine --experiment --open SCENE_OR_PROJECT --capture-dir NEW_DIRECTORY [--size WIDTHxHEIGHT] [--capture-camera ID|bounds] [--primary-visibility raster|software_ray] [--compare-primary-visibility METHOD] [--technique METHOD] [--compare-technique METHOD] [--output base-color|normals|uv0|emission|shadow-visibility] [--debug-light SLOT] [--validate]\n"
+        << "TajsEngine --experiment --open SCENE_OR_PROJECT --capture-dir NEW_DIRECTORY [--size WIDTHxHEIGHT] [--capture-camera ID|bounds] [--primary-visibility raster|software_ray] [--compare-primary-visibility METHOD] [--technique METHOD] [--compare-technique METHOD] [--output base-color|normals|uv0|emission|shadow-visibility|triangle-identity] [--debug-light SLOT] [--validate]\n"
         << "TajsEngine --replay-experiment DIRECTORY --capture-dir NEW_DIRECTORY [--validate]\n";
     std::cout << "TajsEngine  (project launcher)\n";
     std::cout << "TajsEngine --editor [--open FILE] [--validate]\n";

@@ -73,15 +73,18 @@ void Workspace::State::build_experiment(Item& root) {
     }
 
     label(dialog, "experiment.required", line(8), L"Lighting, linear depth and surface IDs included", text, true);
-    constexpr std::array names{L"Base color", L"Normals", L"UV 0", L"Emission", L"Shadow"};
+    constexpr std::array names{L"Base color", L"Normals", L"UV 0", L"Emission", L"Shadow", L"Triangle ID"};
     static_assert(names.size() == capture::diagnostic_outputs.size());
-    float const cell = (inner + 4.F) / names.size();
+    constexpr std::array cells{0.F, .17F, .33F, .45F, .61F, .82F, 1.F};
+    static_assert(cells.size() == names.size() + 1U);
+    float const span = inner + 4.F;
     for (std::size_t i = 0; i != names.size(); ++i) {
         auto const output = capture::diagnostic_outputs[i];
         auto const name =
             output == renderer::Output::ShadowVisibility ? std::format(L"Light {} shadow", draft.light_slot) : std::wstring(names[i]);
         button(
-            dialog, "experiment.output." + std::to_string(i), {16.F + static_cast<float>(i) * cell, line(9).y, cell - 4.F, row}, name,
+            dialog, "experiment.output." + std::to_string(i),
+            {16.F + cells[i] * span, line(9).y, (cells[i + 1] - cells[i]) * span - 4.F, row}, name,
             [this, output] {
                 auto& selected = modal->experiment->draft.diagnostics;
                 if (std::erase(selected, output) == 0) {

@@ -503,8 +503,8 @@ In an Edit viewport choose **Capture → Compare renderers**. The dialog
 freezes the current Scene, including unsaved edits and preview time.
 Choose primary visibility and shadows independently for A and B. Lighting,
 linear depth and surface IDs are always included. Add base color, normals,
-UV0, emission or the current light slot's shadow visibility. **Capture both**
-starts a background job. You can keep editing while it runs.
+UV0, emission, triangle ID or the current light slot's shadow visibility.
+**Capture both** starts a background job. You can keep editing while it runs.
 
 Choose **Capture → Open last comparison** when the job finishes. Switch
 between side by side, wipe and difference. The report opens on the largest
@@ -515,6 +515,12 @@ viewer verifies the bytes before displaying samples. Click either image
 and use the arrow keys to step between pixels. Depth and surface diagnostics
 use both ID files to mark missing hits and different entities. You can
 still inspect both images when there are no matching foreground pixels.
+
+Choose **Triangle ID** to check whether both variants hit the same triangle
+on the same entity. The report separates different section rows from
+different triangles within a row. Row numbers apply to this frozen set.
+Other surface diagnostics still compare all matching foreground entities.
+Add `--output triangle-identity` for the same check headlessly.
 
 **Capture → Show experiments folder** opens the local bundles beside
 `settings.ini`. Keep the whole bundle. It may contain unsaved content and

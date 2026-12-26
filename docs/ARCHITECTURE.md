@@ -3016,9 +3016,15 @@ detail prevents publication of a matched set.
 64-bit entity ID disagreements separately. Lighting compares scene-linear RGB
 over the entire image. Linear depth in meters and surface diagnostics compare
 only common foreground IDs. A matching entity can still cover different
-primitives. Numeric differences use the largest absolute channel difference
-at each pixel. RMS averages its square over the included pixels before taking
-the square root. Incompatible surface populations, missing producers and
+primitives. The optional triangle ID comparison counts row differences
+and triangle changes within a row separately on that same population.
+Its PFM stores the one-based section row and the low and high 16 bits of
+the section-local triangle index. The viewer shows both indices from zero.
+Rows refer to the current publication.
+
+Numeric differences use the largest absolute channel difference at each
+pixel. RMS averages its square over the included pixels before taking the
+square root. Incompatible surface populations, missing producers and
 empty intersections have explicit statuses. Neither variant supplies an
 independent correctness reference.
 

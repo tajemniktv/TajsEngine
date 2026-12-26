@@ -55,7 +55,7 @@ def verify(exe, root):
         *menu, "assert\tmodal.title\tlabel\tCompare renderers", "snapshot\tchoices",
         activate("experiment.a.raster"), activate("experiment.b.ray"),
         activate("experiment.a.shadows.0"), activate("experiment.b.shadows.4"),
-        activate("experiment.output.2"), activate("modal.save"),
+        activate("experiment.output.2"), activate("experiment.output.5"), activate("modal.save"),
         # Releasing the initiating window and undoing the edits cannot change the capture.
         "assert-state\texperiment_running\teq\t1", "close-host",
         activate("status.save"), activate("command.109.menu"),
@@ -71,7 +71,7 @@ def verify(exe, root):
     (bundle,) = (root / "experiments").iterdir()
     manifest = read(bundle / "experiment.json")
     definition = manifest["definition"]
-    assert definition["working_state"] and definition["diagnostics"] == ["base-color", "normals", "uv0"]
+    assert definition["working_state"] and definition["diagnostics"] == ["base-color", "normals", "uv0", "triangle-identity"]
     assert definition["variants"] == [{"primary": "raster", "shadows": "hard"}, {"primary": "software_ray", "shadows": "off"}]
     source = next(row for row in manifest["assets"] if row["id"] == definition["scene"])
     preserved = bundle / "inputs" / source["sha256"]
@@ -85,7 +85,11 @@ def verify(exe, root):
     assert run["input_identity"] == manifest["identity"] and run["working_state"] and not run["condition_changes"]
     assert run["definition"] == definition
     assert (first / "index.html").is_file() and (first / "run.js").is_file()
-    assert set(run["comparisons"]) == {"lighting", "linear-depth", "surface-id", "base-color", "normals", "uv0"}
+    assert set(run["comparisons"]) == {"lighting", "linear-depth", "surface-id", "base-color", "normals", "uv0", "triangle-identity"}
+    triangles = run["comparisons"]["triangle-identity"]
+    assert triangles["samples"] == run["comparisons"]["linear-depth"]["samples"] > 0
+    assert triangles["changed"] == triangles["different_rows"] + triangles["different_triangles"]
+    assert "peak" not in triangles and "rms" not in triangles
     for side, expected in zip(("A", "B"), definition["variants"]):
         variant = run["variants"][side]
         assert variant["primary"] == expected["primary"] and variant["shadows"] == expected["shadows"]
@@ -109,7 +113,7 @@ def verify(exe, root):
     assert again["input_identity"] == run["input_identity"] and not again["condition_changes"]
     assert again["definition"] == definition
     for side in ("A", "B"):
-        for name in ("surface-id", "linear-depth", "base-color", "normals", "uv0", "lighting"):
+        for name in run["comparisons"]:
             row = again["variants"][side]["observations"][name]
             assert digest(replay / row["raw"]) == run["variants"][side]["observations"][name]["sha256"], (side, name)
     assert "Existing files" in execute("--replay-experiment", bundle, "--capture-dir", first, reject=True)

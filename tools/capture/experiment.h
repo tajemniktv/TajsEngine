@@ -20,8 +20,9 @@ struct ExperimentVariant {
 };
 
 inline constexpr std::array required_outputs{renderer::Output::Lighting, renderer::Output::LinearDepth, renderer::Output::SurfaceId};
-inline constexpr std::array diagnostic_outputs{renderer::Output::BaseColor, renderer::Output::Normals, renderer::Output::Uv0,
-                                               renderer::Output::Emission, renderer::Output::ShadowVisibility};
+inline constexpr std::array diagnostic_outputs{
+    renderer::Output::BaseColor, renderer::Output::Normals,          renderer::Output::Uv0,
+    renderer::Output::Emission,  renderer::Output::ShadowVisibility, renderer::Output::TriangleIdentity};
 
 struct Experiment {
     assets::AssetId                       scene;

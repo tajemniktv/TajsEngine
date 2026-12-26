@@ -131,7 +131,7 @@ details dt {color:var(--muted)}
 const $=id=>document.getElementById(id);
 const stage=$('stage'), output=$('output'), m=run.variants, files=new Map();
 const modes=document.querySelectorAll('[data-mode]');
-const names={'lighting':'Final lighting','surface-id':'Surface ID','linear-depth':'Linear depth','normals':'Normals','uv0':'UV0','emission':'Emission','base-color':'Base color','shadow-visibility':'Shadow visibility'};
+const names={'lighting':'Final lighting','surface-id':'Surface ID','linear-depth':'Linear depth','normals':'Normals','uv0':'UV0','emission':'Emission','base-color':'Base color','shadow-visibility':'Shadow visibility','triangle-identity':'Triangle ID'};
 const methods={raster:'Raster',software_ray:'Software rays',hard:'Hard shadows',filtered:'Filtered shadows',soft:'Contact-hardening shadows',ray:'Ray-traced shadows',off:'Shadows off'};
 const reasons={unavailable:'Output unavailable',incompatible_surfaces:'The two outputs cover different surfaces.',no_common_hits:'No matching foreground hits.',no_surface_identity:'Surface identity is unavailable.'};
 const fmt=v=>typeof v==='number'?v.toLocaleString('en-US',{maximumSignificantDigits:6}):v;
@@ -139,6 +139,12 @@ const unpack=v=>Array.isArray(v)?v.map(n=>Number(n.toPrecision(9))).join('   '):
 const get=side=>m[side].observations[output.value];
 const compare=()=>run.comparisons[output.value];
 const needsHit=()=>output.value!=='surface-id'&&output.value!=='lighting';
+const triangles=()=>output.value==='triangle-identity';
+function sampleLabel(value) {
+    if(!triangles()||!Array.isArray(value))return unpack(value);
+    // The PFM stores row + 1 followed by the two unsigned 16-bit halves.
+    return value[0]?'Row '+(value[0]-1)+' · Triangle '+(value[1]+65536*value[2]):'No hit';
+}
 const headline=(kind,text)=>{
     const el=document.createElement(kind);
     el.textContent=text;
@@ -176,7 +182,8 @@ function setMode(next) {
     $('right').hidden=diff;
     $('wipe').hidden=$('bar').hidden=mode!=='wipe';
     $('legend').hidden=!diff;
-    $('legend').textContent=output.value==='surface-id'?'Gold marks differing IDs.':'0 to '+fmt(c.peak)+' · square-root scale'+(c.scope==='All pixels'?'':' · gray excludes unmatched or missing hits');
+    const scale=output.value==='surface-id'||triangles()?'Gold marks differing IDs':'0 to '+fmt(c.peak)+' · square-root scale';
+    $('legend').textContent=scale+(needsHit()?' · gray excludes unmatched or missing hits':'');
     const left=$('left').querySelector('img');
     left.alt=diff?'Absolute difference':'Variant A';
     left.src=diff?c.heatmap:get('A').image;
@@ -204,15 +211,24 @@ function mark(px,py) {
                 value=Array.from({length:compare().channels},(_,i)=>raw[side].getFloat32(index+i*4,true));
             }
         }
-        $('sample'+side).textContent=hits[pair.length]===0n?'No hit':unpack(value);
+        $('sample'+side).textContent=hits[pair.length]===0n?'No hit':sampleLabel(value);
         pair.push(value);
     }
     const [a,b]=pair;
     const excluded=hits.length&&(!hits[0]||hits[0]!==hits[1]);
     $('delta').dataset.excluded=excluded?'true':'false';
-    $('delta').textContent=excluded?(hits.includes(0n)?'Missing hit · excluded':'Different entities · excluded'):
-        a==='Load samples'?'':Array.isArray(a)?
-        'B − A   '+unpack(a.map((v,i)=>b[i]-v)):a===b?'Same ID':'Different IDs';
+    let delta='';
+    if(excluded){
+        delta=hits.includes(0n)?'Missing hit · excluded':'Different entities · excluded';
+    }else if(a!=='Load samples'){
+        if(triangles()||output.value==='surface-id'){
+            const same=triangles()?a.every((v,i)=>v===b[i]):a===b;
+            delta=same?'Same ID':'Different IDs';
+        }else{
+            delta='B − A   '+unpack(a.map((v,i)=>b[i]-v));
+        }
+    }
+    $('delta').textContent=delta;
 }
 function peak(){
     const p=compare().probe;
@@ -309,12 +325,15 @@ function selectOutput(){
         loadSamples();
         return;
     }
-    const ids=output.value==='surface-id';
+    const ids=output.value==='surface-id'||triangles();
     const metrics=$('metrics');
     metrics.replaceChildren();
     describe(metrics,c.scope,fmt(c.samples));
     describe(metrics,ids?'Different IDs':'Changed pixels',fmt(c.changed));
-    if(ids){
+    if(triangles()){
+        describe(metrics,'Different rows',fmt(c.different_rows));
+        describe(metrics,'Same row, different triangle',fmt(c.different_triangles));
+    }else if(ids){
         describe(metrics,'Hit / miss',fmt(c.coverage_changes));
         describe(metrics,'Different entities',fmt(c.different_entities));
     }else{
