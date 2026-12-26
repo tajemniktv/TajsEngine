@@ -19,6 +19,7 @@ constexpr std::array commands{
     EditorCommand{.action = Redo, .id = "redo", .label = L"Redo", .icon = 0xe7a6, .shortcut = KeyChord{.key = 'Y', .control = true}},
     EditorCommand{.action = UndoProject, .id = "undo-project", .label = L"Undo Project Action"},
     EditorCommand{.action = RedoProject, .id = "redo-project", .label = L"Redo Project Action"},
+    EditorCommand{.action = ProjectHistory, .id = "project-history", .label = L"Project history…"},
     EditorCommand{.action = Preferences,
                   .id = "preferences",
                   .label = L"Editor preferences",

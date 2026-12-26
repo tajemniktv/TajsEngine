@@ -11,6 +11,7 @@
 #include "editor/workspace_layout.h"
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
+#include "engine/project/project_authoring_session.h"
 #include "engine/ui/controls/containers.h"
 #include "engine/ui/controls/review.h"
 #include "engine/ui/controls/popup_menu.h"
@@ -109,9 +110,17 @@ struct Workspace::State {
         std::string                                   hierarchy;
     };
 
+    struct HistoryView {
+        HistoryScope                                         scope;
+        std::wstring                                         document;
+        std::map<Action, std::vector<scene::HistoryPreview>> stacks;
+        Action                                               action = Action::UndoProject;
+    };
+
     struct Modal {
         Modal();
         std::optional<ReviewView>                         review;
+        std::unique_ptr<HistoryView>                      history;
         std::wstring                                      title;
         std::wstring                                      message;
         std::wstring                                      error;
@@ -241,7 +250,9 @@ struct Workspace::State {
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_import_review(Item& root);
-    ui::ReviewBrowser import_browser;
+    void build_history(Item& root);
+    void select_history(Action action);
+    ui::ReviewBrowser review_browser;
     void build_import_options(Item& dialog, float width);
     void refresh_import_defaults();
     void build_preferences(Item& root, Box bounds);
@@ -359,19 +370,21 @@ struct Workspace::State {
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
     DirectX::XMFLOAT3                                             position_fields{};
     void set_transform_fields(scene::EntityRecord const& value);
-    std::optional<scene::EntityRecord> object;
-    int                                selection = no_selection;
-    TransformTool                      transform_tool = TransformTool::Select;
-    bool                               dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
-    DistanceUnit                       distance_unit = DistanceUnit::Meters;
-    bool                               assets_busy = false;
-    std::wstring                       import_progress;
-    std::function<void()>              cancel_import;
-    bool                               project_open = false;
-    std::map<Action, std::wstring>     history_help;
-    assets::AssetId                    imported_asset{};
-    std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress;
-    std::vector<std::wstring>          fallback;
+    std::optional<scene::EntityRecord>       object;
+    int                                      selection = no_selection;
+    TransformTool                            transform_tool = TransformTool::Select;
+    bool                                     dirty = false, local = false, snap = false, gpu_timings = true;
+    HistoryScope                             history_scope;
+    scene::HistoryPreview                    undo, redo;
+    DistanceUnit                             distance_unit = DistanceUnit::Meters;
+    bool                                     assets_busy = false;
+    std::wstring                             import_progress;
+    std::function<void()>                    cancel_import;
+    bool                                     project_open = false;
+    std::map<Action, std::wstring>           history_help;
+    assets::AssetId                          imported_asset{};
+    std::wstring                             scene_name, project_name, status, timing, gpu_timing, sample_progress;
+    std::vector<std::wstring>                fallback;
     std::optional<scene::NavigationSettings> navigation_settings;
     std::wstring                             navigation_status;
     bool                                     navigation_preview = false;

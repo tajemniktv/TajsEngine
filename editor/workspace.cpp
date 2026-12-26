@@ -9,7 +9,6 @@
 #include "engine/core/units.h"
 #include "engine/core/log.h"
 #include "engine/platform/clipboard.h"
-#include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
 #include "editor/view_catalog.h"
@@ -34,6 +33,41 @@ constexpr int        detached_dock_top = static_cast<int>(window_caption_height)
 std::wstring percentage(int value) { return value < 0 ? L"\u2014" : std::format(L"{}%", value); }
 
 std::string action_id(Action action) { return std::format("command.{}", static_cast<unsigned>(action)); }
+
+bool can_restore(scene::HistoryPreview const& preview) { return preview.action && preview.conflict.empty(); }
+
+std::wstring affected_documents(scene::HistoryPreview const& preview) {
+    auto       result = wide(preview.conflict);
+    auto const append = [&](std::wstring const& line) {
+        if (!result.empty()) {
+            result += L"\n";
+        }
+        result += line;
+    };
+    if (!preview.detail.empty()) {
+        append(wide(preview.detail));
+    }
+    for (auto const& name : preview.documents) {
+        append(wide(name));
+    }
+    if (preview.documents.size() < preview.document_count) {
+        append(std::format(L"See all {} documents in Project history.", preview.document_count));
+    }
+    return result;
+}
+
+Event reviewed_action(Action action, HistoryScope scope, std::uint64_t id) {
+    if (action == Action::UndoProject || action == Action::RedoProject) {
+        scope.target.reset();
+    }
+    return {.action = action, .history_action = id, .history_scope = scope};
+}
+
+std::string history_identity(Event const& event) {
+    auto const& scope = event.history_scope;
+    return std::format("{}.{}.{}.{}", action_id(event.action), scope.generation,
+                       scope.target ? assets::asset_id_string(scope.target->id) : "project", event.history_action);
+}
 
 std::string panel_tab_id(DockPanel panel) {
     switch (panel) {
@@ -374,9 +408,9 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::SaveAll:
             return project_open || active_document(scene::DocumentKind::Scene) || unsaved_actions > 0;
         case Action::Undo:
-            return can_undo;
+            return can_restore(undo);
         case Action::Redo:
-            return can_redo;
+            return can_restore(redo);
         default:
             return true;
     }
@@ -398,6 +432,9 @@ void Workspace::State::send(Event event) {
         return;
     }
     switch (event.action) {
+        // Opening the project menu traps focus. Publish pending text first
+        // so Save and the displayed history describe that same edit.
+        case Action::Open:
         case Action::SaveAs:
         case Action::Save:
         case Action::SaveAll:
@@ -411,6 +448,7 @@ void Workspace::State::send(Event event) {
         case Action::NewScene:
         case Action::OpenFile:
         case Action::ImportAssets:
+        case Action::ProjectHistory:
         case Action::UndoProject:
         case Action::RedoProject:
         case Action::Undo:
@@ -518,10 +556,21 @@ void Workspace::State::build_header(Item& root) {
         }
     }
     if (width >= history_toolbar_width) {
-        auto& undo = command(title, {.x = 171.0F, .y = ctrl_y, .width = 32.0F, .height = ctrl_h}, L"Undo", Action::Undo);
-        style_button(undo, Icon::Undo, false, true, true);
-        auto& redo = command(title, {.x = 206.0F, .y = ctrl_y, .width = 32.0F, .height = ctrl_h}, L"Redo", Action::Redo);
-        style_button(redo, Icon::Redo, false, true, true);
+        auto const history_button = [&](float x, Action action, Icon icon, scene::HistoryPreview const& preview) {
+            auto const request = reviewed_action(action, history_scope, preview.action);
+            auto&      item = button(
+                title, action_id(action), {x, ctrl_y, 32.F, ctrl_h}, std::wstring(command_descriptor(action)->label),
+                [this, request] { send(request); }, command_available(action));
+            item.target_id = history_identity(request);
+            style_button(item, icon, false, true, true);
+            auto hint = shortcut_hint(action, item.label);
+            if (preview.action) {
+                hint += L" · " + wide(preview.label) + L"\n" + affected_documents(preview);
+            }
+            tooltips[item.id] = std::move(hint);
+        };
+        history_button(171.F, Action::Undo, Icon::Undo, undo);
+        history_button(206.F, Action::Redo, Icon::Redo, redo);
     }
     bool const  compact = width < compact_title_width;
     float const focus_width = compact ? 46.F : 105.F;
@@ -2051,8 +2100,15 @@ void Workspace::focus_panel_tab(DockPanel panel) {
     state_->request();
 }
 
-void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool const dirty, TransformTool tool, bool const can_undo,
-                         bool const can_redo, renderer::FrameOptions frame, EditorPreferences const& preferences, bool const project_open) {
+void Workspace::set_history(HistoryScope scope, scene::HistoryPreview undo, scene::HistoryPreview redo) {
+    state_->history_scope = scope;
+    state_->undo = std::move(undo);
+    state_->redo = std::move(redo);
+    state_->request();
+}
+
+void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool const dirty, TransformTool tool,
+                         renderer::FrameOptions frame, EditorPreferences const& preferences, bool const project_open) {
     auto&      s = *state_;
     bool const update_title = s.scene_name != scene_name || s.dirty != dirty;
     if (frame.output != s.frame.output) {
@@ -2066,8 +2122,6 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.project_name = std::move(project_name);
     s.dirty = dirty;
     s.transform_tool = tool;
-    s.can_undo = can_undo;
-    s.can_redo = can_redo;
     s.frame = frame;
     s.gpu_timings = preferences.gpu_timings;
     if (s.distance_unit != preferences.distance_unit) {
@@ -2492,29 +2546,25 @@ void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> cons
     for (auto action : {Action::Undo, Action::Redo, Action::UndoProject, Action::RedoProject}) {
         auto       item = entry(action);
         auto const proposal = preview ? preview(action) : scene::HistoryPreview{};
-        item.enabled = proposal.action && proposal.conflict.empty();
-        if (!proposal.documents.empty()) {
-            std::wstring label(command_descriptor(action)->label);
-            label += L" · ";
-            label +=
-                proposal.documents.size() == 1 ? wide(proposal.documents.front()) : std::format(L"{} documents", proposal.documents.size());
+        item.enabled = can_restore(proposal);
+        if (proposal.action) {
+            auto const request = reviewed_action(action, s.history_scope, proposal.action);
+            auto const label = std::wstring(command_descriptor(action)->label) + L" · " + wide(proposal.label);
             item.label = command_menu_label(action, s.keybindings, label);
+            item.target_id = history_identity(request);
             // Menu tooltips borrow their text for the lifetime of the popup.
             auto& help = s.history_help[action];
-            help = wide(proposal.conflict);
-            for (auto const& name : proposal.documents) {
-                if (!help.empty()) {
-                    help += L"\n";
-                }
-                help += wide(name);
-            }
+            help = wide(proposal.label) + L"\n" + affected_documents(proposal);
             item.tooltip = help;
-            item.choose = [&s, action, id = proposal.action] { s.send({.action = action, .history_action = id}); };
+            item.choose = [&s, request] { s.send(request); };
         }
         items.push_back(std::move(item));
     }
-    items.insert(items.end(), {entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectSettings), entry(Action::NewSceneViewport),
-                               entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"), entry(Action::PlayScene),
+    items.push_back(entry(Action::ProjectHistory));
+    items.insert(items.end(),
+                 {entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectSettings), entry(Action::NewSceneViewport)});
+    auto const primary_rows = items.size();
+    items.insert(items.end(), {entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"), entry(Action::PlayScene),
                                entry(Action::PlaySceneWalking), entry(Action::GeometryLab), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
@@ -2525,7 +2575,117 @@ void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> cons
         }
         items.push_back({.id = "project.panels", .label = L"Panels", .children = std::move(panels)});
     }
-    s.open_menu("menu.project.actions", anchor->bounds, std::move(items));
+    s.popup_menu.open("menu.project.actions", anchor->bounds, std::move(items), false, {}, primary_rows);
+}
+
+void Workspace::show_history(std::function<std::vector<scene::HistoryPreview>(Action)> const& history) {
+    auto& s = *state_;
+    if (s.modal) {
+        return;
+    }
+    // Keep an owned snapshot. Another host may edit or even replace the project
+    // before the author acts on the displayed proposal.
+    auto view = std::make_unique<State::HistoryView>();
+    view->scope = s.history_scope;
+    view->document = s.source_edit_name.empty() ? s.scene_name : s.source_edit_name;
+    for (auto action : {Action::UndoProject, Action::RedoProject, Action::Undo, Action::Redo}) {
+        view->stacks.emplace(action, history(action));
+    }
+    auto& form = s.begin_modal();
+    form.title = L"Project history";
+    form.history = std::move(view);
+    s.select_history(form.history->stacks.at(Action::UndoProject).empty() && !form.history->stacks.at(Action::RedoProject).empty()
+                         ? Action::RedoProject
+                         : Action::UndoProject);
+    auto const selected = s.review_browser.selected_key();
+    if (!selected.empty()) {
+        s.pending_focus = "history.review.row." + selected;
+    }
+}
+
+void Workspace::State::select_history(Action action) {
+    auto& view = *modal->history;
+    view.action = action;
+    std::vector<ui::ReviewEntry> rows;
+    for (auto const& proposal : view.stacks.at(action)) {
+        rows.push_back({.key = std::to_string(proposal.action),
+                        .title = wide(proposal.label),
+                        .detail = affected_documents(proposal),
+                        .warning = !proposal.conflict.empty()});
+    }
+    review_browser.reset(std::move(rows));
+    request();
+}
+
+void Workspace::State::build_history(Item& root) {
+    auto const& view = *modal->history;
+    auto const& entries = view.stacks.at(view.action);
+    bool const  project = view.action == Action::UndoProject || view.action == Action::RedoProject;
+    bool const  forward = view.action == Action::RedoProject || view.action == Action::Redo;
+    auto const  undo_action = project ? Action::UndoProject : Action::Undo;
+    auto const  redo_action = project ? Action::RedoProject : Action::Redo;
+    float const w = std::min(width - 24.F, 860.F);
+    float const h = std::min(height - 24.F, 540.F);
+    float const row = ui_style->control_height();
+    float const inner = w - 32.F;
+    auto& dialog = ui::add_modal_dialog(root, "modal", {.width = width, .height = height}, {(width - w) * .5F, (height - h) * .5F, w, h},
+                                        modal->title, *ui_style);
+    label(dialog, "modal.title", {16.F, 8.F, inner, row}, modal->title, accent, true);
+
+    bool const  stacked = inner < 500.F;
+    float const direction_width = stacked ? inner : 222.F;
+    float const scope_width = stacked ? inner : inner - direction_width - 12.F;
+    float const top = 14.F + row;
+    auto&       scope = dialog.add(node("history.scope", Role::TabList, {16.F, top, scope_width, row}, L"History scope"));
+    button(
+        scope, "history.project", {0.F, 0.F, 100.F, row}, L"Project",
+        [this, forward] { select_history(forward ? Action::RedoProject : Action::UndoProject); }, true, project, Role::Tab);
+    button(
+        scope, "history.document", {104.F, 0.F, scope_width - 104.F, row}, view.scope.target ? view.document : L"No active document",
+        [this, forward] { select_history(forward ? Action::Redo : Action::Undo); }, view.scope.target.has_value(), !project, Role::Tab);
+    ui::bind_tabs(scope, tree, project ? "history.project" : "history.document");
+    float const y = top + (stacked ? row + 4.F : 0.F);
+    auto&       direction =
+        dialog.add(node("history.direction", Role::TabList, {w - direction_width - 16.F, y, direction_width, row}, L"History direction"));
+    float const cell = (direction_width - 4.F) * .5F;
+    button(
+        direction, "history.undo", {0.F, 0.F, cell, row}, std::format(L"Undo ({})", view.stacks.at(undo_action).size()),
+        [this, undo_action] { select_history(undo_action); }, true, !forward, Role::Tab);
+    button(
+        direction, "history.redo", {cell + 4.F, 0.F, cell, row}, std::format(L"Redo ({})", view.stacks.at(redo_action).size()),
+        [this, redo_action] { select_history(redo_action); }, true, forward, Role::Tab);
+    ui::bind_tabs(direction, tree, forward ? "history.redo" : "history.undo");
+
+    float const bottom = h - row - 12.F;
+    float const body = y + row + 12.F;
+    if (entries.empty()) {
+        label(dialog, "history.empty", {16.F, body, inner, row}, forward ? L"Nothing to redo" : L"Nothing to undo", muted);
+    } else {
+        review_browser.build(dialog, "history.review", {16.F, body, inner, bottom - body - 12.F}, controls,
+                             [this](std::string focus) {
+                                 if (!focus.empty()) {
+                                     pending_focus = std::move(focus);
+                                 }
+                                 request();
+                             },
+                             {});
+    }
+    auto const reviewed = reviewed_action(view.action, view.scope, entries.empty() ? 0 : entries.front().action);
+    auto const selected = review_browser.selected_key();
+    bool const next = !entries.empty() && selected == std::to_string(reviewed.history_action);
+    if (!selected.empty() && !next) {
+        label(dialog, "history.order", {16.F, bottom, inner - 208.F, row},
+              forward ? L"Redo earlier actions first" : L"Undo newer actions first", muted);
+    }
+    auto& apply = button(
+        dialog, "history.apply", {w - 216.F, bottom, 106.F, row}, forward ? L"Redo" : L"Undo",
+        [this, reviewed] {
+            finish_modal(0U);
+            send(reviewed);
+        },
+        next && can_restore(entries.front()), true);
+    apply.target_id = history_identity(reviewed);
+    button(dialog, "modal.cancel", {w - 102.F, bottom, 86.F, row}, L"Close", [this] { finish_modal(2U); });
 }
 
 void Workspace::show_add_menu() {

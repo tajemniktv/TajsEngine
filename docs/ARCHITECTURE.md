@@ -780,7 +780,11 @@ can still delay shutdown.
    validates dependencies before skipping intervening actions. The project
    menu previews affected documents and offers separate **Undo Project Action**
    and **Redo Project Action** commands, including when all tabs are closed.
-   If committing pending input changes the proposed action, reopen the menu.
+   **Project history…** opens searchable Undo and Redo lists for the whole
+   project or the active edit target. Each entry shows all affected
+   documents and any path change. Older entries can be inspected. Only the
+   next eligible action in that scope can run. Reviewed commands recheck
+   the project, target and action after flushing pending edits across windows.
 3. Targeted save starts with saved records, overlays the requested edits and
    includes required new dependencies. A linked source with a saved version
    retains its saved content. A live override that needs an unsaved new
@@ -793,7 +797,13 @@ can still delay shutdown.
    Project Settings publishes the selection and linked deletion together.
    Undo after that save can restore the deleted Scene in the next settings
    save. Save All publishes the session's dirty set.
-4. The first project save publishes the existing session. Reopening the files
+4. Renaming or moving a Scene, folder or source file publishes the change
+   immediately and adds one reversible history entry. Undo and Redo move
+   the saved and working paths together, preserving independent content
+   edits and their saved baselines. Moves check for conflicts before
+   publication, including replacement files and changes in the affected
+   documents. An active save must finish before changing project paths.
+5. The first project save publishes the existing session. Reopening the files
    as a fresh session here would discard undo history and break view identity.
 
 External changes need a separate decision. A clean session can reload the saved

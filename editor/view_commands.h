@@ -16,6 +16,13 @@ struct ComponentValues;
 namespace tajs::editor {
 enum class DockPanel;
 enum class DockSide;
+struct HistoryScope {
+    std::uint64_t                     generation = 0;
+    std::optional<scene::DocumentKey> target{};
+
+    bool operator==(HistoryScope const&) const = default;
+};
+
 struct Event {
     Action                       action;
     int                          index = 0;
@@ -26,6 +33,7 @@ struct Event {
     ViewId                       view = 0;
     std::vector<scene::EntityId> entities{};
     std::uint64_t                history_action = 0;
+    HistoryScope                 history_scope{};
 };
 
 enum class AssetAction {

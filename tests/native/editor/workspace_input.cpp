@@ -6,6 +6,7 @@
 #include "editor/workspace.h"
 #include "editor/workspace_layout.h"
 #include "engine/platform/window.h"
+#include "engine/project/project_authoring_session.h"
 #include "engine/core/log.h"
 #include "engine/ui/text_layout.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
@@ -613,7 +614,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     apply_diagnostics();
     editor::EditorPreferences preferences;
     preferences.gpu_timings = false;
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, preferences, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, preferences, true);
     ASSERT_NE(find("viewport.metrics"), nullptr);
     EXPECT_EQ(find("viewport.metrics")->bounds.height, 26.F);
     EXPECT_EQ(find("viewport.gpu_timing"), nullptr);
@@ -622,7 +623,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
 
     renderer::FrameOptions path;
     path.path_transport = true;
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, path, preferences, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, path, preferences, true);
     auto preview = std::make_shared<renderer::CompletedRenderFrame>(*completed);
     preview->plan = renderer::make_frame_plan(path, {.ray_scene = renderer::RaySceneStatus::Populated, .has_instances = true});
     workspace.set_completed_frame(preview);
@@ -673,7 +674,7 @@ TEST(EditorInputDesktop, ImportOffersSourceAndDestinationWithoutStorageChoices) 
     };
     check();
     EXPECT_EQ(workspace.semantic_tree().find("import.destination.browse"), nullptr);
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     check();
     EXPECT_NE(workspace.semantic_tree().find("import.destination.browse"), nullptr);
 }
@@ -683,7 +684,7 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
     workspace.resize(390.F, 520.F);
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     auto const draft = editor::Workspace::create_preferences_view({}, [] {});
     workspace.bind_preferences(draft);
     auto                state = std::make_shared<editor::ProjectSettingsViewState>();
@@ -746,7 +747,7 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
     workspace.resize(390.F, 520.F);
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     auto state = std::make_shared<editor::ProjectSettingsViewState>();
     auto settings = std::make_shared<scene::ProjectRenderSettings>();
     settings->values.specular_indirect = scene::SpecularIndirect::RayTraced;
@@ -844,7 +845,7 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
     workspace.resize(980.F, 800.F);
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     auto state = std::make_shared<editor::ProjectSettingsViewState>();
     state->project_selected = true;
     state->group = static_cast<std::size_t>(scene::RenderSettingGroup::Quality);
@@ -910,7 +911,7 @@ TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsRea
     using namespace tajs;
     platform::Window  window(nullptr);
     editor::Workspace workspace(window);
-    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, false, false, {}, {}, true);
+    workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     auto const reveal = [&](std::string_view id) {
         SCOPED_TRACE(id);
         ASSERT_TRUE(workspace.semantic_tree().perform(id, ui::Action::ScrollIntoView));
@@ -1110,6 +1111,13 @@ TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
     workspace.resize(1600.F, 1080.F);
     ASSERT_NE(workspace.semantic_tree().find("status.save"), nullptr);
     workspace.show_open_menu();
+    // At default density the history command must not push Open another
+    // viewport out of the initial menu and off the automation tree.
+    for (auto action : {editor::Action::ProjectHistory, editor::Action::NewSceneViewport}) {
+        auto const* row = workspace.semantic_tree().find(std::format("command.{}.menu", static_cast<unsigned>(action)));
+        ASSERT_TRUE(row);
+        EXPECT_LE(row->bounds.bottom(), workspace.semantic_tree().find("menu.items")->bounds.bottom());
+    }
     ASSERT_TRUE(workspace.semantic_tree().perform("menu.items", ui::Action::SetScrollPercent, L"-1 100"));
     auto const item = std::format("command.{}.menu", static_cast<unsigned>(editor::Action::GeometryLab));
     ASSERT_TRUE(workspace.semantic_tree().perform(item, ui::Action::Activate));
@@ -1119,6 +1127,87 @@ TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
     EXPECT_EQ(event->action, editor::Action::GeometryLab);
 }
 
+TEST(EditorInputDesktop, HistoryReviewKeepsItsScopeWhenTheWorkspaceChanges) {
+    using namespace tajs;
+    platform::Window                      window(nullptr);
+    std::vector<editor::WorkspaceCommand> commands;
+    editor::Workspace                     workspace(window);
+    workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
+    workspace.resize(960.F, 540.F);
+    scene::DocumentKey const    source{scene::DocumentKind::Scene, assets::new_asset_id()};
+    editor::HistoryScope const  scope{3, source};
+    scene::HistoryPreview const combined{.action = 7, .documents = {"Campus", "Lamp Glass"}, .label = "Create and assign material"};
+    workspace.set_view(L"Campus", L"Project", true, editor::TransformTool::Select, {}, {}, true);
+    workspace.set_history(scope, combined, {});
+    auto const* undo = workspace.semantic_tree().find("command.109");
+    ASSERT_TRUE(undo);
+    EXPECT_NE(undo->semantics.help.find(L"Create and assign material"), std::wstring::npos);
+    EXPECT_NE(undo->semantics.help.find(L"Campus\nLamp Glass"), std::wstring::npos);
+    // Reopening the menu on a different action must invalidate a queued
+    // automation request for the previous row, even with an identical label.
+    auto const menu_binding = [&](std::uint64_t id) {
+        workspace.show_open_menu([&](editor::Action action) {
+            auto proposal = combined;
+            proposal.action = action == editor::Action::UndoProject ? id : 0U;
+            return proposal;
+        });
+        auto const* item = workspace.semantic_tree().find("command.669.menu");
+        EXPECT_TRUE(item);
+        auto const binding = item ? item->target_id : std::string{};
+        workspace.input({.type = ui::InputType::KeyDown, .key = VK_ESCAPE});
+        return binding;
+    };
+    auto const previous = menu_binding(7);
+    EXPECT_NE(previous, menu_binding(8));
+    auto many = combined;
+    many.detail = "Content/Props → Content/Lighting";
+    many.document_count = 10000;
+    workspace.set_history(scope, many, {});
+    undo = workspace.semantic_tree().find("command.109");
+    ASSERT_TRUE(undo);
+    EXPECT_NE(undo->semantics.help.find(L"Content/Props → Content/Lighting"), std::wstring::npos);
+    EXPECT_NE(undo->semantics.help.find(L"See all 10000 documents in Project history."), std::wstring::npos);
+    workspace.resize(484.F, 360.F);
+    workspace.semantic_tree().focus("status.save");
+    auto const open = [&](bool blocked) {
+        workspace.show_history([&](editor::Action action) -> std::vector<scene::HistoryPreview> {
+            if (action == editor::Action::Undo || action == editor::Action::UndoProject) {
+                auto proposal = combined;
+                if (blocked) {
+                    proposal.conflict = "Another Scene still uses Lamp Glass.";
+                }
+                return {proposal};
+            }
+            return {};
+        });
+    };
+    open(true);
+    auto const* detail = workspace.semantic_tree().find("history.review.detail");
+    ASSERT_TRUE(detail);
+    EXPECT_EQ(detail->label, L"Another Scene still uses Lamp Glass.\nCampus\nLamp Glass");
+    EXPECT_FALSE(workspace.semantic_tree().perform("history.apply", ui::Action::Activate));
+    workspace.input({.type = ui::InputType::KeyDown, .key = 'Z', .control = true});
+    workspace.input({.type = ui::InputType::KeyDown, .key = VK_ESCAPE});
+    ASSERT_TRUE(workspace.semantic_tree().focused());
+    EXPECT_EQ(workspace.semantic_tree().focused()->id, "status.save");
+    EXPECT_TRUE(commands.empty());
+
+    open(false);
+    ASSERT_TRUE(workspace.semantic_tree().perform("history.document", ui::Action::Select));
+    ASSERT_TRUE(workspace.semantic_tree().find("history.review.detail"));
+    EXPECT_EQ(workspace.semantic_tree().find("history.review.detail")->label, L"Campus\nLamp Glass");
+    // Refresh resets the transaction counter. Reusing the same number in
+    // a new scope cannot retarget the proposal already on screen.
+    workspace.set_history({4, scene::DocumentKey{scene::DocumentKind::Asset, assets::new_asset_id()}}, combined, {});
+    ASSERT_TRUE(workspace.semantic_tree().perform("history.apply", ui::Action::Activate));
+    ASSERT_EQ(commands.size(), 1U);
+    auto const* event = std::get_if<editor::Event>(&commands.front());
+    ASSERT_TRUE(event);
+    EXPECT_EQ(event->action, editor::Action::Undo);
+    EXPECT_EQ(event->history_action, 7U);
+    EXPECT_EQ(event->history_scope, scope);
+}
+
 TEST(EditorInputDesktop, AppearancePreviewRevertSaveFailureAndMultiHostSync) {
     using namespace tajs;
     platform::Window          main_win(nullptr), secondary_win(nullptr);
@@ -1126,8 +1215,8 @@ TEST(EditorInputDesktop, AppearancePreviewRevertSaveFailureAndMultiHostSync) {
     editor::EditorPreferences applied{};
     bool                      fail_save = true;
     auto const                sync_hosts = [&] {
-        main_host.set_view(L"Scene", L"Proj", false, editor::TransformTool::Select, false, false, {}, applied, true);
-        secondary_host.set_view(L"Scene", L"Proj", false, editor::TransformTool::Select, false, false, {}, applied, true);
+        main_host.set_view(L"Scene", L"Proj", false, editor::TransformTool::Select, {}, applied, true);
+        secondary_host.set_view(L"Scene", L"Proj", false, editor::TransformTool::Select, {}, applied, true);
     };
     std::shared_ptr<editor::Workspace::PreferencesView> view;
     view = editor::Workspace::create_preferences_view(applied, [&] {

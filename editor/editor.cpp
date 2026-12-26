@@ -92,6 +92,10 @@ using scene::SceneDocument;
 using scene::DocumentKey;
 using scene::DocumentKind;
 
+// Keep frequent workspace sync and tooltip layout bounded even for a
+// many-asset import. The history browser requests the full list on demand.
+constexpr std::size_t history_hint_documents = 8;
+
 struct Selection {
     scene::EntityId id = 0;
 };
@@ -317,8 +321,23 @@ private:
             if (main_presented_) {
 #ifdef TAJS_WITH_NATIVE_TESTS
                 if (recovery_probe_ && main_rendered_) {
+                    test::RecoveryProbe::Commands const commands{.begin_save =
+                                                                     [this] {
+                                                                         append_save(std::nullopt);
+                                                                         begin_next_save();
+                                                                     },
+                                                                 .dispatch_detached =
+                                                                     [this](Action action) {
+                                                                         if (windows_.secondary().empty())
+                                                                             open_scene_viewport(views_.active(main_window().host));
+                                                                         if (windows_.secondary().empty())
+                                                                             throw std::runtime_error("No detached Scene viewport");
+                                                                         HostScope const scope(context_host_,
+                                                                                               windows_.secondary().front()->host);
+                                                                         dispatch({.action = action, .view = views_.active(context_host_)});
+                                                                     }};
                     if (!recovery_probe_->presented(project_.session(), gpu_->device.diagnostics_queue_id(),
-                                                    scene_runtime().viewport.diagnostics_id()))
+                                                    scene_runtime().viewport.diagnostics_id(), commands))
                         break;
                     main_window().dirty = true;
                     refresh_scene_render();
@@ -818,6 +837,7 @@ private:
     void publish_source_edit(assets::AssetId id, SceneDocument source, assets::AssetDatabase catalog) {
         catalog.replace(id, assets::SceneAsset{std::move(source)});
         scene::SessionEdit publication;
+        publication.label = "Edit linked source · " + catalog.find(id)->name;
         publication.database = std::make_shared<assets::AssetDatabase const>(std::move(catalog));
         auto const changed = project_.session().commit(std::move(publication));
         publish_asset_changes(changed, {});
@@ -1033,9 +1053,10 @@ private:
             auto const* event = std::get_if<Event>(&command);
             auto const* asset = std::get_if<AssetEvent>(&command);
             bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
-            if (refresh || (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
-                                      event->action == Action::OpenFile || history_command(event->action) ||
-                                      event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
+            if (refresh ||
+                (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
+                           event->action == Action::OpenFile || history_command(event->action) || event->action == Action::ProjectHistory ||
+                           event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
                 if (host || refresh) {
                     main_window().workspace.commit_pending_input();
                 }
@@ -3002,12 +3023,13 @@ private:
 
     void change_native_assets(assets::AssetDatabase database, assets::AssetId selected,
                               std::optional<SceneDocument> authored = std::nullopt,
-                              std::optional<Selection>     authored_selection = std::nullopt) {
+                              std::optional<Selection> authored_selection = std::nullopt, std::string label = {}) {
         finish_open_gestures();
         if (authored) {
             authored = authored_level_edit(*authored);
         }
         scene::SessionEdit publication;
+        publication.label = std::move(label);
         if (authored) {
             publication.scene = active_level_id();
             publication.document = std::move(authored);
@@ -3249,9 +3271,10 @@ private:
         return item ? static_cast<int>(*item) : no_selection;
     }
 
-    struct GraphAssets {
+    struct GraphEdit {
         assets::AssetDatabase const&         original;
         std::optional<assets::AssetDatabase> staged{};
+        std::string                          label{};
 
         assets::AssetDatabase const& read() const { return staged ? *staged : original; }
         assets::AssetDatabase& write() {
@@ -3264,18 +3287,18 @@ private:
 
     template <typename Mutate> bool edit_graph(DocumentView const& view, Mutate mutate) {
         finish_open_gestures();
-        auto const  catalog = project_.session().database();
-        GraphAssets assets{*catalog};
-        auto        level = level_document();
+        auto const catalog = project_.session().database();
+        GraphEdit  assets{*catalog};
+        auto       level = level_document();
         if (auto const selection = mutate(level, assets)) {
             if (auto const target = source_edit_target(&view)) {
                 if (auto source = source_context_draft(view, level)) {
                     publish_source_edit(target->id, std::move(*source), assets.staged ? std::move(*assets.staged) : *catalog);
                 }
             } else if (assets.staged) {
-                change_native_assets(std::move(*assets.staged), {}, std::move(level), Selection{*selection});
+                change_native_assets(std::move(*assets.staged), {}, std::move(level), Selection{*selection}, std::move(assets.label));
             } else {
-                change(std::move(level), {*selection});
+                change(std::move(level), {*selection}, std::move(assets.label));
             }
             return true;
         }
@@ -3323,7 +3346,8 @@ private:
                     }
                 }
             }
-            changed = project_.session().commit({.scene = view.document.id, .document = std::move(authored)});
+            changed =
+                project_.session().commit({.scene = view.document.id, .document = std::move(authored), .label = "Duplicate selection"});
         }
         view.scene_state->selected_entity = duplicated;
         publish_asset_changes(changed, {});
@@ -3396,8 +3420,9 @@ private:
                     if (event.action == Action::SetParent && event.target_entity && !authored->contains(event.target_entity)) {
                         throw std::invalid_argument("Edit Source or Detach the Scene before parenting beneath an inherited entity.");
                     }
-                    edit_graph(*view, [&](auto& draft, GraphAssets& assets) -> std::optional<scene::EntityId> {
+                    edit_graph(*view, [&](auto& draft, GraphEdit& assets) -> std::optional<scene::EntityId> {
                         if (event.action == Action::DeleteObject) {
+                            assets.label = "Delete selection";
                             auto const remove = [&](scene::EntityId id) {
                                 if (auto const* mesh = scene::geometry_component(draft, id); mesh && mesh->terrain_region) {
                                     scene::unlink_terrain_region(draft, assets.write(), id);
@@ -3417,6 +3442,7 @@ private:
                         if (draft.template get<scene::ParentComponent>(entity).entity == event.target_entity) {
                             return std::nullopt;
                         }
+                        assets.label = "Reparent entity";
                         scene::reparent(draft, entity, event.target_entity);
                         return entity;
                     });
@@ -3487,17 +3513,21 @@ private:
         auto const selection = view->scene_state->selected_entity;
         auto const value = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
         using enum AssetAction;
-        bool const changed = edit_graph(*view, [&](auto& graph, GraphAssets& assets) -> std::optional<scene::EntityId> {
+        bool const changed = edit_graph(*view, [&](auto& graph, GraphEdit& assets) -> std::optional<scene::EntityId> {
             switch (event.action) {
                 case TerrainAnchor:
+                    assets.label = "Set terrain anchor";
                     scene::set_terrain_anchor(graph, assets.read(), event.entity, event.terrain_target);
                     return event.entity;
                 case AddTerrainRegion:
+                    assets.label = "Add terrain region";
                     return scene::add_terrain_region(graph, assets.write(), event.entity, event.region_dx, event.region_dz);
                 case MoveTerrainRegion:
+                    assets.label = "Move terrain region";
                     scene::move_terrain_region(graph, assets.write(), event.entity, event.region_dx, event.region_dz);
                     return event.entity;
                 case CopyAnimation: {
+                    assets.label = "Duplicate animation";
                     auto        player = graph.template get<scene::AnimationPlayerComponent>(event.entity);
                     auto const* source = assets.read().find(player.source);
                     if (!source || player.source != event.asset) {
@@ -3509,6 +3539,7 @@ private:
                     return event.entity;
                 }
                 case SetEntityProperty:
+                    assets.label = event.property == "name" ? "Rename entity" : "Edit entity property";
                     if (level && event.property == "environment.clock.playing" && value == "false" &&
                         pause_displayed_sky_clock(view->id, graph, event.entity)) {
                         return selection;
@@ -3517,11 +3548,15 @@ private:
                                ? std::optional(selection)
                                : std::nullopt;
                 case SetComponentValues:
+                    assets.label = "Edit component values";
                     scene::set_component_values(graph, event.entity, event.property, event.component_values.get());
                     return event.entity;
                 case AddComponent:
                 case RemoveComponent:
                 case MakeActive:
+                    assets.label = event.action == AddComponent      ? "Add component"
+                                   : event.action == RemoveComponent ? "Remove component"
+                                                                     : "Set active component";
                     if (event.action == RemoveComponent && (event.property == "terrain" || event.property == "static-mesh") &&
                         scene::terrain_data(graph, assets.read(), event.entity)) {
                         if (scene::geometry_component(graph, event.entity)->terrain_region) {
@@ -3539,6 +3574,7 @@ private:
                                                  event.value ? std::filesystem::path(*event.value) : std::filesystem::path{});
                     return event.entity;
                 case CreateEntity: {
+                    assets.label = "Create entity";
                     auto const descriptor =
                         std::ranges::find(scene::entity_template_descriptors, event.property, &scene::EntityTemplateDescriptor::key);
                     if (descriptor == scene::entity_template_descriptors.end()) {
@@ -3565,13 +3601,16 @@ private:
                     return created;
                 }
                 case AssignMesh:
+                    assets.label = "Assign mesh";
                     return scene::assign_entity_mesh(graph, assets.read(), event.entity, event.reference) ? std::optional(event.entity)
                                                                                                           : std::nullopt;
                 case SetEnvironment:
+                    assets.label = "Set environment texture";
                     return scene::assign_entity_environment_texture(graph, assets.read(), event.entity, event.asset)
                                ? std::optional(event.entity)
                                : std::nullopt;
                 case Place: {
+                    assets.label = "Place asset";
                     auto const owner = view->scene_state->source_edit ? view->scene_state->source_edit->source : view->document.id;
                     if (event.asset == owner) {
                         throw std::invalid_argument("A Scene cannot be placed inside itself.");
@@ -3585,10 +3624,12 @@ private:
                     return scene::place_asset(graph, assets.read(), event.asset, position);
                 }
                 case ApplyMaterialVariant:
+                    assets.label = "Apply material variant";
                     return scene::apply_material_variant(graph, assets.read(), event.entity, event.property) ? std::optional(event.entity)
                                                                                                              : std::nullopt;
                 case AssignMaterial:
                 case CreateSlotInstance: {
+                    assets.label = event.action == AssignMaterial ? "Assign material" : "Create and assign material instance";
                     auto const result =
                         scene::apply_asset_edit(graph, assets.write(),
                                                 {.operation = event.action == AssignMaterial ? scene::AssetOperation::AssignMaterial
@@ -3637,7 +3678,8 @@ private:
             if (!edit(graph)) {
                 return;
             }
-            changed = project_.session().commit({.scene = view->document.id, .document = std::move(graph)});
+            auto const label = event.action == AssetAction::DetachSceneInstance ? "Detach Scene instance" : "Revert Scene overrides";
+            changed = project_.session().commit({.scene = view->document.id, .document = std::move(graph), .label = label});
         }
         if (event.action == AssetAction::DetachSceneInstance) {
             view->scene_state->selected_entity = instance;
@@ -3804,7 +3846,8 @@ private:
                     finish_open_gestures();
                     auto const edited =
                         project_.session().commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(database)),
-                                                   .inline_host = edit_target(views_.find(views_.active(context_host_)))});
+                                                   .inline_host = edit_target(views_.find(views_.active(context_host_))),
+                                                   .label = "Edit animation key"});
                     publish_asset_changes(edited, {});
                     auto& viewport = scene_runtime().viewport;
                     viewport.animation_play(event.entity, false);
@@ -4040,6 +4083,9 @@ private:
             bool const duplicate = event.action == AssetAction::DuplicateScene;
             if (duplicate || destination != source || (name && *name != level->metadata.name)) {
                 static_cast<void>(project_.session().relocate_scene(event.asset, destination, std::move(name), duplicate));
+                if (!duplicate) {
+                    remap_content_paths(source, destination);
+                }
             }
         }
         list_project_scenes();
@@ -4071,6 +4117,15 @@ private:
         sync_project_content(changed);
         context_workspace().set_status(changed.documents.empty() ? L"Content refreshed."
                                                                  : L"Project refreshed from disk. Undo history was reset.");
+    }
+
+    void remap_content_paths(std::filesystem::path const& source, std::filesystem::path const& destination) {
+        main_window().workspace.remap_content_paths(source, destination);
+        for (auto& tool : windows_.secondary()) {
+            if (!tool->closing) {
+                tool->workspace.remap_content_paths(source, destination);
+            }
+        }
     }
 
     void edit_content_file(AssetEvent const& event) {
@@ -4110,12 +4165,7 @@ private:
                 refresh_content_paths();
                 break;
             case Relocated:
-                main_window().workspace.remap_content_paths(result.path, result.destination);
-                for (auto& tool : windows_.secondary()) {
-                    if (!tool->closing) {
-                        tool->workspace.remap_content_paths(result.path, result.destination);
-                    }
-                }
+                remap_content_paths(result.path, result.destination);
                 list_project_scenes();
                 set_asset_catalog();
                 sync_view();
@@ -4250,12 +4300,13 @@ private:
             }
             assets::AssetId                      created;
             std::optional<assets::AssetDatabase> asset_only;
-            static_cast<void>(edit_graph(*view, [&](auto& draft, GraphAssets& catalog) -> std::optional<scene::EntityId> {
+            static_cast<void>(edit_graph(*view, [&](auto& draft, GraphEdit& catalog) -> std::optional<scene::EntityId> {
                 auto const* authored = authored_graph(*view);
                 if (!draft.contains(event.entity) ||
                     (!view->scene_state->source_edit && (!authored || !scene::geometry_component(*authored, event.entity)))) {
                     throw std::invalid_argument("Open the source Scene to edit inherited terrain data.");
                 }
+                catalog.label = "Edit terrain regions";
                 auto result = scene::edit_terrain_regions(draft, catalog.write(), edit);
                 if (operation == scene::AssetOperation::BakeTerrainMesh) {
                     created = result.selected;
@@ -4360,9 +4411,12 @@ private:
         workspace.set_source_edit_name(target && view->scene_state && view->scene_state->source_edit ? document_name(*target) : L"");
         workspace.set_view(active_tab != tabs.end() ? active_tab->title : L"", project_name(), target && project_.session().dirty(*target),
                            view && view->scene_state ? scene_view().transform_tool : TransformTool::Select,
-                           target && project_.session().can_restore(scene::HistoryDirection::Undo, target),
-                           target && project_.session().can_restore(scene::HistoryDirection::Redo, target),
                            scene_runtime().viewport.frame(), preferences_, static_cast<bool>(native_project()));
+        workspace.set_history({project_.generation(), target},
+                              target ? project_.session().preview_restore(scene::HistoryDirection::Undo, target, history_hint_documents)
+                                     : scene::HistoryPreview{},
+                              target ? project_.session().preview_restore(scene::HistoryDirection::Redo, target, history_hint_documents)
+                                     : scene::HistoryPreview{});
         workspace.set_document_tabs(std::move(tabs), active, detached);
         sync_navigation(workspace, true);
         workspace.set_completed_frame(scene_runtime().completed_frame);
@@ -4789,7 +4843,7 @@ private:
         context_workspace().reveal_selection();
     }
 
-    void change(SceneDocument document, Selection selection) {
+    void change(SceneDocument document, Selection selection, std::string label = {}) {
         if (!active_level_id()) {
             throw std::invalid_argument("Activate a Scene for this command.");
         }
@@ -4800,7 +4854,8 @@ private:
             }
             return;
         }
-        auto const edited = project_.session().commit({.scene = active_level_id(), .document = authored_level_edit(document)});
+        auto const edited =
+            project_.session().commit({.scene = active_level_id(), .document = authored_level_edit(document), .label = std::move(label)});
         scene_view().selected_entity = selection.id;
         context_workspace().set_status({});
         sync_edited_catalog(edited);
@@ -4834,13 +4889,26 @@ private:
             return;
         }
         auto const& [direction, target] = *request;
-        if (event.history_action && project_.session().preview_restore(direction, target).action != event.history_action) {
-            context_workspace().set_status(L"History changed. Reopen the menu to review the action.");
+        auto const proposal = project_.session().preview_restore(direction, target, 0);
+        if (event.history_action &&
+            (proposal.action != event.history_action || event.history_scope != HistoryScope{project_.generation(), target})) {
+            context_workspace().set_status(L"History changed. Review the action again.");
+            return;
+        }
+        if (proposal.writes_project && (saving_.valid() || !save_queue_.empty())) {
+            context_workspace().set_status(L"Finish the queued saves before changing project paths.");
+            return;
+        }
+        if (!proposal.conflict.empty()) {
+            context_workspace().set_status(wide(proposal.conflict));
             return;
         }
         auto const edited = project_.session().restore(direction, target);
-        if (edited.documents.empty()) {
+        if (edited.documents.empty() && !edited.catalog_changed) {
             return;
+        }
+        if (edited.relocation) {
+            remap_content_paths(edited.relocation->source, edited.relocation->destination);
         }
         sync_edited_catalog(edited);
         reconcile_views(edited);
@@ -4899,7 +4967,7 @@ private:
         }
         auto document = level_document();
         scene::set_world_view(document, id, scene_view().camera);
-        change(std::move(document), {id});
+        change(std::move(document), {id}, "Align Camera to viewport");
         context_workspace().set_status(L"Aligned Camera to viewport.");
     }
 
@@ -5320,7 +5388,8 @@ private:
     }
 
     void dispatch(Event const& event) {
-        if (actions_.transition() || !context_workspace().command_available(event.action, event.entity != 0)) {
+        if (actions_.transition() ||
+            (!history_command(event.action) && !context_workspace().command_available(event.action, event.entity != 0))) {
             return;
         }
         if (event.action != Action::Save && event.action != Action::CancelCapture) {
@@ -5330,7 +5399,14 @@ private:
             case Action::Open:
                 context_workspace().show_open_menu([this](Action action) {
                     auto const request = history_request(action);
-                    return request ? project_.session().preview_restore(request->direction, request->target) : scene::HistoryPreview{};
+                    return request ? project_.session().preview_restore(request->direction, request->target, history_hint_documents)
+                                   : scene::HistoryPreview{};
+                });
+                break;
+            case Action::ProjectHistory:
+                context_workspace().show_history([this](Action action) {
+                    auto const request = history_request(action);
+                    return request ? project_.session().history(request->direction, request->target) : std::vector<scene::HistoryPreview>{};
                 });
                 break;
             case Action::ContentActions:
@@ -6164,7 +6240,8 @@ private:
                     publish_source_edit(result.source->id, std::move(*result.level), *project_.session().database());
 
                 } else if (result.level) {
-                    auto const edited = project_.session().commit({.scene = result.key.id, .document = std::move(*result.level)});
+                    auto const edited = project_.session().commit(
+                        {.scene = result.key.id, .document = std::move(*result.level), .label = "Transform entity"});
                     sync_edited_catalog(edited);
                     invalidate_scene_views(edited);
                 }

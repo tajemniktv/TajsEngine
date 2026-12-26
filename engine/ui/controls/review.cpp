@@ -307,7 +307,8 @@ void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls&
             ? std::max(130.F, std::ceil(measure_text(next_title, 500.F, style.role(TextRole::Control)).width) + style.field_inset_x() * 3.F)
             : 0.F;
     bool const  stack = next && split < next_w + 160.F;
-    float const list_top = (stack ? 3.F : 2.F) * bar_step;
+    bool const  filter_available = problems_only_ || decisions || std::ranges::any_of(entries_, &ReviewEntry::warning);
+    float const list_top = (stack ? 3.F : filter_available ? 2.F : 1.F) * bar_step;
     if (next) {
         auto const bounds_next =
             stack ? Rect{0.F, 2.F * bar_step, split - 10.F, row_h} : Rect{split - next_w - 10.F, bar_step, next_w, row_h};
@@ -323,15 +324,17 @@ void ReviewBrowser::build(Widget& parent, std::string id, Rect bounds, Controls&
             }
         });
     }
-    button(
-        body, id + ".filter", {0.F, bar_step, std::max(40.F, split - (next && !stack ? next_w + 16.F : 10.F)), row_h},
-        problems_only_ ? L"Show all entries" : L"Problems only", style,
-        [this, refresh] {
-            problems_only_ = !problems_only_;
-            filter();
-            refresh({});
-        },
-        problems_only_);
+    if (filter_available) {
+        button(
+            body, id + ".filter", {0.F, bar_step, std::max(40.F, split - (next && !stack ? next_w + 16.F : 10.F)), row_h},
+            problems_only_ ? L"Show all entries" : L"Problems only", style,
+            [this, refresh] {
+                problems_only_ = !problems_only_;
+                filter();
+                refresh({});
+            },
+            problems_only_);
+    }
     if (visible_.empty()) {
         label(body, id + ".empty", {0.F, list_top, split - 10.F, pitch}, L"No matching entries", style);
         return;

@@ -18,6 +18,7 @@ struct MenuItem {
     unsigned                             section_order = 0;
     bool                                 starred = false;
     std::function<void(bool)>            set_starred{};
+    std::string                          target_id{};
 };
 
 // One popup owns its submenu stack, search, scroll and invoker focus.
@@ -30,7 +31,8 @@ public:
     PopupMenu(PopupMenu const&) = delete;
     PopupMenu& operator=(PopupMenu const&) = delete;
 
-    void open(std::string id, Rect anchor, std::vector<MenuItem> entries, bool searchable = false, std::function<void()> on_close = {});
+    void open(std::string id, Rect anchor, std::vector<MenuItem> entries, bool searchable = false, std::function<void()> on_close = {},
+              std::size_t preferred_rows = 0);
     void close();
     [[nodiscard]] bool open() const { return !id_.empty(); }
     void build(Widget& root, Size viewport, StyleEntry const& style_entry = {});
@@ -55,6 +57,7 @@ private:
     std::wstring                       search_;
     float                              offset_ = 0.0F;
     bool                               searchable_ = false;
+    std::size_t                        preferred_rows_ = 0;
     std::vector<MenuItem>              entries_;
     std::vector<std::vector<MenuItem>> ancestors_;
 };

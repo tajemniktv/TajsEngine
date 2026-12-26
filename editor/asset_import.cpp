@@ -320,6 +320,8 @@ static ImportPublication commit_import(scene::ProjectAuthoringSession& session, 
             draft.imported.diagnostics.push_back("Could not place the linked instance in the requested Scene.");
         }
     }
+    auto const verb = draft.refreshing ? "Reimport" : placed ? "Import and place" : "Import";
+    publication.label = std::format("{} · {}", verb, project::native_files::path_text(draft.source.filename()));
     publication.database = std::make_shared<assets::AssetDatabase const>(std::move(draft.catalog));
     return ImportPublication{session.commit(std::move(publication)), placed, {}};
 }

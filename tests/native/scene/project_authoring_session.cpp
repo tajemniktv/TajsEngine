@@ -514,8 +514,17 @@ void concurrent_save(fs::path const& root) {
     auto const before = bytes(current.project()->startup_scene());
     rename_camera(current, id, "Draft waiting for save");
     roughness(current, fixture.first_material, "0.61");
+    auto frozen = current.freeze_save();
+    auto successor = current.freeze_save(frozen.ticket());
+    auto writer = current.stage_save(std::move(frozen));
+    rename_camera(current, id, "Later draft");
     roughness(other, fixture.first_material, "0.47");
     other.save(asset(fixture.first_material));
+    rejects([&] { writer.save_all(); }, "A failed queued save must not release its successor.");
+    rejects([&] { static_cast<void>(current.stage_save(std::move(successor))); }, "A successor needs the preceding receipt.");
+    EXPECT_EQ(current.find_scene(id)->document->record_at(0).name, "Later draft");
+    current.restore(HistoryDirection::Undo, level(id));
+    EXPECT_EQ(current.find_scene(id)->document->record_at(0).name, "Draft waiting for save");
     rejects([&] { current.save_all(); }, "Save All must reject a stale saved revision.");
     NativeProject reopened(fixture.project);
     expect(current.dirty(level(id)) && current.dirty(asset(fixture.first_material)) && current.can_undo() &&
@@ -803,6 +812,8 @@ TEST(SceneProjectAuthoringSession, SavedDeletionUndoRestoresTheRegisteredPath) {
     session.commit({.scene = id, .document = std::move(draft), .database = std::move(catalog)});
     session.save_all();
     ASSERT_EQ(session.project()->read_scene(path).id, id);
+    auto const renamed = path.parent_path() / L"Renamed.tscene";
+    session.relocate_scene(id, renamed, "Renamed");
     session.delete_scene(id);
     auto writer = session.stage_save();
     auto receipt = writer.save_all();
@@ -810,6 +821,12 @@ TEST(SceneProjectAuthoringSession, SavedDeletionUndoRestoresTheRegisteredPath) {
     EXPECT_FALSE(NativeProject(fixture.project).asset_store().find(id));
     session.restore(HistoryDirection::Undo);
     ASSERT_TRUE(session.find_scene(id));
+    EXPECT_EQ(session.find_scene(id)->path, renamed);
+    // The restored Scene is now a draft. Reversing the previous rename
+    // must restore the custom path without publishing the draft.
+    session.restore(HistoryDirection::Undo);
+    EXPECT_FALSE(NativeProject(fixture.project).asset_store().find(id));
+    EXPECT_EQ(session.find_scene(id)->name, "Display Name");
     EXPECT_EQ(session.find_scene(id)->path, path);
     session.save_all();
     EXPECT_EQ(NativeProject(fixture.project).read_scene(path).id, id);
@@ -865,6 +882,11 @@ TEST(SceneProjectAuthoringSession, ScopedHistory) {
     roughness(session, fixture.second_material, "0.61");
     auto const proposal = session.preview_restore(HistoryDirection::Undo, level(source));
     ASSERT_EQ(proposal.documents.size(), 2U);
+    auto const summary = session.preview_restore(HistoryDirection::Undo, level(source), 1U);
+    EXPECT_EQ(summary.document_count, 2U);
+    EXPECT_EQ(summary.documents, std::vector{proposal.documents.front()});
+    EXPECT_EQ(summary.action, proposal.action);
+    EXPECT_EQ(session.history(HistoryDirection::Undo, level(source)).front().documents, proposal.documents);
     EXPECT_TRUE(std::ranges::contains(proposal.documents, "Source"));
     EXPECT_TRUE(std::ranges::contains(proposal.documents, session.find_scene(containing)->name));
     EXPECT_EQ(proposal.action, session.preview_restore(HistoryDirection::Undo, level(containing)).action);
@@ -1142,6 +1164,203 @@ TEST(SceneProjectAuthoringSession, RegisteredNestedComponentReferences) {
         EXPECT_NE(value.target, local.target);
     });
     EXPECT_EQ(links, 2U);
+}
+
+TEST(SceneProjectAuthoringSession, UndoProjectOrganizationAfterSave) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const original = fixture.directory / L"Content/Props/Lamp.tscene";
+    auto const renamed = original.parent_path() / L"Light.tscene";
+    auto const moved = fixture.directory / L"Content/Lighting/Light.tscene";
+    auto const source = session.add_scene(create_default_scene(), "Lamp", original);
+    auto       room = *session.find_scene(fixture.first_level)->document;
+    auto const placement = place_scene_instance(room, *session.database(), source);
+    session.commit({.scene = fixture.first_level, .document = std::move(room)});
+    session.save_all();
+    auto const host = bytes(session.project()->startup_scene());
+    session.relocate_scene(source, renamed, "Light");
+    session.relocate_content(renamed.parent_path(), moved.parent_path());
+    session.set_startup_scene(source);
+    session.save_all();
+    ASSERT_EQ(NativeProject(fixture.project).startup_scene(), moved);
+
+    auto const changes = session.history(HistoryDirection::Undo, level(source));
+    ASSERT_EQ(changes.size(), 3U);
+    EXPECT_EQ(changes.front().action, session.preview_restore(HistoryDirection::Undo, level(source)).action);
+    EXPECT_TRUE(changes.front().writes_project);
+    EXPECT_TRUE(changes.front().label.contains("folder"));
+    EXPECT_TRUE(changes[1].label.contains("Rename Scene"));
+    EXPECT_NE(changes[0].action, changes[1].action);
+
+    // A folder move used to rewrite the older actions. Undo would jump
+    // straight from the startup choice to removing the linked placement.
+    session.restore(HistoryDirection::Undo);
+    ASSERT_EQ(session.startup_scene(), fixture.first_level);
+    auto const change = session.restore(HistoryDirection::Undo);
+    ASSERT_EQ(session.find_scene(source)->path, renamed);
+    EXPECT_EQ(change.documents, std::vector{level(source)});
+    EXPECT_TRUE(change.render_inputs.empty());
+    EXPECT_EQ(session.project()->startup_scene(), renamed);
+    session.restore(HistoryDirection::Undo, level(source));
+    EXPECT_EQ(session.open_scene(original), source);
+    EXPECT_EQ(session.find_scene(source)->name, "Lamp");
+    EXPECT_EQ(session.find_scene(fixture.first_level)->document->get<LinkedSceneInstance>(placement).source, source);
+    EXPECT_EQ(session.unsaved_actions(), 1U);
+    session.save_all();
+    EXPECT_EQ(bytes(session.project()->startup_scene()), host);
+
+    session.restore(HistoryDirection::Redo, level(source));
+    EXPECT_EQ(session.open_scene(renamed), source);
+    session.restore(HistoryDirection::Redo);
+    EXPECT_EQ(session.open_scene(moved), source);
+    session.restore(HistoryDirection::Redo);
+    session.save_all();
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    EXPECT_EQ(reopened.project()->startup_scene(), moved);
+    EXPECT_EQ(reopened.open_scene(moved), source);
+    EXPECT_EQ(reopened.find_scene(source)->name, "Light");
+    EXPECT_EQ(reopened.find_scene(fixture.first_level)->document->get<LinkedSceneInstance>(placement).source, source);
+    EXPECT_FALSE(reopened.can_undo());
+}
+
+TEST(SceneProjectAuthoringSession, MoveDirtyFolderRejectsOccupiedUndoAndKeepsEarlierEdits) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const id = fixture.first_level;
+    auto const original = session.project()->startup_scene();
+    auto const folder = original.parent_path();
+    auto const target = folder.parent_path() / L"Campus";
+    auto const moved = target / original.filename();
+    auto const saved = bytes(original);
+    rename_camera(session, id, "Unsaved camera");
+    auto stale = session.freeze_save();
+    session.relocate_content(folder, target);
+    EXPECT_THROW(static_cast<void>(session.stage_save(std::move(stale))), std::logic_error);
+    EXPECT_EQ(bytes(moved), saved);
+    EXPECT_EQ(session.unsaved_actions(), 1U);
+    roughness(session, fixture.second_material, "0.62");
+    auto const action = session.preview_restore(HistoryDirection::Undo, level(id)).action;
+    EXPECT_NE(action, session.preview_restore(HistoryDirection::Undo).action);
+
+    // Another item now occupies the old path. Undo must leave both in place
+    // and still be retryable after the conflict is resolved.
+    fs::create_directories(folder);
+    std::ofstream(folder / "external.txt") << "owned elsewhere";
+    EXPECT_THROW(session.restore(HistoryDirection::Undo, level(id)), std::invalid_argument);
+    EXPECT_EQ(session.preview_restore(HistoryDirection::Undo, level(id)).action, action);
+    EXPECT_EQ(session.find_scene(id)->path, moved);
+    EXPECT_EQ(bytes(moved), saved);
+    EXPECT_TRUE(fs::exists(folder / "external.txt"));
+    fs::rename(folder, folder.parent_path() / "Elsewhere");
+    session.restore(HistoryDirection::Undo, level(id));
+    EXPECT_EQ(session.find_scene(id)->path, original);
+    EXPECT_EQ(session.find_scene(id)->document->record_at(0).name, "Unsaved camera");
+    EXPECT_EQ(session.unsaved_actions(), 2U);
+    session.restore(HistoryDirection::Undo, level(id));
+    EXPECT_FALSE(session.dirty(level(id)));
+    EXPECT_TRUE(session.dirty(asset(fixture.second_material)));
+    session.restore(HistoryDirection::Redo, level(id));
+    session.restore(HistoryDirection::Redo, level(id));
+    session.save(level(id));
+    EXPECT_EQ(NativeProject(fixture.project).read_scene(moved).get<assets::SceneAsset>()->graph.record_at(0).name, "Unsaved camera");
+    EXPECT_TRUE(session.dirty(asset(fixture.second_material)));
+}
+
+TEST(SceneProjectAuthoringSession, ScopedUndoCannotCarryALaterFileMoveWithItsFolder) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const folder = session.project()->startup_scene().parent_path();
+    auto const target = folder.parent_path() / L"Campus";
+    auto const file = folder.parent_path() / L"Notes.txt";
+    fs::create_directories(folder);
+    std::ofstream(file) << "independent";
+    session.relocate_content(folder, target);
+    session.relocate_content(file, target / file.filename());
+    auto const key = level(fixture.first_level);
+    // The second move has no asset ID. Skipping it would move Notes.txt
+    // again, and leave the newer history entry pointing into a missing folder.
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, key));
+    EXPECT_FALSE(session.preview_restore(HistoryDirection::Undo, key).conflict.empty());
+    EXPECT_FALSE(session.restore(HistoryDirection::Undo, key).catalog_changed);
+    EXPECT_TRUE(fs::exists(target / file.filename()));
+    ASSERT_TRUE(session.restore(HistoryDirection::Undo).catalog_changed);
+    EXPECT_TRUE(fs::exists(file));
+    ASSERT_TRUE(session.restore(HistoryDirection::Undo, key).catalog_changed);
+    EXPECT_EQ(session.project()->startup_scene().parent_path(), folder);
+    EXPECT_TRUE(fs::exists(file));
+}
+
+TEST(SceneProjectAuthoringSession, RestoreFolderAndLaterDraftInDependencyOrder) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const folder = session.project()->startup_scene().parent_path();
+    auto const target = folder.parent_path() / L"Campus";
+    auto const scene = target / L"Annex.tscene";
+    auto const first = level(fixture.first_level);
+    session.relocate_content(folder, target);
+    auto const annex = session.add_scene(create_default_scene(), "Annex", scene);
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, first));
+    EXPECT_FALSE(session.preview_restore(HistoryDirection::Undo, first).conflict.empty());
+    session.restore(HistoryDirection::Undo, level(annex));
+    ASSERT_FALSE(session.find_scene(annex));
+    // The creation still needs its destination for Redo, but the removed
+    // draft is no longer an additional participant in the folder move.
+    ASSERT_TRUE(session.restore(HistoryDirection::Undo, first).catalog_changed);
+    EXPECT_EQ(session.project()->startup_scene().parent_path(), folder);
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Redo, level(annex)));
+    EXPECT_TRUE(session.restore(HistoryDirection::Redo, level(annex)).documents.empty());
+    ASSERT_TRUE(session.restore(HistoryDirection::Redo, first).catalog_changed);
+    session.restore(HistoryDirection::Redo, level(annex));
+    session.save_all();
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    EXPECT_EQ(reopened.open_scene(scene), annex);
+}
+
+TEST(SceneProjectAuthoringSession, SourceRenameTracksIdentityAcrossUndoAndRedo) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const original = fixture.directory / L"Content/Mask.png";
+    auto const renamed = fixture.directory / L"Content/Cutout.png";
+    fs::create_directories(original.parent_path());
+    platform::write_png(original, 4, 4, std::vector<std::uint8_t>(64, 255));
+    auto       catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+    auto const texture =
+        assets::apply_native_import(*catalog, assets::read_native_import(original, assets::AssetKind::Texture2D), {}).asset;
+    session.commit({.database = std::move(catalog)});
+    session.save_all();
+    session.relocate_content(original, renamed);
+    auto const check = [&](fs::path const& path) {
+        EXPECT_TRUE(fs::exists(path));
+        EXPECT_EQ(session.database()->find(texture)->source, path);
+        auto const saved = NativeProject(fixture.project).asset_store().load(texture);
+        EXPECT_EQ(saved.source, path);
+        ASSERT_TRUE(saved.import_provenance);
+        EXPECT_EQ(saved.import_provenance->original_source, path);
+        EXPECT_FALSE(session.dirty());
+    };
+    check(renamed);
+    fs::rename(renamed, fixture.directory / L"Retained.png");
+    std::ofstream(renamed) << "replacement";
+    EXPECT_THROW(session.restore(HistoryDirection::Undo, asset(texture)), std::invalid_argument);
+    EXPECT_FALSE(fs::exists(original));
+    fs::rename(renamed, fixture.directory / L"Replacement.png");
+    fs::rename(fixture.directory / L"Retained.png", renamed);
+    session.restore(HistoryDirection::Undo, asset(texture));
+    check(original);
+    session.restore(HistoryDirection::Redo, asset(texture));
+    check(renamed);
 }
 
 TEST(SceneProjectAuthoringSession, CreateAndLinkScenes) {

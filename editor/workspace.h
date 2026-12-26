@@ -132,8 +132,9 @@ public:
     void rename_selection();
     void update_drag(scene::EntityRecord const& object, bool dirty);
     void set_transform_options(bool local, bool snap);
-    void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
-                  renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
+    void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, renderer::FrameOptions frame,
+                  EditorPreferences const& preferences, bool project_open);
+    void set_history(HistoryScope scope, scene::HistoryPreview undo, scene::HistoryPreview redo);
     void set_status(std::wstring value, assets::AssetId imported = {});
     void set_capture_pending(bool pending);
     void set_simulating(bool simulating);
@@ -186,6 +187,7 @@ public:
     void set_assets_busy(bool busy);
     void set_import_progress(std::wstring text, std::function<void()> cancel = {});
     void show_open_menu(std::function<scene::HistoryPreview(Action)> const& preview = {});
+    void show_history(std::function<std::vector<scene::HistoryPreview>(Action)> const& history);
     void show_capture_menu(bool exporting);
     void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",

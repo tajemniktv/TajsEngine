@@ -295,11 +295,11 @@ void ProjectAuthoringSession::accept_import(ProjectAuthoringSession staged) {
     auto const start = action_revisions_.size();
     try {
         for (auto& transaction : staged.undo_) {
-            auto const action = allocate_version();
-            auto       keys = std::move(transaction.actions);
+            transaction.id = allocate_version();
+            auto keys = std::move(transaction.actions);
             transaction.actions.clear();
             for (auto const& key : keys) {
-                track_action(transaction, key.key, action);
+                track_action(transaction, key.key, transaction.id);
             }
             undo_.push_back(std::move(transaction));
             for (auto const& key : undo_.back().actions) {
@@ -627,6 +627,7 @@ void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey
 
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
     Transaction transaction;
+    transaction.label = std::move(edit.label);
     transaction.inline_host = edit.inline_host;
     AssetIds                       staged;
     std::shared_ptr<AssetDatabase> catalog;
@@ -734,21 +735,21 @@ ProjectAuthoringSession::StartupChoice ProjectAuthoringSession::validate_edit(Tr
 }
 
 SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCatalog database) {
-    if (transaction.assets.empty() && !transaction.settings_before) {
+    if (transaction.assets.empty() && !transaction.settings_before && !transaction.relocation) {
         return {};
     }
     auto const first_revision = action_revisions_.size();
     try {
-        auto const action = allocate_version();
+        transaction.id = allocate_version();
         for (auto const& asset : transaction.assets) {
             auto const kind = (asset.before && asset.before->kind() == assets::AssetKind::Scene) ||
                                       (asset.after && asset.after->kind() == assets::AssetKind::Scene)
                                   ? DocumentKind::Scene
                                   : DocumentKind::Asset;
-            track_action(transaction, {kind, asset.id}, action);
+            track_action(transaction, {kind, asset.id}, transaction.id);
         }
         if (transaction.settings_before && project_) {
-            track_action(transaction, {DocumentKind::ProjectSettings, project_->descriptor().id}, action);
+            track_action(transaction, {DocumentKind::ProjectSettings, project_->descriptor().id}, transaction.id);
         }
         undo_.push_back(std::move(transaction));
     } catch (...) {
@@ -756,7 +757,8 @@ SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCat
         throw;
     }
     try {
-        auto change = apply(undo_.back(), true, std::move(database));
+        auto& pending = undo_.back();
+        auto  change = pending.relocation ? apply_relocation(pending, true, true) : apply(pending, true, std::move(database));
         if (constexpr std::size_t history_limit = 64; undo_.size() > history_limit) {
             undo_.pop_front();
         }
@@ -854,25 +856,99 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
     return result;
 }
 
+bool ProjectAuthoringSession::Transaction::matches(std::optional<DocumentKey> target) const {
+    return !target || inline_host == target || std::ranges::contains(actions, *target, &ActionChange::key);
+}
+
+bool ProjectAuthoringSession::Transaction::uses_paths_of(Relocation const& move) const {
+    // An empty folder or loose file doesn't have an asset ID. A later
+    // creation can also depend on a folder without sharing a participant.
+    auto const under = [](fs::path const& path, ContentRelocation const& paths) {
+        using project::native_files::relative_to;
+        return relative_to(path, paths.source) || relative_to(path, paths.destination);
+    };
+    if (relocation) {
+        return under(relocation->paths.source, move.paths) || under(relocation->paths.destination, move.paths);
+    }
+    auto const uses = [&](std::optional<AssetRecord> const& record) {
+        return record &&
+               ((move.folders && under(record->folder, *move.folders)) || (record->import_provenance && under(record->source, move.paths)));
+    };
+    return std::ranges::any_of(assets, [&](AssetChange const& change) { return uses(change.before) || uses(change.after); });
+}
+
+HistoryPreview ProjectAuthoringSession::describe(Transaction const& transaction, std::size_t document_limit) const {
+    HistoryPreview preview;
+    preview.action = transaction.id;
+    preview.document_count = transaction.actions.size();
+    preview.documents.reserve(std::min(document_limit, preview.document_count));
+    if (transaction.relocation) {
+        auto const& move = *transaction.relocation;
+        auto const& [from, to] = move.paths;
+        auto const verb = from.parent_path() == to.parent_path() ? "Rename" : "Move";
+        auto const kind = move.scene ? "Scene" : move.folders ? "folder" : "file";
+        preview.label = std::format("{} {} · {}", verb, kind, project::native_files::path_text(to.filename()));
+        preview.writes_project = true;
+        auto const& root = project_->path().parent_path();
+        preview.detail = std::format("{} → {}", project::native_files::path_text(from.lexically_relative(root)),
+                                     project::native_files::path_text(to.lexically_relative(root)));
+        for (auto const& action : transaction.actions) {
+            if (preview.documents.size() == document_limit) {
+                break;
+            }
+            auto const* record = database_->find(action.key.id);
+            if (!record) {
+                record = saved_database_->find(action.key.id);
+            }
+            preview.documents.push_back(record ? record->name : assets::asset_id_string(action.key.id));
+        }
+        return preview;
+    }
+
+    for (auto const& edit : transaction.assets) {
+        if (preview.documents.size() == document_limit) {
+            break;
+        }
+        auto const* record = edit.after ? &*edit.after : edit.before ? &*edit.before : saved_database_->find(edit.id);
+        preview.documents.push_back(record ? record->name : assets::asset_id_string(edit.id));
+    }
+    if (transaction.settings_before && preview.documents.size() < document_limit) {
+        preview.documents.emplace_back("Project Settings");
+    }
+    if (!transaction.label.empty()) {
+        preview.label = transaction.label;
+    } else if (transaction.discard) {
+        preview.label = "Discard changes";
+    } else if (transaction.assets.empty()) {
+        preview.label = transaction.startup_after ? (transaction.startup_after->scene ? "Set startup Scene" : "Clear startup Scene")
+                                                  : "Edit Project Settings";
+    } else if (transaction.assets.size() == 1) {
+        auto const& edit = transaction.assets.front();
+        auto const& record = edit.after ? *edit.after : *edit.before;
+        auto const  verb = !edit.before                                ? "Create"
+                           : !edit.after                               ? "Delete"
+                           : edit.before->name != edit.after->name     ? "Rename"
+                           : edit.before->folder != edit.after->folder ? "Move"
+                                                                       : "Edit";
+        preview.label = std::format("{} {} · {}", verb, assets::asset_kind_name(record.kind()), record.name);
+    } else {
+        preview.label = std::format("Edit {} documents", preview.document_count);
+    }
+    return preview;
+}
+
 std::deque<ProjectAuthoringSession::Transaction>::const_reverse_iterator
-ProjectAuthoringSession::find_restore(HistoryDirection direction, std::optional<DocumentKey> target, HistoryPreview* preview) const {
+ProjectAuthoringSession::find_restore(HistoryDirection direction, std::optional<DocumentKey> target, HistoryPreview* preview,
+                                      std::size_t document_limit) const {
     bool const  forward = direction == HistoryDirection::Redo;
     auto const& history = forward ? redo_ : undo_;
-    auto const  found = std::ranges::find_if(history | std::views::reverse, [&](Transaction const& transaction) {
-        return !target || transaction.inline_host == target || std::ranges::contains(transaction.actions, *target, &ActionChange::key);
-    });
+    auto const  found =
+        std::ranges::find_if(history | std::views::reverse, [&](Transaction const& transaction) { return transaction.matches(target); });
     if (found == history.rend()) {
         return found;
     }
     if (preview) {
-        preview->action = action_revisions_.at(found->actions.front().after - 1).action;
-        for (auto const& edit : found->assets) {
-            auto const* record = edit.after ? &*edit.after : edit.before ? &*edit.before : saved_database_->find(edit.id);
-            preview->documents.push_back(record ? record->name : assets::asset_id_string(edit.id));
-        }
-        if (found->settings_before) {
-            preview->documents.emplace_back("Project Settings");
-        }
+        *preview = describe(*found, document_limit);
     }
     if (found == history.rbegin() && !found->reordered && !found->discard) {
         return found;
@@ -889,6 +965,20 @@ ProjectAuthoringSession::find_restore(HistoryDirection direction, std::optional<
         }
         return history.rend();
     }
+    if (std::any_of(history.rbegin(), found, [&](Transaction const& skipped) {
+            return (found->relocation && skipped.uses_paths_of(*found->relocation)) ||
+                   (skipped.relocation && found->uses_paths_of(*skipped.relocation));
+        })) {
+        if (preview) {
+            preview->conflict = "Restore the other action using this path first.";
+        }
+        return history.rend();
+    }
+    if (found->relocation) {
+        // A path change rechecks the affected documents and the actual
+        // destination immediately before its durable write.
+        return found;
+    }
     // Skipped edits may introduce a dependency without touching any of
     // those documents. Check the prospective catalog without publishing it.
     try {
@@ -902,10 +992,22 @@ ProjectAuthoringSession::find_restore(HistoryDirection direction, std::optional<
     return found;
 }
 
-HistoryPreview ProjectAuthoringSession::preview_restore(HistoryDirection direction, std::optional<DocumentKey> target) const {
+HistoryPreview ProjectAuthoringSession::preview_restore(HistoryDirection direction, std::optional<DocumentKey> target,
+                                                        std::size_t document_limit) const {
     HistoryPreview preview;
-    find_restore(direction, target, &preview);
+    find_restore(direction, target, &preview, document_limit);
     return preview;
+}
+
+std::vector<HistoryPreview> ProjectAuthoringSession::history(HistoryDirection direction, std::optional<DocumentKey> target) const {
+    auto const&                 transactions = direction == HistoryDirection::Redo ? redo_ : undo_;
+    std::vector<HistoryPreview> result;
+    for (auto const& transaction : transactions | std::views::reverse) {
+        if (transaction.matches(target)) {
+            result.push_back(result.empty() ? preview_restore(direction, target) : describe(transaction));
+        }
+    }
+    return result;
 }
 
 bool ProjectAuthoringSession::can_restore(HistoryDirection direction, std::optional<DocumentKey> target) const {
@@ -924,7 +1026,7 @@ SessionChange ProjectAuthoringSession::restore(HistoryDirection direction, std::
     auto const transaction = from.begin() + std::distance(from.cbegin(), std::prev(found.base()));
     to.emplace_back();
     try {
-        auto result = apply(*transaction, forward, {});
+        auto result = transaction->relocation ? apply_relocation(*transaction, forward, false) : apply(*transaction, forward, {});
         // Even when a skipped action later reaches the top, its original
         // prerequisites may now be on the other side of the history.
         for (auto it = std::next(transaction); it != from.end(); ++it) {
@@ -1144,37 +1246,16 @@ AssetId ProjectAuthoringSession::relocate_scene(AssetId id, fs::path const& dest
         save({DocumentKind::Scene, next}, path);
         return next;
     }
-    auto const folder = project.asset_store().asset_folder(path.parent_path());
-    auto const update = [&](AssetRecord& record) {
-        if (name)
-            record.name = *name;
-        record.folder = folder;
-    };
-    auto const moved = [&](AssetCatalog const& base) {
-        auto record = *base->find(id);
-        update(record);
-        return replace_records(base, AssetIds{id}, [&](AssetId) { return &record; });
-    };
-    auto saved = moved(saved_database_);
-    auto draft = moved(database_);
-    auto undo = undo_, redo = redo_;
-    for (auto* history : {&undo, &redo})
-        for (auto& transaction : *history)
-            for (auto& change : transaction.assets) {
-                if (change.id != id)
-                    continue;
-                if (change.before)
-                    update(*change.before);
-                if (change.after)
-                    update(*change.after);
-            }
-    write_project_changes(project, *saved_database_, *saved, asset_revisions_, {}, {{id, path}});
-    save_position_.reset();
-    saved_database_ = std::move(saved);
-    database_ = std::move(draft);
-    undo_ = std::move(undo);
-    redo_ = std::move(redo);
-    asset_dirty_cache_.erase(id);
+    auto const* record = database_->find(id);
+    if (!record) {
+        throw std::invalid_argument("Restore the deleted Scene before moving it.");
+    }
+    if (existing->path != path || (name && *name != record->name)) {
+        Transaction transaction;
+        transaction.relocation = Relocation{
+            .paths = {existing->path, path}, .scene = id, .original_name = record->name, .new_name = name.value_or(record->name)};
+        perform(std::move(transaction), {});
+    }
     return id;
 }
 
@@ -1222,81 +1303,139 @@ void ProjectAuthoringSession::relocate_content(fs::path const& source, fs::path 
     auto&      project = require_project();
     auto const from = project.checked_content_path(source);
     auto const to = project.checked_content_path(destination);
-    auto&      store = project.asset_store();
-    auto const moved = [&](fs::path const& path) { return project::native_files::path_after_folder_move(path, from, to); };
-    auto const inside = [&](auto const& entry) { return moved(entry.path).has_value(); };
-    if (assets_dirty() && std::ranges::any_of(store.entries(), inside))
-        throw std::invalid_argument("Save project assets before moving a folder containing native documents.");
+    if (from != to) {
+        Transaction transaction;
+        transaction.relocation = Relocation{.paths = {from, to}, .identity = project::native_files::file_identity(from)};
+        if (project.has_folder(from)) {
+            auto const& store = project.asset_store();
+            transaction.relocation->folders = ContentRelocation{store.asset_folder(from), store.asset_folder(to)};
+        }
+        perform(std::move(transaction), {});
+    }
+}
 
-    std::vector<std::pair<fs::path*, fs::path>> paths;
-    auto const                                  stage_path = [&](fs::path& path) {
-        if (!path.empty()) {
+SessionChange ProjectAuthoringSession::apply_relocation(Transaction& transaction, bool forward, bool initial) {
+    auto&       project = require_project();
+    auto const& store = project.asset_store();
+    auto const& move = *transaction.relocation;
+    auto const& from = forward ? move.paths.source : move.paths.destination;
+    auto const& to = forward ? move.paths.destination : move.paths.source;
+    auto const  id = move.scene;
+    bool const  case_only = project::native_files::same_path(from, to);
+
+    // Keep both catalog versions. Publishing a path is independent of
+    // publishing a dirty payload, even when both belong to the same Scene.
+    AssetIds   affected;
+    auto       destinations = destinations_;
+    auto const moved = [&](fs::path const& path) { return project::native_files::path_after_folder_move(path, from, to); };
+    for (auto& [key, path] : destinations) {
+        if (!database_->find(key)) {
+            continue;
+        }
+        if (!case_only && project::native_files::relative_to(path, to)) {
+            throw std::invalid_argument("Another draft uses the destination.");
+        }
+        if (!id || id == key) {
             if (auto next = moved(path)) {
-                paths.emplace_back(&path, std::move(*next));
-            }
-        }
-    };
-    for (auto& [_, path] : destinations_)
-        stage_path(path);
-    auto const moved_folder = [&](AssetRecord const& record) -> std::optional<fs::path> {
-        auto target = moved(store.asset_folder_path(record.folder));
-        return target ? std::optional(store.asset_folder(*target)) : std::nullopt;
-    };
-    auto const stage_catalog = [&](AssetCatalog const& catalog) -> AssetCatalog {
-        std::vector<AssetRecord> replacements;
-        for (auto const& record : catalog->records()) {
-            if (catalog == database_ && database_ != saved_database_ && record.import_provenance)
-                validate_source_move(record.source, *record.import_provenance, from, to);
-            auto folder = moved_folder(record);
-            auto source_target = record.import_provenance ? moved(record.source) : std::nullopt;
-            if (folder || source_target) {
-                auto& copy = replacements.emplace_back(record);
-                if (folder)
-                    copy.folder = std::move(*folder);
-                if (source_target) {
-                    for (auto& input : copy.import_provenance->inputs)
-                        if (project::native_files::same_path(input.path, record.source.filename()))
-                            input.path = source_target->filename();
-                    copy.source = *source_target;
-                    copy.import_provenance->original_source = *source_target;
-                }
-            }
-        }
-        if (replacements.empty())
-            return catalog;
-        return std::make_shared<AssetDatabase const>(catalog->with_changes(replacements, {}));
-    };
-    auto draft = stage_catalog(database_);
-    auto baseline = saved_database_ == database_ ? draft : stage_catalog(saved_database_);
-    for (auto* history : {&undo_, &redo_}) {
-        for (auto& transaction : *history) {
-            for (auto& edit : transaction.assets) {
-                for (auto* record : {&edit.before, &edit.after}) {
-                    if (*record) {
-                        if (auto& provenance = (*record)->import_provenance; provenance) {
-                            if (auto next = moved((*record)->source)) {
-                                for (auto& input : provenance->inputs)
-                                    if (project::native_files::same_path(input.path, (*record)->source.filename()))
-                                        paths.emplace_back(&input.path, next->filename());
-                                paths.emplace_back(&provenance->original_source, *next);
-                                paths.emplace_back(&(*record)->source, *next);
-                            }
-                        }
-                        if (auto folder = moved_folder(**record)) {
-                            paths.emplace_back(&(*record)->folder, std::move(*folder));
-                        }
-                    }
-                }
+                path = std::move(*next);
+                affected.insert(key);
             }
         }
     }
-    project.relocate_content(from, to);
+
+    auto const stage_catalog = [&](AssetCatalog const& catalog) -> AssetCatalog {
+        if (id) {
+            auto const* entry = store.find(id);
+            auto const* record = catalog->find(id);
+            // Undo of a saved deletion can reinstate a working Scene before
+            // it has a catalog entry again. Its registered path is reserved.
+            if (!entry && !initial && catalog == saved_database_ && !record) {
+                return catalog;
+            }
+            auto const path = entry ? entry->path : destinations_.contains(id) ? destinations_.at(id) : fs::path{};
+            if (!record || path != from || record->name != (forward ? move.original_name : move.new_name)) {
+                throw std::invalid_argument("The Scene no longer matches the recorded path and name.");
+            }
+            if (!case_only && project::native_files::present(to)) {
+                throw std::invalid_argument("Another file uses the Scene destination.");
+            }
+            auto copy = *record;
+            copy.name = forward ? move.new_name : move.original_name;
+            copy.folder = store.asset_folder(to.parent_path());
+            affected.insert(id);
+            return replace_records(catalog, affected, [&](AssetId) { return &copy; });
+        }
+        std::vector<AssetRecord> replacements;
+        for (auto const& record : catalog->records()) {
+            if (catalog == database_ && database_ != saved_database_ && record.import_provenance) {
+                validate_source_move(record.source, *record.import_provenance, from, to);
+            }
+            auto const folder = store.asset_folder_path(record.folder);
+            auto const target = move.folders ? moved(folder) : std::nullopt;
+            if (move.folders && !case_only && project::native_files::relative_to(folder, to)) {
+                throw std::invalid_argument("A project document already uses the destination folder.");
+            }
+            auto const source = record.import_provenance ? moved(record.source) : std::nullopt;
+            if (!target && !source) {
+                continue;
+            }
+            affected.insert(record.id);
+            auto& copy = replacements.emplace_back(record);
+            if (target) {
+                copy.folder = store.asset_folder(*target);
+            }
+            if (source) {
+                for (auto& input : copy.import_provenance->inputs) {
+                    if (project::native_files::same_path(input.path, record.source.filename())) {
+                        input.path = source->filename();
+                    }
+                }
+                copy.source = *source;
+                copy.import_provenance->original_source = *source;
+            }
+        }
+        if (replacements.empty()) {
+            return catalog;
+        }
+        return std::make_shared<AssetDatabase const>(catalog->with_changes(replacements, {}));
+    };
+    auto          draft = stage_catalog(database_);
+    auto          baseline = saved_database_ == database_ ? draft : stage_catalog(saved_database_);
+    SessionChange result;
+    result.catalog_changed = true;
+    result.relocation = ContentRelocation{from, to};
+    for (auto key : affected) {
+        result.documents.push_back({is_scene(key) || destinations.contains(key) ? DocumentKind::Scene : DocumentKind::Asset, key});
+    }
+    std::ranges::sort(result.documents, {}, &DocumentKey::id);
+    if (initial) {
+        // Durable path edits participate in scoped history but leave the
+        // working and saved action cursors for content edits untouched.
+        for (auto key : result.documents) {
+            transaction.actions.push_back({key, 0, 0});
+        }
+    } else if (!std::ranges::equal(transaction.actions, result.documents, {}, &ActionChange::key)) {
+        throw std::invalid_argument("The affected documents changed. Restore dependent edits before moving this item.");
+    }
+
+    if (id) {
+        if (baseline != saved_database_) {
+            write_project_changes(project, *saved_database_, *baseline, asset_revisions_, {}, {{id, to}});
+        }
+    } else {
+        if (project::native_files::file_identity(from) != move.identity) {
+            throw std::invalid_argument("The original project item was removed or replaced.");
+        }
+        // An implicit folder may exist only through newly restored drafts.
+        if (initial || affected.empty() || !move.folders || baseline != saved_database_ || project.has_folder(from)) {
+            project.relocate_content(from, to);
+        }
+    }
     save_position_.reset();
     database_ = std::move(draft);
     saved_database_ = std::move(baseline);
+    destinations_.swap(destinations);
     asset_dirty_cache_.clear();
-    for (auto& [path, target] : paths) {
-        path->swap(target);
-    }
+    return result;
 }
 } // namespace tajs::scene

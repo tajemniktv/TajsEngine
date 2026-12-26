@@ -69,8 +69,25 @@ open_material = [perform("command.126"), perform("content.asset_search", "set-va
                  perform("content.asset." + material["id"])]
 edit_scene = [select_entity, perform("details.field.0", "set-value", "Edited camera")]
 edit_material = perform(FIELD, "set-value", "0.37")
+open_history = [perform("status.save"), perform("command.671.menu")]
 execute(case, project, "scope", [
     *edit_scene, *open_material, edit_material, scene_tab,
+    # The older Scene action is review-only in the project stack. Explicitly
+    # switching to its document makes that same action eligible for Undo.
+    *open_history,
+    "assert\thistory.undo\tlabel\tUndo (2)",
+    "assert\thistory.review.title\tlabel\tEdit Material · Editable surface",
+    perform("history.review.search", "set-value", "Main"),
+    "assert\thistory.review.title\tlabel\tRename entity",
+    "assert\thistory.apply\tenabled\tfalse",
+    perform("history.document"),
+    "assert\thistory.undo\tlabel\tUndo (1)",
+    "assert\thistory.review.detail\tlabel\tMain",
+    "assert\thistory.apply\tenabled\ttrue", perform("history.apply"),
+    f"assert\tdetails.field.0\tvalue\t{original['name']}",
+    *open_history, perform("history.document"), perform("history.redo"),
+    "assert\thistory.review.detail\tlabel\tMain", perform("history.apply"),
+    "assert\tdetails.field.0\tvalue\tEdited camera",
     "key\tZ\tctrl",
     f"assert\tdetails.field.0\tvalue\t{original['name']}",
     material_tab, f"assert\t{FIELD}\tvalue\t0.37",
@@ -84,7 +101,7 @@ execute(case, project, "scope", [
     scene_tab,
     perform("content.asset_search", "set-value", sibling["name"]), perform("content.asset." + sibling["id"]),
     perform("status.save"),
-    "assert\tcommand.669.menu\tlabel\tUndo Project Action · Editable surface",
+    "assert\tcommand.669.menu\tlabel\tUndo Project Action · Edit Material · Editable surface",
     "assert\tcommand.109.menu\tenabled\tfalse", "assert\tcommand.110.menu\tenabled\tfalse", "key\tEscape",
     scene_tab, "key\tS\tctrl",
     material_tab, f"assert\t{FIELD}\tvalue\t0.37",
@@ -96,6 +113,8 @@ execute(case, project, "scope-reopen", [
     select_entity, "assert\tdetails.field.0\tvalue\tEdited camera",
     *open_material, f"assert\t{FIELD}\tvalue\t0.5",
     perform("status.save"), "assert\tcommand.109.menu\tenabled\tfalse",
+    perform("command.671.menu"), "assert\thistory.empty\tlabel\tNothing to undo",
+    "assert\thistory.apply\tenabled\tfalse", "key\tEscape", "assert-missing\tmodal.title",
 ])
 
 saved_scene = fixture_io.read(level_path)
@@ -139,7 +158,8 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     if variant == "detached":
         steps.append(f"host\t{material['id']}")
     saved_level_bytes = fixture_io.read(level_path)
-    steps.extend([perform("command.101.menu"), "assert\tstatus.save\tlabel\tUnsaved (1)", "snapshot\tAfter first Save"])
+    steps.extend([f"assert\t{FIELD}\tvalue\t{expected}", "assert\tstatus.save\tlabel\tUnsaved (2)",
+                  perform("command.101.menu"), "assert\tstatus.save\tlabel\tUnsaved (1)", "snapshot\tAfter first Save"])
     execute(case, project, "first-save", steps)
     after = read(material_path)
     assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
@@ -174,6 +194,11 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
         "assert\tworkspace.no_document\tlabel\tProject overview",
         perform("status.save"), "assert\tcommand.101.menu\tenabled\tfalse",
         "assert\tcommand.109.menu\tenabled\tfalse", perform("command.669.menu"),
+        "assert\tstatus.save\tlabel\tSaved",
+        perform("status.save"), perform("command.670.menu"),
+        "assert\tstatus.save\tlabel\tUnsaved (1)", *open_history,
+        "assert\thistory.document\tenabled\tfalse", "assert\thistory.review.detail\tlabel\tEditable surface",
+        perform("history.apply"),
         "assert\tstatus.save\tlabel\tSaved",
         perform("status.save"), perform("command.670.menu"),
         "assert\tstatus.save\tlabel\tUnsaved (1)",
@@ -233,10 +258,16 @@ execute(case, project, "stale-project-undo", [
     perform(f"outliner.entity.{entity}"), perform("details.field.0", "set-value", name),
     *browse, perform(tile), "drag\tdocument.tab.2\tworkspace.status",
     perform("status.save"), edit_other_host("0.39", "command.669.menu"),
-    "assert\tstatus.message\tlabel\tHistory changed. Reopen the menu to review the action.",
+    "assert\tstatus.message\tlabel\tHistory changed. Review the action again.",
     "assert\tstatus.save\tlabel\tUnsaved (2)",
     f"assert\tdetails.field.0\tvalue\t{name}",
     f"host\t{material['id']}", f"assert\t{FIELD}\tvalue\t0.39",
+    "host\tmain", *open_history,
+    "assert\thistory.review.detail\tlabel\tEditable surface",
+    edit_other_host("0.42", "history.apply"),
+    "assert\tstatus.message\tlabel\tHistory changed. Review the action again.",
+    "assert\tstatus.save\tlabel\tUnsaved (3)",
+    f"host\t{material['id']}", f"assert\t{FIELD}\tvalue\t0.42",
 ])
 
 execute(case, project, "undo-and-save", [

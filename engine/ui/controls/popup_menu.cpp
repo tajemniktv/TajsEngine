@@ -8,9 +8,8 @@
 
 namespace tajs::ui {
 namespace {
-constexpr auto  search_field = "menu.search";
-constexpr auto  back_entry = "menu.group.back";
-constexpr float maximum_list_height = 360.0F;
+constexpr auto search_field = "menu.search";
+constexpr auto back_entry = "menu.group.back";
 // InputEvent uses the platform virtual-key codes.
 constexpr std::uint32_t enter = 0x0d, escape = 0x1b, end_key = 0x23, home = 0x24, up = 0x26, down = 0x28;
 
@@ -29,6 +28,9 @@ bool begins_section(MenuItem const& item, std::wstring_view& prior) {
     return !current.empty() && current != previous;
 }
 float menu_row_height(UiStyle const& style) { return style.control_height(); }
+float menu_height_limit(UiStyle const& style, std::size_t preferred_rows) {
+    return std::max(360.F, menu_row_height(style) * static_cast<float>(preferred_rows));
+}
 float menu_preview_row_height(UiStyle const& style) { return std::max(52.F, style.control_height() + 24.F); }
 float menu_heading_height(UiStyle const& style) {
     return std::max(23.F, std::ceil(style.line_height(TextRole::Caption) + 2.F * style.metrics.min_padding_y));
@@ -47,7 +49,8 @@ bool contains_word(std::wstring_view value, std::wstring_view word) {
 PopupMenu::PopupMenu(Tree& tree, Controls& controls, std::string& pending_focus, std::function<void()> invalidate)
     : tree_(tree), controls_(controls), pending_focus_(pending_focus), invalidate_(std::move(invalidate)) {}
 
-void PopupMenu::open(std::string id, Rect anchor, std::vector<MenuItem> entries, bool searchable, std::function<void()> on_close) {
+void PopupMenu::open(std::string id, Rect anchor, std::vector<MenuItem> entries, bool searchable, std::function<void()> on_close,
+                     std::size_t preferred_rows) {
     if (!open()) {
         auto const* invoker = tree_.focused();
         invoker_ = invoker ? invoker->id : std::string{};
@@ -57,6 +60,7 @@ void PopupMenu::open(std::string id, Rect anchor, std::vector<MenuItem> entries,
     entries_ = std::move(entries);
     group_entries(entries_);
     searchable_ = searchable;
+    preferred_rows_ = preferred_rows;
     on_close_ = std::move(on_close);
     ancestors_.clear();
     reset_search();
@@ -187,7 +191,8 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
     auto const width = std::min(330.0F, viewport_size.width - 14.0F);
     auto const filter_height = searchable_ ? search_height + 5.0F : 0.0F;
     content = std::max(row_height, content);
-    auto const shown = std::min({maximum_list_height, content, std::max(row_height, viewport_size.height - filter_height - 24.0F)});
+    auto const shown = std::min(
+        {menu_height_limit(ui_style, preferred_rows_), content, std::max(row_height, viewport_size.height - filter_height - 24.0F)});
     auto const height = shown + filter_height + 10.0F;
     auto const x = std::clamp(anchor_.x, 7.0F, std::max(7.0F, viewport_size.width - width - 7.0F));
     auto const y = std::clamp(anchor_.bottom(), 7.0F, std::max(7.0F, viewport_size.height - height - 7.0F));
@@ -280,6 +285,7 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
             control_widget(entry.id, Role::MenuItem,
                            {.x = star_width, .y = y, .width = body.width - 13.0F - star_width, .height = height - 2.0F}, std::move(title));
         row.enabled = entry.enabled;
+        row.target_id = entry.target_id;
         bind_button(row, [this, entry] { select(entry); });
         if (!entry.children.empty()) {
             bind_disclosure(row, false, [this, entry](bool expand) {
@@ -348,7 +354,7 @@ bool PopupMenu::navigate(std::uint32_t key) {
     }
     auto const  chosen = enabled[index];
     auto const* list = tree_.find("menu.items");
-    auto const  visible_height = list ? list->bounds.height : maximum_list_height;
+    auto const  visible_height = list ? list->bounds.height : menu_height_limit(ui_style, preferred_rows_);
     auto const  first_visible = chosen.top + std::min(0.0F, item_height(*chosen.entry, ui_style) - visible_height);
     offset_ = std::clamp(offset_, std::max(0.0F, first_visible), chosen.top);
     pending_focus_ = chosen.entry->id;

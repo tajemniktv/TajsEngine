@@ -36,7 +36,7 @@ def hold_writer(root):
         kernel.CloseHandle(handle)
 
 
-def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
+def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None, detach=False):
     root.mkdir()
     project = root / "Queue.tproject"
     env = dict(os.environ, LOCALAPPDATA=str(root / "profile"))
@@ -74,6 +74,9 @@ def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
             "perform\tstatus.save\tactivate", "perform\tcommand.670.menu\tactivate",
             "assert\tstatus.save\tlabel\tUnsaved (1)",
         ]
+    # Move the document to a second host after queuing the saves. A receipt
+    # addressed to the old view could erase the newer edit or lose its Undo.
+    detached = [f"host\t{original['id']}"] if detach else []
     script.write_text("\n".join([
         "perform\tcommand.126\tactivate", f"drop-file\tcontent.entries\t{source}",
         "wait-for\tmodal.title\tlabel\tImport assets", "assert-missing\timport.mode",
@@ -83,9 +86,15 @@ def exercise(exe, root, commands, check_limit=False, *, reviewed_source=None):
         "assert\timport.progress\tlabel\tSaving accepted assets…", *history,
         f"perform\toutliner.entity.{camera}\tactivate",
         *edits,
+        *(["drag\tdocument.tab.1\tworkspace.status", *detached] if detach else []),
         "perform\tdetails.field.0\tset-value\tLater draft", "snapshot\tedited",
+        *(["host\tmain"] if detach else []),
         f"wait-for\tstatus.message\tlabel-prefix\tImported {source.name}",
+        *detached,
         "assert\tdetails.field.0\tvalue\tLater draft", "snapshot\tfinished",
+        "key\tZ\tctrl", f"assert\tdetails.field.0\tvalue\tAt save {len(commands)}",
+        "assert\tstatus.save\tlabel\tSaved",
+        "key\tY\tctrl", "assert\tdetails.field.0\tvalue\tLater draft", "assert\tstatus.save\tlabel\tUnsaved (1)",
     ]) + "\n", encoding="utf-8")
 
     def snapshot(label):
@@ -128,4 +137,5 @@ if __name__ == "__main__":
     print(f"Artifacts: {directory}", flush=True)
     for case, commands in [("target", [101]), ("all", [659]), ("all-then-target", [659, 101])]:
         exercise(Path(sys.argv[1]).resolve(), directory / case, commands)
+    exercise(Path(sys.argv[1]).resolve(), directory / "detached", [659, 101], detach=True)
     exercise(Path(sys.argv[1]).resolve(), directory / "limit", [101] * 16, check_limit=True)

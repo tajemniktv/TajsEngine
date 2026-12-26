@@ -71,6 +71,7 @@ enum class Action : unsigned {
     GeometryLab,
     UndoProject,
     RedoProject,
+    ProjectHistory,
 };
 
 constexpr bool history_command(Action action) {

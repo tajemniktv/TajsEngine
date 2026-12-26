@@ -2319,8 +2319,10 @@ void Workspace::State::finish_modal(unsigned const choice) {
     auto finished = std::exchange(modal, std::nullopt);
     pending_focus = std::exchange(modal_invoker, {});
     request();
-    if (finished->review) {
-        import_browser.reset({});
+    if (finished->history) {
+        review_browser.reset({});
+    } else if (finished->review) {
+        review_browser.reset({});
         auto& view = *finished->review;
         view.respond(std::move(view.action), std::move(view.value));
     } else if (finished->respond_import) {
@@ -3369,8 +3371,8 @@ void Workspace::show_import_review(std::shared_ptr<assets::ImportReview const>  
         auto const first = std::ranges::find(rows, true, &assets::ImportReviewRow::blocking);
         focus = first->key;
     }
-    s.import_browser.reset(std::move(entries), focus);
-    auto const selected = s.import_browser.selected_key();
+    s.review_browser.reset(std::move(entries), focus);
+    auto const selected = s.review_browser.selected_key();
     s.pending_focus = selected.empty() ? "import.review.cancel" : "import.review.row." + selected;
     s.request();
 }
@@ -3387,7 +3389,7 @@ void Workspace::State::build_import_review(Item& root) {
     if (!view.proposal) {
         ui::task_progress(dialog, "import.updating", {174.F, 8.F, w - 190.F, 28.F}, *ui_style, L"Updating review…", std::nullopt,
                           cancel_import);
-        import_browser.build(
+        review_browser.build(
             dialog, "import.pending", {16.F, 82.F, w - 32.F, h - 138.F}, controls, [](std::string) {}, [](std::string, std::string) {});
         for (auto& child : dialog.children)
             if (child->id == "import.pending")
@@ -3404,7 +3406,7 @@ void Workspace::State::build_import_review(Item& root) {
     if (!view.hierarchy.empty())
         label(dialog, "import.review.layout", {140.F, h - 42.F, w - 410.F, 28.F},
               view.hierarchy == "replace" ? L"Layout will be replaced when you apply changes." : L"Current layout will be kept.", text);
-    import_browser.build(
+    review_browser.build(
         dialog, "import.review", {16.F, 82.F, w - 32.F, h - 138.F}, controls,
         [this](std::string focus) {
             if (!focus.empty()) {
@@ -3423,7 +3425,7 @@ void Workspace::State::build_import_review(Item& root) {
                 }
                 current.hierarchy = value;
                 current.respond(key, value);
-                import_browser.resolve(key, value);
+                review_browser.resolve(key, value);
                 request();
                 return;
             }
@@ -3459,6 +3461,10 @@ void Workspace::State::build_modal(Item& root) {
     }
     if (modal->review) {
         build_import_review(root);
+        return;
+    }
+    if (modal->history) {
+        build_history(root);
         return;
     }
     bool const pick = static_cast<bool>(modal->apply_color);

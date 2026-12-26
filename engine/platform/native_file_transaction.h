@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -29,6 +30,13 @@ std::optional<std::filesystem::path> path_after_folder_move(std::filesystem::pat
                                                             std::filesystem::path const& destination);
 unsigned long file_attributes(std::filesystem::path const& path);
 bool present(std::filesystem::path const& path);
+// Missing paths can represent catalog-only folders. An existing item may
+// be renamed, but history must never move a replacement at the same path.
+struct FileIdentity {
+    std::uint64_t volume, index;
+    bool operator==(FileIdentity const&) const = default;
+};
+std::optional<FileIdentity> file_identity(std::filesystem::path const& path);
 bool invalid_filename_character(wchar_t value);
 bool reserved_filename(std::filesystem::path const& name);
 std::filesystem::path project_path(std::filesystem::path const& root, std::filesystem::path const& path, bool allow_root = false);

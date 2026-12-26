@@ -4,17 +4,24 @@
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/authoring.h"
+#include "engine/platform/native_file_transaction.h"
+#include "editor/editor_commands.h"
 #include "editor/editor_project.h"
 #include "engine/project/native_project.h"
+
+#include <chrono>
+#include <semaphore>
+#include <thread>
 
 namespace {
 using namespace tajs;
 
-enum class RecoveryCase { Resume, RecreationFailure, SaveConflict, RepeatedLoss };
+enum class RecoveryCase { Resume, RecreationFailure, SaveConflict, RepeatedLoss, QueuedSaves };
 
 void verify_recovery(RecoveryCase scenario) {
     bool const block_save = scenario == RecoveryCase::SaveConflict;
-    bool const fail_recreation = scenario == RecoveryCase::RecreationFailure || block_save;
+    bool const queue_saves = scenario == RecoveryCase::QueuedSaves;
+    bool const fail_recreation = scenario == RecoveryCase::RecreationFailure || block_save || queue_saves;
     bool const expect_save = scenario != RecoveryCase::Resume;
     if (test::execute_in_fresh_process())
         return;
@@ -26,21 +33,29 @@ void verify_recovery(RecoveryCase scenario) {
         id = original.add_scene({}, "Main", {}, {}, true);
         ASSERT_EQ(original.publish_new_project(path, "Recovery", id), id);
     }
-    test::RecoveryProbe probe;
-    unsigned            attempts = 0, prompts = 0, frames = 0;
-    std::uint64_t       old_queue = 0, old_renderer = 0;
-    auto                check_draft = [&](scene::ProjectAuthoringSession& session) {
+    test::RecoveryProbe   probe;
+    auto const            initial_generation = project::ObjectReader(path).snapshot().generation;
+    std::binary_semaphore locked{0}, resume{0};
+    std::jthread          hold_writer;
+    unsigned              attempts = 0, prompts = 0, frames = 0;
+    std::uint64_t         old_queue = 0, old_renderer = 0;
+    auto                  check_draft = [&](scene::ProjectAuthoringSession& session) {
         ASSERT_TRUE(session.find_scene(id));
         EXPECT_EQ(session.find_scene(id)->document->entities().size(), 1U);
-        EXPECT_TRUE(session.dirty({scene::DocumentKind::Scene, id}));
+        if (!queue_saves) {
+            EXPECT_TRUE(session.dirty({scene::DocumentKind::Scene, id}));
+        }
         EXPECT_TRUE(session.settings_dirty());
         EXPECT_FALSE(session.startup_scene());
         // A recovery attempt must never silently commit a draft.
         editor::EditorProject disk;
         EXPECT_EQ(disk.open(path).level, id);
-        EXPECT_TRUE(disk.session().find_scene(id)->document->entities().empty());
+        if (!queue_saves) {
+            EXPECT_TRUE(disk.session().find_scene(id)->document->entities().empty());
+        }
     };
-    probe.presented = [&](scene::ProjectAuthoringSession& session, std::uint64_t queue, std::uint64_t renderer) {
+    probe.presented = [&](scene::ProjectAuthoringSession& session, std::uint64_t queue, std::uint64_t renderer,
+                          test::RecoveryProbe::Commands const& commands) {
         if (++frames == 1) {
             old_queue = queue;
             old_renderer = renderer;
@@ -48,6 +63,24 @@ void verify_recovery(RecoveryCase scenario) {
             auto database = *session.database();
             scene::create_entity(draft, database, scene::EntityTemplate::Group, {});
             session.commit({.scene = id, .document = std::move(draft)});
+            if (queue_saves) {
+                // Keep the first writer pending through device removal.
+                // The second window queues an Undo and then changes the
+                // draft again. All three versions must reach disk in order.
+                hold_writer = std::jthread([&] {
+                    project::native_files::with_transaction_lock(path.parent_path(), [&] {
+                        locked.release();
+                        EXPECT_TRUE(resume.try_acquire_for(std::chrono::seconds(15)));
+                    });
+                });
+                locked.acquire();
+                commands.begin_save();
+                commands.dispatch_detached(editor::Action::Undo);
+                EXPECT_TRUE(session.find_scene(id)->document->entities().empty());
+                commands.dispatch_detached(editor::Action::SaveAll);
+                commands.dispatch_detached(editor::Action::Redo);
+                EXPECT_EQ(session.find_scene(id)->document->entities().size(), 1U);
+            }
             session.set_startup_scene({});
             return true;
         }
@@ -74,6 +107,11 @@ void verify_recovery(RecoveryCase scenario) {
     };
     probe.before_recreate = [&] {
         ++attempts;
+        if (queue_saves) {
+            EXPECT_EQ(project::ObjectReader(path).snapshot().generation, initial_generation);
+            resume.release();
+            hold_writer.join();
+        }
         if (fail_recreation)
             throw std::runtime_error("replacement unavailable");
     };
@@ -111,10 +149,14 @@ void verify_recovery(RecoveryCase scenario) {
     }
     ASSERT_TRUE(reopened.session().find_scene(id));
     EXPECT_EQ(reopened.session().find_scene(id)->document->entities().size(), expect_save ? 1U : 0U);
+    if (queue_saves) {
+        EXPECT_EQ(project::ObjectReader(path).snapshot().generation, initial_generation + 3);
+    }
 }
 
 TEST(EditorRecoveryDesktop, RecreatesGraphicsWithUnsavedSceneAndHistory) { verify_recovery(RecoveryCase::Resume); }
 TEST(EditorRecoveryDesktop, SavesDraftWithoutGraphicsAfterFailedRecreation) { verify_recovery(RecoveryCase::RecreationFailure); }
 TEST(EditorRecoveryDesktop, FailedSavePreservesDraftForRetry) { verify_recovery(RecoveryCase::SaveConflict); }
 TEST(EditorRecoveryDesktop, RepeatedLossStopsRecreationAndOffersSave) { verify_recovery(RecoveryCase::RepeatedLoss); }
+TEST(EditorRecoveryDesktop, DrainsQueuedSavesBeforeSavingDetachedDraftWithoutGraphics) { verify_recovery(RecoveryCase::QueuedSaves); }
 } // namespace

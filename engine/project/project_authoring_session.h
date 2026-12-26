@@ -1,10 +1,12 @@
 #pragma once
 
+#include "engine/platform/native_file_transaction.h"
 #include "engine/project/document_key.h"
 #include "engine/project/project_authoring.h"
 
 #include <deque>
 #include <memory>
+#include <span>
 #include <utility>
 
 namespace tajs::scene {
@@ -15,6 +17,10 @@ struct HistoryPreview {
     std::uint64_t            action = 0;
     std::vector<std::string> documents;
     std::string              conflict;
+    std::string              label;
+    bool                     writes_project = false;
+    std::string              detail{};
+    std::size_t              document_count = 0;
 };
 
 struct SessionScene {
@@ -33,12 +39,18 @@ struct SessionEdit {
     // An inline asset editor also participates in its host's command routing.
     // It does not write or dirty the host document.
     std::optional<DocumentKey> inline_host{};
+    std::string                label{};
+};
+
+struct ContentRelocation {
+    std::filesystem::path source, destination;
 };
 
 struct SessionChange {
-    std::vector<DocumentKey> documents;
-    std::vector<DocumentKey> render_inputs;
-    bool                     catalog_changed = false;
+    std::vector<DocumentKey>         documents;
+    std::vector<DocumentKey>         render_inputs;
+    bool                             catalog_changed = false;
+    std::optional<ContentRelocation> relocation;
 };
 
 // An authoring thread owns one session. Hosts select and present its documents independently.
@@ -109,7 +121,10 @@ public:
     // A scoped restore can skip unrelated transactions while preserving atomic actions.
     SessionChange restore(HistoryDirection direction, std::optional<DocumentKey> target = {});
     [[nodiscard]] bool can_restore(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;
-    [[nodiscard]] HistoryPreview preview_restore(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;
+    [[nodiscard]] HistoryPreview preview_restore(HistoryDirection direction, std::optional<DocumentKey> target = {},
+                                                 std::size_t document_limit = std::dynamic_extent) const;
+    // Next action first. Only the head of a scope is checked for current eligibility.
+    [[nodiscard]] std::vector<HistoryPreview> history(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;
     SessionChange discard(DocumentKey key);
     // Reload changed saved documents as a single snapshot. A dirty session
     // keeps its drafts and reports a conflict instead of overwriting them.
@@ -136,7 +151,17 @@ private:
         DocumentKey key;
         std::size_t before, after;
     };
+    struct Relocation {
+        ContentRelocation                                  paths;
+        assets::AssetId                                    scene{};
+        std::string                                        original_name{}, new_name{};
+        std::optional<project::native_files::FileIdentity> identity{};
+        std::optional<ContentRelocation>                   folders{};
+    };
     struct Transaction {
+        std::uint64_t                id = 0;
+        std::string                  label;
+        std::optional<Relocation>    relocation;
         std::vector<AssetChange>     assets;
         SettingsVersion              settings_before, settings_after;
         std::optional<StartupChoice> startup_before, startup_after;
@@ -144,6 +169,9 @@ private:
         std::optional<DocumentKey>   inline_host{};
         bool                         discard = false;
         bool                         reordered = false;
+
+        [[nodiscard]] bool matches(std::optional<DocumentKey> target) const;
+        [[nodiscard]] bool uses_paths_of(Relocation const& move) const;
     };
     struct ActionRevision {
         std::uint64_t action;
@@ -159,8 +187,11 @@ private:
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
+    SessionChange apply_relocation(Transaction& transaction, bool forward, bool initial);
+    [[nodiscard]] HistoryPreview describe(Transaction const& transaction, std::size_t document_limit = std::dynamic_extent) const;
     std::deque<Transaction>::const_reverse_iterator find_restore(HistoryDirection direction, std::optional<DocumentKey> target,
-                                                                 HistoryPreview* preview = nullptr) const;
+                                                                 HistoryPreview* preview = nullptr,
+                                                                 std::size_t     document_limit = std::dynamic_extent) const;
     SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
     void track_action(Transaction& transaction, DocumentKey key, std::uint64_t action);
 

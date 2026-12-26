@@ -70,6 +70,24 @@ unsigned long file_attributes(fs::path const& path) {
 
 bool present(fs::path const& path) { return file_attributes(path) != INVALID_FILE_ATTRIBUTES; }
 
+std::optional<FileIdentity> file_identity(fs::path const& path) {
+    if (!present(path)) {
+        return std::nullopt;
+    }
+    HANDLE const file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        file_error("Open project item for identification", path, GetLastError());
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    auto const                 error = GetFileInformationByHandle(file, &info) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    if (error != ERROR_SUCCESS) {
+        file_error("Identify project item", path, error);
+    }
+    return FileIdentity{info.dwVolumeSerialNumber, (std::uint64_t{info.nFileIndexHigh} << 32U) | info.nFileIndexLow};
+}
+
 bool invalid_filename_character(wchar_t const value) {
     return value < L'\x20' || std::wstring_view(L"<>:\"/\\|?*").find(value) != std::wstring_view::npos;
 }
