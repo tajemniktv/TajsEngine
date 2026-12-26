@@ -2,6 +2,7 @@
 #include "engine/renderer/geometry/mesh_lod.h"
 #include "engine/renderer/geometry/vertex_stream.h"
 #include "engine/renderer/geometry/geometry_correspondence.h"
+#include "engine/renderer/geometry/geometry_contract.h"
 #include "engine/renderer/visibility/clip_bounds.h"
 #include "engine/assets/mesh_detail.h"
 #include "engine/assets/terrain.h"
@@ -233,6 +234,12 @@ bool same_instance_data(InstanceData const& left, InstanceData const& right) {
 
 bool same_surface(SceneInstance const& left, SceneInstance const& right) {
     return left.surface_key() == right.surface_key() && continuous_pose(left.mesh, right.mesh);
+}
+
+bool exact_shadow_source(SceneInstance const& row) {
+    return row.readers.rays && !row.readers.camera && row.casts_shadows && !row.mesh_page && row.mesh &&
+           assets::static_mesh_candidate(*row.mesh) && !row.mesh->morph_pose && !row.terrain_lods && !row.displaced &&
+           !row.material.displacement_steps && !requires_exact_surface(row) && !has_proxy_triangles(row);
 }
 
 bool same_gpu_material(InstanceData const& left, InstanceData const& right) {
@@ -2014,6 +2021,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         return std::memcmp(&a, &b, sizeof(GpuAdvancedMaterial)) == 0;
     });
     bool const surfaces_changed = !same_sections(same_surface);
+    // A changed source can invalidate links on unchanged camera rows.
+    bool const receiver_sources_changed =
+        staged_records
+            ? staged_records->has_receiver_sources() || records_.has_receiver_sources()
+            : records_.has_receiver_sources() && !same_sections([](auto const& a, auto const& b) {
+                  bool const source = exact_shadow_source(a);
+                  return source == exact_shadow_source(b) && (!source || std::memcmp(&a.transform, &b.transform, sizeof(a.transform)) == 0);
+              });
     bool const medium_changed = !same_sections([](auto const& a, auto const& b) {
         return a.material.medium_inside_density == b.material.medium_inside_density &&
                a.material.medium_inside_spectrum == b.material.medium_inside_spectrum &&
@@ -2168,8 +2183,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         generated->publish_to_graphics(graphics_);
     // A committed one-to-one history already owns every static key. Preserve
     // old transforms through the draw and commit only the moving slots.
-    bool const patch_history = stable_rows && stable_layout && geometry_changed && !surfaces_changed && retain_meshes &&
-                               previous_surface_revision_ == surface_revision_ && previous_surfaces_.size() == instances_.size();
+    bool const patch_history = stable_rows && stable_layout && geometry_changed && !surfaces_changed && !receiver_sources_changed &&
+                               retain_meshes && previous_surface_revision_ == surface_revision_ &&
+                               previous_surfaces_.size() == instances_.size();
     std::vector<std::size_t> changed_history;
     if (patch_history)
         changed_history.assign(refreshed.begin(), refreshed.end());
@@ -2403,7 +2419,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         local_shadow_lights_ = std::any_of(lights.begin() + 1, lights.end(), [](auto const& light) { return light.shadows != 0; });
         lights_ = std::move(lights);
     }
-    if (geometry_changed || surfaces_changed) {
+    if (geometry_changed || surfaces_changed || receiver_sources_changed) {
         ++surface_revision_;
     }
     if (still_present) {
@@ -2556,13 +2572,19 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
         // Encode first proxy triangle + 1 in the spare high bits. A fully
         // exact page needs no per-pixel correction.
         unsigned proxy = 0;
+        unsigned source = ~0U;
         if (has_proxy_triangles(instance)) {
             auto const first = exact_triangle_prefix(instance);
             if (first >= 0x07ff'ffff)
                 throw std::overflow_error("Proxy triangle range exceeds the surface record.");
             proxy = first + 1;
-            if (instance.mesh_page && !instance.readers.caster)
+            if (instance.mesh_page && !instance.readers.caster) {
                 proxy |= 1U << 27U;
+                auto const row = records_.rows()[i].ray_source;
+                if (row < instances_.size() && exact_shadow_source(instances_[row]) &&
+                    std::memcmp(&instance.transform, &instances_[row].transform, sizeof(instance.transform)) == 0)
+                    source = row;
+            }
         }
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
@@ -2570,7 +2592,8 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
                                       (static_cast<unsigned>(instance.page_residency) << 2U) | (proxy << 4U),
                       .geometry_offset = visibility_geometry_ && visibility_geometry_->atlas->contains(*instance.mesh)
                                              ? visibility_geometry_->atlas->offset(*instance.mesh)
-                                             : 0U};
+                                             : 0U,
+                      .ray_source = source};
     }
     written_bytes = incremental ? count * sizeof(GpuSurfaceInstance) : bytes;
     D3D12_RANGE const written{.Begin = incremental ? slot.dirty.front() * sizeof(GpuSurfaceInstance) : 0U,

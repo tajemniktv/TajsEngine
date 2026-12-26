@@ -366,6 +366,53 @@ struct CameraCut {
     unsigned kib;
 };
 
+// Neither spotlight segment from the exact panel hits a box. The fixed
+// camera control can still put the receiver behind that panel. Report
+// any residual separately from the primary directional light.
+void compare_local_receiver(Renderer& view, scene::RenderWorldSnapshot const& world, FrameOptions frame, unsigned light,
+                            auto const& at_depth) {
+    frame.shadow_receiver->light = light;
+    for (bool recover : {true, false}) {
+        frame.recover_mesh_detail = recover;
+        for (auto technique : {Technique::Filtered, Technique::RayTraced}) {
+            frame.technique = technique;
+            auto const label = std::format("light={} recover={} technique={}", world.lights.at(light).entity, recover, int(technique));
+            SCOPED_TRACE(label);
+            view.draw(world.camera, frame);
+            auto const& page = view.mesh_lods().paging;
+            EXPECT_EQ(page.routing.recovered, recover ? 1U : 0U);
+            EXPECT_EQ(page.unmet_pages == 0U, recover);
+            auto const result = view.shadow_receiver(*frame.shadow_receiver);
+            ASSERT_TRUE(result && result->receiver);
+            EXPECT_EQ(result->receiver->entity, 1U);
+            EXPECT_EQ(result->light_entity, world.lights.at(light).entity);
+            bool const ray = technique == Technique::RayTraced;
+            ASSERT_EQ(result->source, ray ? ReceiverSource::Ray : ReceiverSource::Map);
+            auto const& sample = result->sample;
+            auto const  pos = sample.position_m;
+            auto const source = view.project_source(result->publication, world.sections.front().surface_key(), at_depth(-.1), at_depth(.1));
+            ASSERT_EQ(source.status, ProjectionStatus::Unique);
+            auto const anchor = source.position_m;
+            EXPECT_NEAR(anchor.z, source_panel_z(anchor.x, anchor.y), .00001);
+            auto const exact =
+                view.trace_shadow_segment({anchor.x, anchor.y, anchor.z - .0001F}, world.lights.at(light).position, result->publication);
+            EXPECT_EQ(exact.status, ShadowSegmentStatus::Clear);
+            std::cout << std::format("local-receiver {} z={} source_z={} visibility={} caster={} source_caster={} unmet={}\n", label, pos.z,
+                                     anchor.z, sample.visibility, result->caster ? result->caster->entity : 0U, exact.entity,
+                                     page.unmet_pages);
+            if (ray) {
+                auto const o = sample.origin_m, d = sample.direction;
+                auto const t = sample.maximum_m;
+                auto const replay = view.trace_shadow_segment(o, {o.x + t * d.x, o.y + t * d.y, o.z + t * d.z}, result->publication);
+                EXPECT_EQ(replay.status, sample.visibility == 1.F ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+                EXPECT_EQ(replay.entity, result->caster ? result->caster->entity : 0U);
+                if (recover)
+                    EXPECT_EQ(result->ray_result, ReceiverOcclusion::Clear);
+            }
+        }
+    }
+}
+
 void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, CameraCut cut) {
     auto world = test::route::make_world(probe.outside);
     test::route::pose(world, probe.outside, probe.pose);
@@ -418,29 +465,47 @@ void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, Cam
         EXPECT_NEAR(pos.y, expected.y, .00001);
         if (fine) {
             EXPECT_NEAR(behind, 0., .00001);
-            EXPECT_FLOAT_EQ(measured.visibility, probe.outside ? 1.F : 0.F);
+            EXPECT_FALSE(measured.flags & ProjectionAttempted);
         }
+        EXPECT_FLOAT_EQ(measured.visibility, probe.outside ? 1.F : 0.F);
+        bool const projected = measured.flags & ReceiverProjected;
+        auto const check_regular = [&] {
+            if (cut.target != 2.F)
+                return;
+            // The uninstrumented variants use a different shader and may
+            // specialize the mesh walk. Check the actual visibility target.
+            auto regular = frame;
+            regular.shadow_receiver.reset();
+            regular.output = Output::Visibility;
+            view.draw(world.camera, regular);
+            auto const image = view.capture_linear(Output::Visibility);
+            EXPECT_FLOAT_EQ(image.pixels.at(4U * (probe.request.y * width + probe.request.x)), probe.outside ? 1.F : 0.F);
+        };
 
-        // Record funded projected cuts without requiring an erroneous
-        // self-shadow or treating the projected error as a visibility bound.
+        // Keep the measured camera surface and any separate shadow origin
+        // observable even when their visibility now agrees.
         auto const caster = sample->caster ? sample->caster->entity : 0U;
-        std::cout << std::format("receiver {} z={:.7f} behind={:.7f} visibility={} caster={} compare={}/{} pages={}/{}\n", label, pos.z,
-                                 behind, measured.visibility, caster, measured.comparison.y, measured.comparison.z, page.resident,
-                                 page.requested);
+        std::cout << std::format("receiver {} z={:.7f} behind={:.7f} visibility={} caster={} projected={} compare={}/{} pages={}/{}\n",
+                                 label, pos.z, behind, measured.visibility, caster, projected, measured.comparison.y, measured.comparison.z,
+                                 page.resident, page.requested);
         if (technique != Technique::RayTraced) {
             EXPECT_EQ(lods.demand->shadows.quality, GeometryQuality::ExactSource);
             EXPECT_EQ(sample->source, ReceiverSource::Map);
-            if (fine && technique == Technique::Hard) {
+            if (projected) {
+                EXPECT_TRUE(includes(view.frame_plan().pass(Stage::Visibility).reads, FrameProduct::RayScene));
+                auto const p = measured.origin_m;
+                EXPECT_NEAR(p.z, source_panel_z(p.x, p.y), .00001);
+            }
+            if (technique == Technique::Hard) {
                 EXPECT_EQ(measured.comparison.w, 1.F);
                 EXPECT_EQ(measured.comparison.y < measured.comparison.z, probe.outside);
             }
+            check_regular();
             continue;
         }
         EXPECT_EQ(sample->source, ReceiverSource::Ray);
-        if (fine) {
-            EXPECT_EQ(sample->ray_result, probe.outside ? ReceiverOcclusion::Clear : ReceiverOcclusion::Blocked);
-            EXPECT_EQ(caster, probe.outside ? 0U : 7U);
-        }
+        EXPECT_EQ(sample->ray_result, probe.outside ? ReceiverOcclusion::Clear : ReceiverOcclusion::Blocked);
+        EXPECT_EQ(caster, probe.outside ? 0U : 7U);
 
         // The entire source panel is between z = +/-8 cm. Keep the sun
         // direction and measured bias fixed and change only the receiver.
@@ -456,12 +521,22 @@ void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, Cam
         auto const o = measured.origin_m;
         auto const actual = trace(o);
         EXPECT_EQ(actual.status, measured.visibility == 1.F ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
-        auto const corrected = trace({o.x + (anchor.x - pos.x), o.y + (anchor.y - pos.y), o.z + (anchor.z - pos.z)});
+        auto const bias = measured.bias_m;
+        if (projected) {
+            EXPECT_NEAR(o.x - bias.x, anchor.x, .00001);
+            EXPECT_NEAR(o.y - bias.y, anchor.y, .00001);
+            EXPECT_NEAR(o.z - bias.z, anchor.z, .00001);
+        }
+        auto const uncorrected = trace({pos.x + bias.x, pos.y + bias.y, pos.z + bias.z});
+        auto const corrected = trace({anchor.x + bias.x, anchor.y + bias.y, anchor.z + bias.z});
         EXPECT_EQ(corrected.status, probe.outside ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
         EXPECT_EQ(corrected.entity, probe.outside ? 0U : 7U);
         std::cout << std::format("source {} face={} z={:.7f} replay_caster={} source_caster={}\n", label, source.source_triangle, anchor.z,
-                                 actual.entity, corrected.entity);
+                                 uncorrected.entity, corrected.entity);
+        check_regular();
     }
+    if (pressure && !gpu && probe.pose == 0U)
+        compare_local_receiver(view, world, frame, probe.outside ? 1U : 3U, at_depth);
 }
 
 TEST(RendererIndirectRouteGpu, CameraRecoveryPreservesShadowVisibility) {
@@ -477,6 +552,197 @@ TEST(RendererIndirectRouteGpu, CameraRecoveryPreservesShadowVisibility) {
             }
         }
     }
+}
+
+TEST(RendererIndirectRouteGpu, SourceProjectionDistinguishesContactAndAmbiguity) {
+    graphics::Device                device(test::validation());
+    constexpr ShadowReceiverRequest request{17, 42, 0};
+    // At this pixel the sun drops .17 m per metre leftward, while the
+    // exact grid drops at most .06. A source self-hit is impossible.
+    constexpr DirectX::XMFLOAT3 sun{-1.F, 0.F, -.17F};
+    auto const                  at_depth = [](double z) {
+        double const pixel_m = (z + 4.5) * std::tan(24. * std::numbers::pi / 180.) / (height * .5);
+        return DirectX::XMFLOAT3{float(-1.08 - 30.5 * pixel_m), float(-10.5 * pixel_m), float(z)};
+    };
+    double lo = -.08, hi = .08;
+    for (unsigned i = 0; i < 32; ++i) {
+        double const z = .5 * (lo + hi);
+        auto const   point = at_depth(z);
+        (z > source_panel_z(point.x, point.y) ? hi : lo) = z;
+    }
+    auto const expected = at_depth(.5 * (lo + hi));
+    enum class Obstacle { Open, Solid, Masked, Layered };
+    using Layout = scene::RayTraversalMethod;
+    auto const check = [&](float target, Obstacle kind, Layout layout) {
+        bool const contact = kind == Obstacle::Solid;
+        bool const masked = kind == Obstacle::Masked;
+        bool const layered = kind == Obstacle::Layered;
+        auto       world = test::route::make_world(true);
+        test::route::pose(world, true, 0);
+        world.lights.front().properties.direction = sun;
+        if (contact || masked) {
+            // A distinct primitive of the same entity lies on the sun
+            // segment 12 mm from the receiver, outside its camera ray.
+            auto& blocker = world.sections.emplace_back(test::section(1));
+            blocker.primitive = 31;
+            if (masked) {
+                blocker.material.opacity = .25F;
+                blocker.material.alpha_cutoff = .5F;
+            }
+            test::set_scale(blocker, {.0014F, .0014F, .0014F});
+            test::set_translation(blocker, {expected.x - .012F, expected.y, expected.z - .012F * .17F});
+        }
+        if (layered) {
+            auto&      panel = world.sections.front();
+            auto       mesh = std::make_shared<assets::MeshAsset>(*panel.mesh);
+            auto const offset = static_cast<unsigned>(mesh->vertices.size());
+            for (auto vertex : panel.mesh->vertices) {
+                vertex.position.z += .006F;
+                mesh->vertices.push_back(vertex);
+            }
+            for (auto i : panel.mesh->indices)
+                mesh->indices.push_back(i + offset);
+            mesh->max.z += .006F;
+            panel.mesh = std::move(mesh);
+        }
+        auto const label = std::format("px={} contact={} masked={} layered={} layout={}", target, contact, masked, layered,
+                                       scene::ray_traversal_names.at(static_cast<unsigned>(layout)));
+        SCOPED_TRACE(label);
+        auto frame = options(Mode::RecoveredGeometry);
+        frame.ray_build.traversal = layout;
+        frame.ray_build.gpu_binary = layout == Layout::Compressed8;
+        Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, frame.ray_build);
+        view.resize(width, height);
+        static_cast<void>(test::publish(view, world, true));
+        frame.technique = Technique::RayTraced;
+        frame.static_mesh_lod_error_pixels = target;
+        frame.mesh_page_budget_kib = 2048;
+        frame.shadow_receiver = request;
+        view.draw(world.camera, frame);
+        auto const meshes = view.ray_mesh_layouts();
+        auto const panel = std::ranges::find_if(meshes, [](auto const& mesh) { return mesh.entity == 1U && mesh.primitive == 0U; });
+        ASSERT_NE(panel, meshes.end());
+        EXPECT_EQ(panel->traversal, layout);
+        EXPECT_EQ(panel->fallback, RayMeshFallback::None);
+        EXPECT_EQ(panel->gpu_built, frame.ray_build.gpu_binary);
+        auto const sample = view.shadow_receiver(request);
+        ASSERT_TRUE(sample && sample->receiver);
+        ASSERT_EQ(sample->source, ReceiverSource::Ray);
+        ASSERT_EQ(sample->receiver->entity, 1U);
+        ASSERT_EQ(sample->receiver->primitive, 0U);
+        auto const& measured = sample->sample;
+        auto const projection = view.project_source(sample->publication, world.sections.front().surface_key(), at_depth(-.1), at_depth(.1));
+        std::cout << std::format("oblique {} z={} source_z={} visibility={} blocker_primitive={} flags={}\n", label, measured.position_m.z,
+                                 projection.position_m.z, measured.visibility, sample->caster ? sample->caster->primitive : ~0U,
+                                 measured.flags);
+        if (layered) {
+            EXPECT_EQ(projection.status, ProjectionStatus::Ambiguous);
+            EXPECT_FALSE(measured.flags & ReceiverProjected);
+            if (target == 2.F) {
+                EXPECT_TRUE(measured.flags & ProjectionAttempted);
+                EXPECT_TRUE(measured.flags & ProjectionAmbiguous);
+            }
+            return;
+        }
+        ASSERT_EQ(projection.status, ProjectionStatus::Unique);
+        EXPECT_NEAR(projection.position_m.z, expected.z, .00001);
+        if (target == 2.F) {
+            EXPECT_GT(measured.position_m.z - expected.z, .001F);
+            EXPECT_TRUE(measured.flags & ReceiverProjected);
+            EXPECT_NEAR(measured.origin_m.z - measured.bias_m.z, expected.z, .00001);
+        } else {
+            EXPECT_FALSE(measured.flags & ProjectionAttempted);
+        }
+        // Start 0.1 mm clear of the surface to exclude the endpoint.
+        auto const witness = view.trace_shadow_segment({expected.x, expected.y, expected.z - .0001F},
+                                                       {expected.x - 20.F, expected.y, expected.z - 3.4001F}, sample->publication);
+        EXPECT_EQ(witness.status, contact ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
+        if (contact)
+            EXPECT_EQ(witness.primitive, 31U);
+        EXPECT_FLOAT_EQ(measured.visibility, contact ? 0.F : 1.F);
+        EXPECT_EQ(sample->caster ? sample->caster->primitive : ~0U, contact ? 31U : ~0U);
+        if (layout != Layout::Compressed8) {
+            frame.shadow_receiver.reset();
+            frame.output = Output::Visibility;
+            view.draw(world.camera, frame);
+            auto const image = view.capture_linear(Output::Visibility);
+            EXPECT_FLOAT_EQ(image.pixels.at(4U * (request.y * width + request.x)), contact ? 0.F : 1.F);
+        }
+    };
+    for (auto target : {.002F, 2.F}) {
+        for (auto kind : {Obstacle::Open, Obstacle::Solid, Obstacle::Masked, Obstacle::Layered})
+            check(target, kind, Layout::Compressed8);
+    }
+    for (auto layout : {Layout::Binary, Layout::Stackless, Layout::Wide4}) {
+        check(2.F, Obstacle::Open, layout);
+        check(2.F, Obstacle::Layered, layout);
+    }
+}
+
+// The same physical slot can hold a source, a camera page or a different
+// section as demand changes. A stale link must never trigger a BLAS query.
+TEST(RendererIndirectRouteGpu, SourceProjectionFollowsReaderAndSurfaceChanges) {
+    graphics::Device device(test::validation());
+    auto             world = test::route::make_world(true);
+    test::route::pose(world, true, 0);
+    Renderer view(device, test::shader_assets());
+    view.resize(width, height);
+    auto frame = options(Mode::Environment);
+    frame.ambient_occlusion = false;
+    frame.technique = Technique::Hard;
+    frame.shadow_receiver = ShadowReceiverRequest{17, 42, 0};
+    frame.static_mesh_lod_error_pixels = 2.F;
+    auto const measure = [&](GeometryQuality rays, ReceiverSource expected, bool projected) {
+        view.draw(world.camera, frame);
+        auto const& lods = view.mesh_lods();
+        ASSERT_TRUE(lods.demand);
+        EXPECT_EQ(lods.demand->rays.quality, rays);
+        if (rays == GeometryQuality::Inactive)
+            EXPECT_FALSE(includes(view.frame_plan().pass(Stage::Visibility).reads, FrameProduct::RayScene));
+        auto const result = view.shadow_receiver(*frame.shadow_receiver);
+        ASSERT_TRUE(result && result->receiver);
+        ASSERT_EQ(result->receiver->entity, 1U);
+        EXPECT_EQ(result->light_entity, 90U + frame.shadow_receiver->light);
+        EXPECT_EQ(result->source, expected);
+        auto const& sample = result->sample;
+        EXPECT_EQ(bool(sample.flags & ProjectionAttempted), projected);
+        EXPECT_EQ(bool(sample.flags & ReceiverProjected), projected);
+        if (projected) {
+            EXPECT_EQ(sample.visibility, 1.F);
+            auto const pos = sample.position_m;
+            EXPECT_GT(pos.z - source_panel_z(pos.x, pos.y), .001);
+        }
+    };
+    static_cast<void>(test::publish(view, world, false));
+    measure(GeometryQuality::Inactive, ReceiverSource::Map, false);
+    static_cast<void>(test::publish(view, world, true));
+    frame.technique = Technique::RayTraced;
+    measure(GeometryQuality::ExactSource, ReceiverSource::Ray, true);
+    frame.shadow_receiver->light = 1;
+    measure(GeometryQuality::ExactSource, ReceiverSource::Ray, false);
+    frame.shadow_receiver->light = 0;
+    frame.match_camera_geometry = true;
+    measure(GeometryQuality::MatchedCamera, ReceiverSource::Ray, false);
+    frame.match_camera_geometry = false;
+    std::rotate(world.sections.begin(), world.sections.begin() + 1, world.sections.end());
+    static_cast<void>(test::publish(view, world, true));
+    measure(GeometryQuality::ExactSource, ReceiverSource::Ray, true);
+    world.sections.back().material.alpha_cutoff = .5F;
+    static_cast<void>(test::publish(view, world, true));
+    measure(GeometryQuality::ExactSource, ReceiverSource::Ray, false);
+    world.sections.back().material.alpha_cutoff = 0.F;
+    auto const original = world.sections.back().mesh;
+    auto       animated = std::make_shared<assets::MeshAsset>(*original);
+    animated->deformation_active = true;
+    world.sections.back().mesh = animated;
+    static_cast<void>(test::publish(view, world, true));
+    measure(GeometryQuality::ExactSource, ReceiverSource::Ray, false);
+    world.sections.back().mesh = original;
+    static_cast<void>(test::publish(view, world, true));
+    measure(GeometryQuality::ExactSource, ReceiverSource::Ray, true);
+    static_cast<void>(test::publish(view, world, false));
+    frame.technique = Technique::Hard;
+    measure(GeometryQuality::Inactive, ReceiverSource::Map, false);
 }
 
 TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {

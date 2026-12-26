@@ -23,6 +23,9 @@ struct FrameAvailability {
     // Publication preflight conservatively allows lights before scene evaluation.
     bool has_local_shadow_lights = true;
     bool has_shadow_casting_sun = true;
+    // Only a published split cut can link camera pages to an existing
+    // source. Preflight must not request rays for a map-only view.
+    bool has_receiver_sources = false;
     bool directional_shadow_cached = false;
     bool local_shadows_cached = false;
     bool probes_cached = false;

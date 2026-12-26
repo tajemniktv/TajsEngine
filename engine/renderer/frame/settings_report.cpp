@@ -311,6 +311,7 @@ void report_capabilities(FrameSettingsReport& report, FramePlan const& plan) {
              {"has_local_shadow_views", inputs.has_local_shadow_views},
              {"has_local_shadow_lights", inputs.has_local_shadow_lights},
              {"has_shadow_casting_sun", inputs.has_shadow_casting_sun},
+             {"has_receiver_sources", inputs.has_receiver_sources},
              {"has_view_layers", inputs.has_view_layers},
              {"has_nontriangles", inputs.has_nontriangles},
              {"has_medium_interfaces", inputs.has_medium_interfaces},

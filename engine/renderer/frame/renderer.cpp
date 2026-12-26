@@ -1425,6 +1425,7 @@ FrameAvailability Renderer::availability(Camera const& camera, FrameOptions cons
             .has_local_shadow_views = shadows_.has_local_views(),
             .has_local_shadow_lights = scene_.has_local_shadow_lights(),
             .has_shadow_casting_sun = shadows_.has_shadow_casting_sun(),
+            .has_receiver_sources = scene_.has_receiver_sources(),
             // Camera-dependent cascades qualify only after prepare_view.
             // Preflight must include the culling variant a camera move can require.
             .directional_shadow_cached = false,

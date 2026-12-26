@@ -89,7 +89,7 @@ void ParticleSurfaceHistory(uint3 thread : SV_DispatchThreadID)
     if (row >= count) return;
     int old_row = int(row) + previous_shift;
     bool match = old_row >= 0 && uint(old_row) < previous_count;
-    uint dst = row * 80u;
+    uint dst = row * 84u;
     [unroll]
     for (uint i = 0; i < 4u; ++i)
     {
@@ -101,4 +101,5 @@ void ParticleSurfaceHistory(uint3 thread : SV_DispatchThreadID)
     }
     // Here the low/high words carry the stable owner, not the spawn ordinal.
     output_rows.Store4(dst + 64u, uint4(head_low, head_high, uint(match), geometry_offset));
+    output_rows.Store(dst + 80u, 0xffffffffu);
 }

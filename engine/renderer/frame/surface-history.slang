@@ -15,6 +15,8 @@ public struct SurfaceInstance
     // Bit 31 requests convex receiver correction on separate camera pages.
     public uint has_previous;
     public uint geometry_offset;
+    // A separate opaque ray source in this publication, or 0xffffffff.
+    public uint ray_source;
 };
 
 public bool simplified_face(uint flags, uint primitive)

@@ -22,14 +22,24 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     const float4 geometry = geometric_normals.Load(pixel);
     const float3 normal = normalize(geometry.xyz);
     float3 world = surface_position(position.xy, depth, geometry);
+    uint projection_source = 0xffffffffu;
+    float3 projection_origin = world;
     if (proxy_receiver(position))
     {
         RasterSurface input;
         SurfaceDerivatives derivatives;
         bool front;
         float3 receiver;
-        if (reconstruct_visibility(position, input, derivatives, front, receiver))
+        if (reconstruct_visibility(position, input, derivatives, front, receiver, projection_source))
+        {
+            // The depth buffer reconstruction can drift laterally. Project
+            // from the raster triangle on the pixel ray, preserving the
+            // original shadow origin when projection is not applicable.
+            projection_origin = receiver;
             world += receiver - input.surface.world;
+        }
+        else
+            projection_source = 0xffffffffu;
     }
-    return directional_surface_visibility(world, normal, 1u, 0u, 1.0, float3(0.0), position.xy);
+    return directional_surface_visibility(world, normal, 1u, 0u, 1.0, float3(0.0), position.xy, projection_source, projection_origin);
 }

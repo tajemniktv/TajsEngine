@@ -37,6 +37,7 @@ struct GpuSurfaceInstance {
     std::array<std::uint32_t, 2U> entity_id;
     std::uint32_t                 has_previous;
     std::uint32_t                 geometry_offset = 0U;
+    std::uint32_t                 ray_source = ~0U;
 };
 
 // Owned by RenderResources and only touched on the render thread.

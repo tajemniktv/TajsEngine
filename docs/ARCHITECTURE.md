@@ -1539,10 +1539,12 @@ from page residency. A recovery changes draw layout and can require reassembly.
 
 Exact indexed geometry remains the default. Meeting a projected camera
 target with a reduced surface can still put a receiver behind its exact
-caster, even with every requested page resident. The
-[lighting route](../tests/native/renderer/indirect_route.cpp) compares such
-receivers with bounded source projections. That diagnostic needs a complete
-ray source and a unique intersection on the same placement.
+caster, even with every requested page resident. For a simplified camera
+page the geometry publication can identify a separate, exact, opaque ray
+source by placement and primitive. It requires a unique source row with
+the same transform. The history record carries this row index or a missing
+value and costs four additional bytes per placement row. This link never
+identifies a source triangle for a simplified face.
 
 Views sharing RenderResources on the render thread resolve immutable pages
 through a weak directory per canonical immutable source. Independently
@@ -1829,8 +1831,22 @@ of each camera page independently of the page's reported LOD. Directional
 map and software-ray shadows can lift the comparison point for these
 triangles when the three edges and vertex normals agree on local convex
 curvature. This estimates a smooth surface and cannot establish exact
-source correspondence. It leaves camera depth, materials and source
-geometry unchanged. Command overflow uses the finest resident cut. The CPU
+source correspondence.
+
+When that estimate leaves a simplified receiver in place, the primary
+directional light can query its linked source in a prepared ray scene.
+A shadowed map sample or a shadow ray blocked by that source triggers a
+search along the camera ray, one pixel's world width to each side. Only
+a unique, closer, compatible and light-facing intersection can move the
+shadow receiver. Ambiguous layers, unavailable sources and uncovered map
+retries retain the original result. A corrected receiver tests the full
+caster population again, including its own section. Camera depth, material
+evaluation and the requested cut stay unchanged. Local lights and views
+without a ray scene do not use this correction. A
+[receiver capture](../tests/native/renderer/indirect_route.cpp) keeps the
+original point and reports attempted projection and any applied anchor.
+
+Command overflow uses the finest resident cut. The CPU
 triangle estimate counts that cut, while GPU counts describe selection.
 Lens and error changes can replace selection metadata without replacing
 unchanged vertex or index buffers. Path Reference bypasses this hierarchy.

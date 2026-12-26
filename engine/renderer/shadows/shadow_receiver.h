@@ -14,7 +14,16 @@ struct ShadowReceiverRequest {
 };
 
 enum class ReceiverSelection : unsigned { NoContribution, Evaluated, Unlit, BackFacing, Suppressed, Disabled };
-enum ShadowEvidenceFlag : unsigned { MapAttempted = 1U, MapCovered = 2U, RayIssued = 4U, RayBlocked = 8U, DeferredMap = 16U };
+enum ShadowEvidenceFlag : unsigned {
+    MapAttempted = 1U,
+    MapCovered = 2U,
+    RayIssued = 4U,
+    RayBlocked = 8U,
+    DeferredMap = 16U,
+    ProjectionAttempted = 32U,
+    ReceiverProjected = 64U,
+    ProjectionAmbiguous = 128U
+};
 
 // The visibility and lighting passes write disjoint parts of one record.
 // Keep this layout in sync with diagnostics/shadow-receiver.slang.

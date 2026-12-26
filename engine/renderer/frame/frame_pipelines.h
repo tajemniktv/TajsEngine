@@ -154,6 +154,7 @@ private:
     LayoutSet<LayerKernels> layers_;
     LayerKernels            raster_layers_;
     LayoutSet<Pipeline>     primary_lighting_inline_, primary_visibility_, ray_visibility_, ray_ao_, ray_reflections_;
+    LayoutSet<Pipeline>     projected_ray_visibility_;
     [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame, bool counters) {
         if (counters && frame.ray_ambient_occlusion)
             return self.ray_ao_counters_;
@@ -175,12 +176,18 @@ private:
     [[nodiscard]] Pipeline& primary_lighting_pipeline(FramePlan const& plan, unsigned mask);
     [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {
         bool const receiver = frame.shadow_receiver.has_value();
-        if (resolves_map_visibility(frame))
-            return receiver ? self.receiver_resolved_map_visibility_ : self.resolved_map_visibility_;
+        bool const projected = frame.mesh_page_budget_kib && !frame.match_camera_geometry;
+        if (resolves_map_visibility(frame)) {
+            if (receiver)
+                return self.receiver_resolved_map_visibility_;
+            return projected ? self.projected_map_visibility_ : self.resolved_map_visibility_;
+        }
         if (uses_primary_visibility_pass(frame))
             return receiver ? self.receiver_primary_visibility_pipeline_
                             : self.primary_visibility_[frame.technique == Technique::RayTraced ? walk_index(frame) : 0U];
-        return receiver ? self.receiver_ray_visibility_ : self.ray_visibility_[walk_index(frame)];
+        if (receiver)
+            return self.receiver_ray_visibility_;
+        return (projected ? self.projected_ray_visibility_ : self.ray_visibility_)[walk_index(frame)];
     }
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, unsigned mask);
     [[nodiscard]] std::string stage_shader(Pipeline& pipeline) {
@@ -237,7 +244,7 @@ private:
     Pipeline                                material_resolve_, resolved_lighting_, compact_lighting_, visibility_material_;
     std::array<Pipeline, 16>                visibility_guides_;
     std::array<Variants, techniques.size()> tail_visibility_;
-    Pipeline                                receiver_ray_visibility_;
+    Pipeline                                receiver_ray_visibility_, projected_map_visibility_;
     Pipeline    receiver_primary_visibility_pipeline_, resolved_map_visibility_, receiver_resolved_map_visibility_;
     LightingSet receiver_visibility_lighting_;
 };

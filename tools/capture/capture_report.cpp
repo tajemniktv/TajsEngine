@@ -105,6 +105,19 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
                        occlusion.at(static_cast<unsigned>(result.ray_result)));
     if (tested && result.receiver && sample.request.light == 0 && (sample.flags & (MapAttempted | RayIssued))) {
         out << std::format(R"("geometric_normal": {}, "smooth_normal": {}, )", vector(sample.geometric), vector(sample.smooth_normal));
+        if (sample.flags & ProjectionAttempted) {
+            bool const applied = sample.flags & ReceiverProjected;
+            auto const status = applied ? "applied" : (sample.flags & ProjectionAmbiguous) ? "ambiguous" : "declined";
+            // Maps store the tested receiver before bias. Ray evidence
+            // records the exact origin passed to the tracer, including bias.
+            auto anchor = sample.origin_m;
+            if (ray) {
+                anchor.x -= sample.bias_m.x;
+                anchor.y -= sample.bias_m.y;
+                anchor.z -= sample.bias_m.z;
+            }
+            out << std::format(R"("source_projection": {{"status": "{}", "anchor_m": {}}}, )", status, applied ? vector(anchor) : "null");
+        }
         if (map && sample.comparison.w > 0) {
             out << std::format(
                 R"("primary_hard_tap": {{"bias_m": {}, "projected_depth": {}, "comparison_depth": {}, "stored_depth": {}}}, )",

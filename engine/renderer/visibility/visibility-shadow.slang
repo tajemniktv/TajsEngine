@@ -18,9 +18,10 @@ float ResolveMapVisibility(float4 pixel : SV_Position) : SV_Target
     SurfaceDerivatives derivatives;
     bool front_face;
     float3 shadow_position;
-    if (!reconstruct_visibility(pixel, input, derivatives, front_face, shadow_position))
+    uint projection_source;
+    if (!reconstruct_visibility(pixel, input, derivatives, front_face, shadow_position, projection_source))
         return 1.0;
     return directional_surface_visibility(shadow_position,
             material_geometric_normal(input.surface, front_face, derivatives), 0u, filter_mode, filter_scale,
-            material_vertex_normal(input.surface, front_face, derivatives), pixel.xy);
+            material_vertex_normal(input.surface, front_face, derivatives), pixel.xy, projection_source);
 }

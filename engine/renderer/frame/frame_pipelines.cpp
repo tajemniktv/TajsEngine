@@ -655,6 +655,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     map_resolve.pixel = material_shader("ResolveMapVisibility.dxil");
     create_pipeline(map_resolve, resolved_map_visibility_, "Create directional visibility resolve");
     create_receiver(map_resolve, receiver_resolved_map_visibility_, "ResolveMapVisibility.dxil");
+    map_resolve.pixel = material_shader("ResolveMapVisibility-projected.dxil");
+    create_pipeline(map_resolve, projected_map_visibility_, "Create projected directional visibility resolve");
     for (unsigned index = 0U; index < techniques.size(); ++index) {
         if (!techniques[index].shader_file) {
             continue;
@@ -668,6 +670,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             visibility_desc.DepthStencilState.DepthEnable = FALSE;
             visibility_desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
             layout_pipelines(visibility_desc, ray_visibility_, "RayVisibility", "Create ray visibility pipeline");
+            layout_pipelines(visibility_desc, projected_ray_visibility_, "RayVisibility-projected",
+                             "Create projected ray visibility pipeline");
             create_receiver(visibility_desc, receiver_ray_visibility_, techniques[index].shader_file);
         } else {
             create_tail(visibility_desc, tail_visibility_[index], "Create point and line visibility pipelines");

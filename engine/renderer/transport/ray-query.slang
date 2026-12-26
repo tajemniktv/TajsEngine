@@ -251,6 +251,9 @@ struct RayCandidate
     float distance;
     float2 barycentrics;
     bool front_face;
+    // The projection variant keeps the search bound fixed after a hit.
+    uint projection_hits;
+    float projection_distance;
 };
 
 public RaySegment ray_segment(float3 origin, float3 direction, float minimum, uint coverage_seed = 0u)
@@ -480,7 +483,8 @@ bool ray_intersects_triangle(RaySegment ray, uint index, uint geometry_layout, R
 }
 
 bool ray_visit_leaf(RaySegment ray, RayBvhNode node, uint instance_slot, uint geometry_layout, RayGpuMaterial material,
-        bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit, inout RayCandidate candidate)
+        bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit, inout RayCandidate candidate,
+        bool project = false)
 {
     bool hit = false;
     const uint end = node.left_or_first + (node.right_or_count & ~ray_leaf_flag);
@@ -489,6 +493,25 @@ bool ray_visit_leaf(RaySegment ray, RayBvhNode node, uint instance_slot, uint ge
         float distance;
         float2 barycentrics;
         bool front_face;
+        if (project)
+        {
+            // Only exact opaque placements enter this variant. Both sides
+            // count: a second layer or shared-edge hit is ambiguous.
+            ray_counter_add(3u);
+            if (ray_triangle_geometry(ray, ray_vertices(index, geometry_layout), candidate.distance, false, false,
+                    distance, barycentrics, front_face))
+            {
+                ray_counter_add(7u);
+                candidate.projection_hits++;
+                if (candidate.projection_hits > 1u)
+                    return true;
+                candidate.projection_distance = distance;
+                candidate.triangle = index;
+                candidate.front_face = front_face;
+                hit = true;
+            }
+            continue;
+        }
         if (ray_intersects_triangle(ray, index, geometry_layout, material, candidate.distance, shadow_query, optical_boundaries,
                 distance, barycentrics, front_face, visible_range))
         {
@@ -646,7 +669,7 @@ public RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layou
 // count selects threaded preorder. Wide layouts use a sibling mask per level.
 bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint instance_slot, uint geometry_layout,
         RayGpuMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
-        inout RayCandidate candidate)
+        inout RayCandidate candidate, bool project = false)
 {
 #if defined(TAJS_COMPRESSED8_PATH)
     // Binary fallback roots bypass this dispatcher.
@@ -754,9 +777,9 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
             continue;
         }
         if (ray_visit_leaf(ray, node, instance_slot, geometry_layout, material, shadow_query, optical_boundaries,
-                visible_range, any_hit, candidate))
+                visible_range, any_hit, candidate, project))
         {
-            if (any_hit)
+            if (any_hit || (project && candidate.projection_hits > 1u))
             {
                 return true;
             }
@@ -768,7 +791,7 @@ bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint i
 
 bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query,
         float2 visible_range, bool ignore_occluders,
-        inout RayCandidate candidate)
+        inout RayCandidate candidate, bool project = false)
 {
     const RayGpuMaterial material = ray_materials[instance_slot];
     const RayGpuInstance instance = ray_instances[instance_slot];
@@ -806,7 +829,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     {
         ray_counter_add(6u);
         return ray_walk_alternate(ray, instance.blas_root, root, instance_slot, geometry_layout, material, shadow_query,
-                optical_boundaries, visible_range, false, candidate);
+                optical_boundaries, visible_range, false, candidate, project);
     }
 
     RayWork stack[ray_stack_size];
@@ -833,12 +856,46 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
             continue;
         }
         if (ray_visit_leaf(ray, node, instance_slot, geometry_layout, material, shadow_query, optical_boundaries,
-                visible_range, false, candidate))
+                visible_range, false, candidate, project))
         {
+            if (project && candidate.projection_hits > 1u)
+                return true;
             hit = true;
         }
     }
     return hit;
+}
+
+// Test only one placement over the whole supplied segment. A nearest
+// query cannot distinguish an isolated hit from the first of two layers.
+public bool ray_project_source(uint source, float3 origin, float3 direction, float maximum,
+        out float distance, out float3 normal, out bool ambiguous)
+{
+    distance = 0.0;
+    normal = 0.0;
+    ambiguous = false;
+    if ((path_options.z & 1u) == 0u)
+        return false;
+    uint count, stride;
+    ray_instances.GetDimensions(count, stride);
+    if (source >= count)
+        return false;
+    ray_counter_add(0u);
+    RayCandidate candidate = {};
+    candidate.distance = maximum;
+    ray_walk_mesh(ray_segment(origin, direction, 0.0), source, false, false, false, false, float2(0.0), false,
+            candidate, true);
+    ambiguous = candidate.projection_hits > 1u;
+    if (candidate.projection_hits != 1u)
+        return false;
+    if (!candidate.front_face && ray_materials[source].emissive_sided.y == 0u)
+        return false;
+    const RayGpuInstance instance = ray_instances[source];
+    const RayTriangleVertices v = ray_vertices(candidate.triangle, instance.geometry_layout);
+    const float3 geometric = mul((float3x3) instance.world_to_local, cross(v.b - v.a, v.c - v.a));
+    normal = candidate.front_face ? geometric : -geometric;
+    distance = candidate.projection_distance;
+    return true;
 }
 
 bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query,

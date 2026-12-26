@@ -2535,4 +2535,21 @@ TEST(RendererFramePlan, ShadowMapsConsumeWinningTriangle) {
     verify_dependencies(mixed);
     EXPECT_TRUE(mixed.executes(Stage::OcclusionCulling));
     EXPECT_TRUE(includes(mixed.pass(Stage::Visibility).reads, Product::PrimitiveVisibility | Product::OcclusionVisibleInstances));
+
+    // A prepared source is optional. Only a linked receiver makes the
+    // map resolve a consumer of the published ray scene.
+    frame.mesh_page_budget_kib = 2048U;
+    EXPECT_FALSE(frame_publication(frame).ray_scene);
+    auto const reads_source = [&] {
+        auto const plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        EXPECT_FALSE(std::ranges::contains(plan.fallback_reasons(), FrameFallback::NonTriangleRayCoverage));
+        return includes(plan.pass(Stage::Visibility).reads, Product::RayScene);
+    };
+    world.ray_scene = RaySceneStatus::Populated;
+    EXPECT_FALSE(reads_source());
+    world.has_receiver_sources = true;
+    EXPECT_TRUE(reads_source());
+    world.ray_scene = RaySceneStatus::Unavailable;
+    EXPECT_FALSE(reads_source());
 }

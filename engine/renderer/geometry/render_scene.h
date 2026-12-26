@@ -173,6 +173,7 @@ public:
     [[nodiscard]] bool has_nontriangles() const { return nontriangles_.any(); }
     [[nodiscard]] NonTriangleTopologies nontriangle_topologies() const { return nontriangles_; }
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
+    [[nodiscard]] bool has_receiver_sources() const { return records_.has_receiver_sources(); }
     [[nodiscard]] bool has_back_transmission() const { return transport_.back != 0; }
     [[nodiscard]] bool has_medium_interfaces() const { return transport_.interfaces != 0; }
     [[nodiscard]] bool has_explicit_optical_interfaces() const { return transport_.explicit_optical_interfaces != 0; }

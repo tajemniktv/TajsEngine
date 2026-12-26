@@ -104,6 +104,7 @@ TEST(RendererParticleInstancesGpu, GeneratedBoundsAndSpawnHistory) {
             EXPECT_EQ(bounds[index].casts_shadows, unsigned(expected.casts_shadows));
             auto const& record = records[index];
             EXPECT_EQ(record.geometry_offset, 1234U);
+            EXPECT_EQ(record.ray_source, ~0U);
             EXPECT_EQ((std::uint64_t(record.entity_id[1]) << 32U) | record.entity_id[0], owner);
             auto const found = std::ranges::find(prior, expected.primitive, &scene::EvaluatedStaticMeshSection::primitive);
             // Same low ordinal bits after 2^32 spawns cannot restore history.

@@ -36,7 +36,8 @@ static_assert(sizeof(Parameters) == 96 && offsetof(Parameters, minimum) == 64 &&
 static_assert(sizeof(CullingBounds) == 32 && offsetof(CullingBounds, casts_shadows) == 24);
 static_assert(offsetof(InstanceData, normal_axes) == 36 && offsetof(InstanceData, origin) == 72 &&
               offsetof(InstanceData, color_opacity) == 88 && sizeof(InstanceData) % 4 == 0);
-static_assert(sizeof(GpuSurfaceInstance) == 80 && offsetof(GpuSurfaceInstance, geometry_offset) == 76);
+static_assert(sizeof(GpuSurfaceInstance) == 84 && offsetof(GpuSurfaceInstance, geometry_offset) == 76 &&
+              offsetof(GpuSurfaceInstance, ray_source) == 80);
 constexpr unsigned words = sizeof(Parameters) / sizeof(unsigned);
 constexpr auto     write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto     read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;

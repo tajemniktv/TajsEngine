@@ -975,8 +975,11 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
             auto receivers = geometry;
             if (uses_primary_visibility_pass(plan.effective))
                 receivers = Product::GeometricNormals | Product::SurfaceNormals;
-            else if (resolves_map_visibility(plan.effective))
+            else if (resolves_map_visibility(plan.effective)) {
                 receivers = Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene);
+                if (availability.has_receiver_sources && availability.ray_scene == RaySceneStatus::Populated)
+                    receivers = receivers | Product::RayScene;
+            }
             source = source | Product::DirectionalShadow | receivers;
         }
         schedule(plan, Stage::Visibility, source == Product::None ? source : source | Product::CameraDepth, Product::Visibility);
@@ -1411,7 +1414,9 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
         // The guide pass includes native point and line coverage even with a
         // software triangle primary. Secondary and visibility rays have no tail.
         for (auto stage : {Stage::Reference, Stage::Lighting, Stage::Visibility, Stage::Probes, Stage::Reflections, Stage::Occlusion})
-            if (includes(pass(stage).reads, Product::RayScene))
+            // The optional projection searches only the linked triangle
+            // mesh. The map still tests all of its native casters.
+            if (includes(pass(stage).reads, Product::RayScene) && !(stage == Stage::Visibility && resolves_map_visibility(effective)))
                 add(NonTriangleRayCoverage);
     }
     if (!integrates_paths() && (pass(Stage::Lighting).required || pass(Stage::Probes).required || pass(Stage::Reflections).required)) {

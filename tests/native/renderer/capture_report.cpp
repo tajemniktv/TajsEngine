@@ -91,6 +91,43 @@ TEST(RendererCaptureReport, SourceContractsGroupPlacementsAndExposeUnsupportedQu
     EXPECT_NE(sources.at(0).at("limitation"), "");
 }
 
+TEST(RendererCaptureReport, ShadowReceiverKeepsOriginalAndProjectedPositions) {
+    using namespace tajs;
+    using namespace renderer;
+    capture::CaptureReport report{.width = 16, .height = 16};
+    auto&                  frame = report.scenes.emplace_back().captures.emplace_back();
+    auto&                  result = frame.shadow_receiver.emplace();
+    result.receiver = ShadowParticipant{1, 0, 7, 0};
+    result.sample.request = {8, 8, 0};
+    result.sample.selection = ReceiverSelection::Evaluated;
+    result.sample.position_m = {1.F, 2.F, 3.F};
+    result.sample.bias_m = {.125F, -.25F, .5F};
+    auto const snapshot = [&] {
+        std::ostringstream stream;
+        capture::write_capture_report(stream, report);
+        auto const data = document_json::Json::parse(stream.str());
+        return data.at("scenes").at(0).at("captures").at(0).at("shadow_receiver");
+    };
+    for (bool ray : {false, true}) {
+        frame.plan = make_frame_plan(FrameOptions{.technique = ray ? Technique::RayTraced : Technique::Hard}, {.has_instances = true});
+        result.source = ray ? ReceiverSource::Ray : ReceiverSource::Map;
+        result.sample.flags = (ray ? unsigned(RayIssued) : MapAttempted | MapCovered) | ProjectionAttempted | ReceiverProjected;
+        result.sample.origin_m = ray ? DirectX::XMFLOAT3{4.125F, 4.75F, 6.5F} : DirectX::XMFLOAT3{4.F, 5.F, 6.F};
+        auto const sample = snapshot();
+        EXPECT_EQ(sample.at("position_m"), (document_json::Json{1, 2, 3}));
+        EXPECT_EQ(sample.at("source_projection").at("status"), "applied");
+        EXPECT_EQ(sample.at("source_projection").at("anchor_m"), (document_json::Json{4, 5, 6}));
+        if (ray)
+            EXPECT_EQ(sample.at("ray").at("origin_m"), (document_json::Json{4.125, 4.75, 6.5}));
+        result.sample.flags &= ~ReceiverProjected;
+        EXPECT_EQ(snapshot().at("source_projection").at("status"), "declined");
+        result.sample.flags |= ProjectionAmbiguous;
+        auto const ambiguous = snapshot();
+        EXPECT_EQ(ambiguous.at("source_projection").at("status"), "ambiguous");
+        EXPECT_TRUE(ambiguous.at("source_projection").at("anchor_m").is_null());
+    }
+}
+
 TEST(RendererCaptureReport, DeferredMapHasNoVisibilitySource) {
     using namespace tajs;
     using namespace renderer;
@@ -109,6 +146,7 @@ TEST(RendererCaptureReport, DeferredMapHasNoVisibilitySource) {
     auto const  data = document_json::Json::parse(stream.str());
     auto const& sample = data.at("scenes").at(0).at("captures").at(0).at("shadow_receiver");
     EXPECT_EQ(sample.at("source"), "suppressed");
+    EXPECT_FALSE(sample.contains("source_projection"));
     EXPECT_EQ(sample.at("fallback"), "deferred_map");
     EXPECT_EQ(sample.at("map_weight"), 0.F);
     EXPECT_EQ(sample.at("ray_weight"), 0.F);

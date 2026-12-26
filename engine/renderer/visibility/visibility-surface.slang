@@ -128,8 +128,9 @@ float3 curved_receiver(Surface a, Surface b, Surface c, Surface p, float3 weight
 }
 
 public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
-        out SurfaceDerivatives derivatives, out bool front_face, out float3 shadow_position)
+        out SurfaceDerivatives derivatives, out bool front_face, out float3 shadow_position, out uint projection_source)
 {
+    projection_source = 0xffffffffu;
     shadow_position = 0;
     input = {};
     derivatives = {};
@@ -195,6 +196,10 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     input.surface.uv = a.uv + uv_b * weight.y + uv_c * weight.z;
     input.surface.normal = a.normal * weight.x + b.normal * weight.y + c.normal * weight.z;
     shadow_position = needs_receiver_correction(history.has_previous, primitive) ? curved_receiver(a, b, c, input.surface, weight) : input.surface.world;
+    // Never stack corrections. Preserve the existing convex estimate
+    // and leave triangles with exact correspondence untouched.
+    if (needs_receiver_correction(history.has_previous, primitive) && all(shadow_position == input.surface.world))
+        projection_source = history.ray_source;
     input.surface.tangent = a.tangent * weight.x + b.tangent * weight.y + c.tangent * weight.z;
     input.surface.color_opacity = a.color_opacity * weight.x + b.color_opacity * weight.y + c.color_opacity * weight.z;
     input.surface.vertex_color = a.vertex_color * weight.x + b.vertex_color * weight.y + c.vertex_color * weight.z;
@@ -230,5 +235,6 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
         out SurfaceDerivatives derivatives, out bool front_face)
 {
     float3 unused;
-    return reconstruct_visibility(pixel, input, derivatives, front_face, unused);
+    uint source;
+    return reconstruct_visibility(pixel, input, derivatives, front_face, unused, source);
 }

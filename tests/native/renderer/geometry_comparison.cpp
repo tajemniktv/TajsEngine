@@ -3798,6 +3798,19 @@ TEST(RendererGeometryRecords, PlacementSurvivesPageExpansionAndReordering) {
     std::ranges::reverse(world.sections);
     auto expanded = records.stage(world.sections);
     ASSERT_EQ(expanded.rows().size(), 6U);
+    // Rows from a different primitive or foliage owner are not this
+    // receiver's source, even when the mesh and entity are shared.
+    EXPECT_EQ(expanded.rows()[0].ray_source, 5U);
+    EXPECT_EQ(expanded.rows()[1].ray_source, 5U);
+    auto ambiguous = world.sections;
+    ambiguous.push_back(world.sections.back());
+    EXPECT_EQ(expanded.stage(ambiguous).rows()[0].ray_source, ~0U);
+    ambiguous.pop_back();
+    ambiguous.back().readers.rays = false;
+    EXPECT_EQ(expanded.stage(ambiguous).rows()[0].ray_source, ~0U);
+    std::ranges::rotate(ambiguous, ambiguous.end() - 1);
+    ambiguous.front().readers.rays = true;
+    EXPECT_EQ(expanded.stage(ambiguous).rows()[1].ray_source, 0U);
     for (auto i : {0U, 1U, 5U}) {
         EXPECT_EQ(expanded.rows()[i].placement, initial[0].placement);
         EXPECT_EQ(expanded.rows()[i].section, initial[0].section);
