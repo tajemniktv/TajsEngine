@@ -54,7 +54,8 @@ TEST(EditorInputDesktop, ViewportTimelineCalibratesQueueAndRejectsMismatchedSamp
     EXPECT_DOUBLE_EQ(result->window(2, 1).begin, 4.);
     EXPECT_DOUBLE_EQ(result->window(2, 1).end, 10.);
     view->page = editor::DiagnosticsPage::Timeline;
-    platform::Window  window(nullptr);
+    platform::Window window(nullptr);
+    window.set_quit_on_destroy(false);
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 900.F);
     workspace.bind_diagnostics(view);

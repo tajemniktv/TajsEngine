@@ -16,10 +16,18 @@
 #include <stdexcept>
 #include <vector>
 
+namespace {
+// The test runner owns the message loop. A fixture posting WM_QUIT would
+// stop the next desktop test from servicing its automation requests.
+struct TestWindow final : tajs::platform::Window {
+    TestWindow() : Window(nullptr) { set_quit_on_destroy(false); }
+};
+} // namespace
+
 TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion) {
     using namespace tajs;
 
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     auto              level = std::make_shared<editor::SceneDocumentViewState>();
     level->terrain_sculpt = true;
@@ -60,7 +68,7 @@ TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion)
 
 TEST(EditorInputDesktop, TerrainControlsScrollInCompactDocument) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     auto              level = std::make_shared<editor::SceneDocumentViewState>();
     level->terrain_sculpt = true;
@@ -98,7 +106,7 @@ TEST(EditorInputDesktop, TerrainControlsScrollInCompactDocument) {
 
 TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
     auto const diagnostics = std::make_shared<editor::DiagnosticsView>();
@@ -264,7 +272,7 @@ TEST(EditorInputDesktop, GpuDiagnosticsSeparateTimedStagesFromShaderWork) {
 
 TEST(EditorInputDesktop, GpuDiagnosticsGroupDisjointIntervalsAndPreserveSelection) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 900.F);
     auto const view = std::make_shared<editor::DiagnosticsView>();
@@ -365,7 +373,7 @@ TEST(EditorInputDesktop, GpuDiagnosticsGroupDisjointIntervalsAndPreserveSelectio
 
 TEST(EditorInputDesktop, ViewportIntervalSeparatesPresentationAndOverlappingWaits) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
     auto view = std::make_shared<editor::DiagnosticsView>();
@@ -428,7 +436,7 @@ TEST(EditorInputDesktop, ViewportIntervalSeparatesPresentationAndOverlappingWait
 
 TEST(EditorInputDesktop, CpuDiagnosticsCountNestedWaitOnlyOncePerThread) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
     auto view = std::make_shared<editor::DiagnosticsView>();
@@ -454,7 +462,7 @@ TEST(EditorInputDesktop, CpuDiagnosticsCountNestedWaitOnlyOncePerThread) {
 
 TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
     workspace.set_document_tabs({{.view = 1,
@@ -537,7 +545,7 @@ TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
 
 TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
     auto const level = std::make_shared<editor::SceneDocumentViewState>();
@@ -637,7 +645,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
 
 TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(1280.F, 720.F);
     auto const draft = editor::Workspace::create_preferences_view({}, [] {});
@@ -662,7 +670,7 @@ TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {
 
 TEST(EditorInputDesktop, ImportOffersSourceAndDestinationWithoutStorageChoices) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(960.F, 640.F);
     workspace.show_import({}, {}, {});
@@ -681,7 +689,7 @@ TEST(EditorInputDesktop, ImportOffersSourceAndDestinationWithoutStorageChoices) 
 
 TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(390.F, 520.F);
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
@@ -744,7 +752,7 @@ TEST(EditorInputDesktop, NarrowDetachedSettingsSearchBothScopes) {
 
 TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResize) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(390.F, 520.F);
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
@@ -842,7 +850,7 @@ TEST(EditorInputDesktop, RenderSettingsRetainInactiveChoicesAcrossFiltersAndResi
 
 TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallbacks) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.resize(980.F, 800.F);
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
@@ -909,7 +917,7 @@ TEST(EditorInputDesktop, QualityPreviewUsesThePublishedLayoutAndExplainsFallback
 
 TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsReachable) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     auto const reveal = [&](std::string_view id) {
@@ -965,7 +973,7 @@ TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsRea
 
 TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
     using namespace tajs;
-    platform::Window  window(nullptr);
+    TestWindow        window;
     editor::Workspace workspace(window);
     auto              level = std::make_shared<editor::SceneDocumentViewState>();
     workspace.set_document_tabs({{.view = 1,
@@ -1022,7 +1030,7 @@ TEST(EditorInputDesktop, CullingSnapshotBounds) {
 
 TEST(EditorInputDesktop, GeometryKeysKeepPressModifiers) {
     using namespace tajs;
-    platform::Window window(nullptr);
+    TestWindow window;
     window.focus_scene();
     struct ThreadKeyboard {
         BYTE keys[256]{};
@@ -1064,7 +1072,7 @@ TEST(EditorInputDesktop, GeometryKeysKeepPressModifiers) {
 
 TEST(EditorInputDesktop, GeometryViewShortcuts) {
     using namespace tajs;
-    platform::Window                      window(nullptr);
+    TestWindow                            window;
     std::vector<editor::WorkspaceCommand> commands;
     editor::Workspace                     workspace(window);
     workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
@@ -1104,7 +1112,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
 
 TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
     using namespace tajs;
-    platform::Window                      window(nullptr);
+    TestWindow                            window;
     std::vector<editor::WorkspaceCommand> commands;
     editor::Workspace                     workspace(window);
     workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
@@ -1129,7 +1137,7 @@ TEST(EditorInputDesktop, GeometryFixturesLaunchWithoutScene) {
 
 TEST(EditorInputDesktop, HistoryReviewKeepsItsScopeWhenTheWorkspaceChanges) {
     using namespace tajs;
-    platform::Window                      window(nullptr);
+    TestWindow                            window;
     std::vector<editor::WorkspaceCommand> commands;
     editor::Workspace                     workspace(window);
     workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
@@ -1210,7 +1218,7 @@ TEST(EditorInputDesktop, HistoryReviewKeepsItsScopeWhenTheWorkspaceChanges) {
 
 TEST(EditorInputDesktop, AppearancePreviewRevertSaveFailureAndMultiHostSync) {
     using namespace tajs;
-    platform::Window          main_win(nullptr), secondary_win(nullptr);
+    TestWindow                main_win, secondary_win;
     editor::Workspace         main_host(main_win), secondary_host(secondary_win);
     editor::EditorPreferences applied{};
     bool                      fail_save = true;
