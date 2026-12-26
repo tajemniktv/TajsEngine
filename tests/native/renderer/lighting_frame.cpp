@@ -338,7 +338,8 @@ struct Timing {
     std::uint64_t                                  peak = 0, local = 0, waits = 0;
     unsigned                                       histories = 0, invalidations = 0, predictions = 0;
     std::uint64_t                                  probes = 0, slots = 0, selected = 0, deferred = 0, missing = 0, redraws = 0;
-    std::uint64_t                                  requested = 0, resident = 0, loads = 0, staging = 0, reduced = 0;
+    std::uint64_t                                  requested = 0, resident = 0, loads = 0, staging = 0, budget_frames = 0;
+    std::uint64_t                                  unmet = 0, recovered = 0, recovery_bytes = 0;
     std::uint64_t probe_updates = 0, updated_pages = 0, over_budget = 0, invalid = 0, pending = 0, ready = 0;
     std::uint64_t directional_bytes = 0;
     unsigned      resident_pages = 0;
@@ -391,14 +392,17 @@ struct Timing {
         resident += pages.resident;
         loads += pages.loads;
         staging += pages.staging_bytes;
-        reduced += pages.fallback == MeshPageFallback::DetailBudget;
+        budget_frames += pages.fallback == MeshPageFallback::DetailBudget;
+        unmet += pages.unmet_pages;
+        recovered += pages.routing.recovered;
+        recovery_bytes += pages.recovery_growth_bytes;
     }
 
     void report(std::string const& tag, Mode mode, graphics::GpuMemorySnapshot const& memory, std::uint64_t resets) const {
         using test::percentile;
         require(requested && peak, "No page requests or tracked device allocations");
         if (mode == Mode::Pressure || mode == Mode::NoRays) {
-            require(reduced && resident < requested && deferred && missing == deferred,
+            require(budget_frames && resident < requested && (unmet || recovered) && deferred && missing == deferred,
                     "Budget pressure must exercise detail and shadow fallback");
         } else {
             require(!missing && requested == resident, "Unexpected page or shadow coverage loss");
@@ -417,16 +421,17 @@ struct Timing {
             percentile(record, .5), percentile(wait, .5), percentile(wait, .95), waits, peak, local ? std::to_string(local) : "na",
             memory.total.peak_allocated_bytes, memory.total.unmeasured_allocations);
         std::cout << std::format(
-            "{} totals resident={} requested={} loads={} staging_B={} detail_budget_frames={} selected={} deferred={} "
-            "missing={} directional_redraws={} probe_rays={} glossy_slots={} taa_reused={} lighting_invalidations={} fsr_resets={} predicted={}\n",
-            tag, resident, requested, loads, staging, reduced, selected, deferred, missing, redraws, probes, slots, histories,
-            invalidations, resets, predictions);
+            "{} totals resident={} requested={} loads={} staging_B={} detail_budget_frames={} unmet={} recovered={} recovery_growth_B={} "
+            "selected={} deferred={} missing={} directional_redraws={} probe_rays={} glossy_slots={} taa_reused={} "
+            "lighting_invalidations={} fsr_resets={} predicted={}\n",
+            tag, resident, requested, loads, staging, budget_frames, unmet, recovered, recovery_bytes, selected, deferred, missing, redraws,
+            probes, slots, histories, invalidations, resets, predictions);
         std::cout << std::format(
             "{} shadows local_resident_peak_pages={} local_updated_pages={} over_budget_views={} directional_invalid_sum={} "
             "directional_pending_sum={} directional_ready_sum={} directional_peak_B={} probe_updates={} detail_fallback={} "
             "local_shadow_fallback={}\n",
             tag, resident_pages, updated_pages, over_budget, invalid, pending, ready, directional_bytes, probe_updates,
-            reduced ? "detail_budget" : "none", missing ? "update_budget_missing" : "none");
+            budget_frames ? "detail_budget" : "none", missing ? "update_budget_missing" : "none");
         std::cout << tag << " pass_median_ms_with_execution_count";
         for (std::size_t i = 0; i < stages.size(); ++i) {
             if (!passes[i].empty()) {

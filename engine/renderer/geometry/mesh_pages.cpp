@@ -686,29 +686,30 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             local_box.min = page.bounds.min;
             local_box.max = page.bounds.max;
             auto const current = scene::mesh_bounds(local_box, transform);
-            proxy.bounds = turn_bounds(current, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
-            if (in_view(proxy.bounds, view_projection)) {
-                double scale;
-                if (gpu) {
-                    // Use the nearest expanded corner just like the GPU cut.
-                    // Defer the shared placement scale until every instance
-                    // has contributed, including those outside this view.
-                    auto const projection = [&](auto const& box) -> double {
-                        auto const nearest =
-                            XMVectorSelect(XMLoadFloat3(&box.max), XMLoadFloat3(&box.min), XMVectorGreaterOrEqual(forward, XMVectorZero()));
-                        float const z = XMVectorGetX(XMVector3Dot(nearest, forward)) + XMVectorGetW(forward);
-                        return z <= camera.near_distance_m                                      ? std::numeric_limits<double>::infinity()
-                               : camera.projection_kind == scene::CameraProjection::Perspective ? 1. / z
-                                                                                                : 1.;
-                    };
-                    scale = projection(proxy.bounds);
-                    if (turn_radians <= 0 || in_view(current, view_projection))
-                        entry.demand[i].current = std::max(entry.demand[i].current, projection(current));
-                } else {
-                    scale = mesh_projected_error(proxy, camera, width, height, 1.F, turn_radians);
+            auto const window = turn_bounds(current, camera, turn_radians, turn_radians > 0 ? MeshLodWindow::translation_m : 0.F);
+            if (!in_view(window, view_projection))
+                continue;
+            auto const projection = [&](scene::Bounds const& box, float turn) {
+                if (!gpu) {
+                    proxy.bounds = box;
+                    return mesh_projected_error(proxy, camera, width, height, 1.F, turn);
                 }
-                entry.demand[i].window = std::max(entry.demand[i].window, scale);
-            }
+                // Use the nearest corner just like the GPU cut. Defer the
+                // shared placement scale until every instance has contributed.
+                auto const nearest =
+                    XMVectorSelect(XMLoadFloat3(&box.max), XMLoadFloat3(&box.min), XMVectorGreaterOrEqual(forward, XMVectorZero()));
+                float const z = XMVectorGetX(XMVector3Dot(nearest, forward)) + XMVectorGetW(forward);
+                return z <= camera.near_distance_m                                      ? std::numeric_limits<double>::infinity()
+                       : camera.projection_kind == scene::CameraProjection::Perspective ? 1. / z
+                                                                                        : 1.;
+            };
+            // Both page providers need actual view demand. Speculative turn
+            // coverage alone must neither trigger recovery nor report a miss.
+            auto&      demand = entry.demand[i];
+            auto const scale = projection(window, turn_radians);
+            demand.window = std::max(demand.window, scale);
+            if (turn_radians <= 0 || in_view(current, view_projection))
+                demand.current = std::max(demand.current, turn_radians <= 0 ? scale : projection(current, 0.F));
         }
     }
     std::erase_if(entries_, [](auto const& pair) { return !pair.second.seen; });
@@ -724,13 +725,23 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         bool         current;
         bool         was_partial = false;
     };
-    auto const error_pixels = [](Entry const& entry, std::size_t i, std::uint8_t level) {
+    auto const error_pixels = [](assets::MeshPage const& page, std::uint8_t level, double scale) {
         if (!level) {
             return 0.;
         }
-        auto const scale = entry.demand[i].window;
         // Even a zero-metric reduction must be exact at a near-plane crossing.
-        return std::isfinite(scale) ? scale * entry.hierarchy->pages[i].error(level) : scale;
+        return std::isfinite(scale) ? scale * page.error(level) : scale;
+    };
+    auto const misses_current = [&](Request const& request) {
+        auto const& entry = *request.entry;
+        auto const  level = entry.selected[request.page];
+        if (!request.current || level == request.desired)
+            return false;
+        // A fixed page can miss the finer turn request and still meet
+        // the current target at an intermediate level. GPU feedback
+        // already describes the required cut.
+        auto const& page = entry.hierarchy->pages[request.page];
+        return level == page.fallback_level() || error_pixels(page, level, entry.demand[request.page].current) > threshold;
     };
     // Completed records already contain the desired level and projected
     // error. Merge instances of one source by maximum error, then admit in
@@ -783,7 +794,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             std::uint8_t desired = 0;
             while (desired < pinned) {
                 auto const next = static_cast<std::uint8_t>(desired + 1U);
-                auto const error = error_pixels(*entry, i, next);
+                auto const error = error_pixels(page, next, entry->demand[i].window);
                 if (error > threshold) {
                     break;
                 }
@@ -796,10 +807,10 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             if (desired < pinned) {
                 // A close page in the speculative turn window cannot evict
                 // detail needed by a visible placement, even on a shared mesh.
-                auto const scale = entry->demand[i].current;
-                auto const error = std::isfinite(scale) ? scale * page.error(pinned) : scale;
+                auto const error = error_pixels(page, pinned, entry->demand[i].current);
                 bool const current = error > threshold;
-                auto const priority = (current ? error : error_pixels(*entry, i, pinned)) / (entry->resident[i] < pinned ? .85 : 1.);
+                auto const priority =
+                    (current ? error : error_pixels(page, pinned, entry->demand[i].window)) / (entry->resident[i] < pinned ? .85 : 1.);
                 requests.push_back({entry, i, desired, priority, current});
             }
         }
@@ -885,7 +896,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     // never an extra draw layered on top of a degraded page. Equal page
     // products can belong to distinct immutable raster meshes, so price each
     // actual stream once even when many placements share the forest.
-    if (resources && options.gpu_geometry && options.recover_mesh_detail && stats.fallback == MeshPageFallback::DetailBudget) {
+    if (resources && options.recover_mesh_detail && stats.fallback == MeshPageFallback::DetailBudget) {
         struct Recovery {
             std::size_t                                  refund = 0, growth = 0;
             std::unordered_set<assets::MeshAsset const*> streams;
@@ -894,8 +905,16 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         std::vector<Entry*>                  priority;
         for (auto const& request : requests) {
             auto* entry = request.entry;
-            if (request.current && entry->selected[request.page] != request.desired && candidates.try_emplace(entry).second)
+            if (misses_current(request) && candidates.try_emplace(entry).second)
                 priority.push_back(entry);
+        }
+        // Fixed map casters require source VB + IB on this publication, even
+        // on a cold view. A rigid ray scene alone supplies neither stream.
+        std::unordered_set<assets::MeshAsset const*> source_casters;
+        if (!priority.empty() && status.demand && status.demand->shadows.quality == GeometryQuality::ExactSource) {
+            for (auto const& row : world.sections)
+                if (row.map_caster())
+                    source_casters.insert(row.mesh.get());
         }
         for (auto const& [entry, index] : placements) {
             auto found = candidates.find(entry);
@@ -903,7 +922,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
                 continue;
             auto&       candidate = found->second;
             auto const& mesh = *world.sections[index].mesh;
-            if (candidate.growth > budget || !candidate.streams.insert(&mesh).second)
+            if (candidate.growth > budget || source_casters.contains(&mesh) || !candidate.streams.insert(&mesh).second)
                 continue;
             auto const live = resources->find_mesh(mesh);
             if (live && live->vertices && live->indices)
@@ -1074,7 +1093,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         auto const  level = entry.selected[request.page];
         if ((resources && !entry.published) || level == page.fallback_level()) {
             ++stats.over_budget;
-            if (request.current && entry.published)
+            if (request.current && (!resources || entry.published))
                 ++stats.unmet_pages;
             continue;
         }
@@ -1083,7 +1102,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         stats.partial_pages += partial;
         stats.loads += entry.resident[request.page] != level || partial != request.was_partial;
         stats.degraded += level != request.desired || partial;
-        if (request.current && (level != request.desired || partial))
+        if (partial ? request.current : misses_current(request))
             ++stats.unmet_pages;
         ++stats.resident;
     }
@@ -1121,7 +1140,8 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
             if (!entry->hierarchy->pages[i].reductions.empty()) {
                 ++stats.level_counts.at(level);
                 entry->level = std::max(entry->level, static_cast<unsigned>(level));
-                status.maximum_error_pixels = std::max(status.maximum_error_pixels, error_pixels(*entry, i, level));
+                status.maximum_error_pixels =
+                    std::max(status.maximum_error_pixels, error_pixels(entry->hierarchy->pages[i], level, entry->demand[i].window));
             }
         }
         if (!resources && uses_mesh_clusters(options) && assets::static_mesh_candidate(*entry->assembled)) {
@@ -1171,7 +1191,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     for (auto const& [source, i] : placements) {
         auto const& entry = *source;
         auto const& section = world.sections[i];
-        if (entry.gpu_geometry) {
+        if (resources) {
             if (entry.published)
                 ++stats.routing.paged;
             else if (entry.recover)

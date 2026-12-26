@@ -2052,6 +2052,23 @@ TEST(RendererGeometryComparisonGpu, VisiblePagesOutrankTurnPrefetch) {
     auto const requests = pinned.status.paging.requested;
     ASSERT_GT(requests, 1U);
     ASSERT_EQ(requests, pinned.choices.at(1).pages->size());
+    {
+        SCOPED_TRACE("fixed pages distinguish the current view from speculative turns");
+        auto fixed = frame;
+        fixed.gpu_geometry = false;
+        MeshLodCache fixed_cache(&resources);
+        auto const   visible = fixed_cache.select(world, world.camera, width, height, fixed);
+        auto const   window = fixed_cache.select(world, world.camera, width, height, fixed, {}, MeshLodWindow::turn_radians);
+        EXPECT_GT(window.status.paging.requested, visible.status.paging.requested);
+        EXPECT_GT(visible.status.paging.unmet_pages, 0U);
+        EXPECT_EQ(window.status.paging.unmet_pages, visible.status.paging.unmet_pages);
+        auto const maps =
+            fixed_cache.select(world, world.camera, width, height, fixed, {}, MeshLodWindow::turn_radians, false, {.shadow_maps = true});
+        EXPECT_TRUE(maps.choices.at(0).pages);
+        EXPECT_FALSE(maps.choices.at(1).pages);
+        EXPECT_EQ(maps.status.paging.routing.recovered, 1U);
+        EXPECT_EQ(maps.status.paging.unmet_pages, 0U);
+    }
     frame.mesh_page_budget_kib = static_cast<unsigned>((pinned.status.paging.requested_bytes / requests + 1023) / 1024);
     auto const turn = cache.select(world, world.camera, width, height, frame, {}, MeshLodWindow::turn_radians);
     ASSERT_GT(turn.status.paging.requested, requests);
@@ -3150,6 +3167,61 @@ TEST(RendererGeometryComparisonGpu, CameraPagePressureRecoversExactSourceWhenItF
         EXPECT_TRUE(view.capture_visibility().depth == exact.depth);
         EXPECT_TRUE(view.capture_source_hits() == exact.hits);
     };
+
+    {
+        SCOPED_TRACE("fixed pages reuse raster backing and distinguish ray-only demand");
+        auto fixed = frame;
+        fixed.gpu_geometry = false;
+        RenderResources resources(device);
+        MeshLodCache    cache(&resources);
+        auto            caster = world;
+        caster.sections.front().casts_shadows = true;
+        auto const rays = cache.select(caster, world.camera, 512, 256, fixed, {}, 0.F, false, {.rays = true});
+        ASSERT_TRUE(rays.choices.front().pages);
+        EXPECT_EQ(rays.status.paging.fallback, MeshPageFallback::DetailBudget);
+        EXPECT_GT(rays.status.paging.unmet_pages, 0U);
+        EXPECT_EQ(rays.status.paging.routing.recovered, 0U);
+        EXPECT_EQ(rays.status.paging.routing.paged, 1U);
+        EXPECT_FALSE(resources.find_mesh(mesh));
+        auto const unlit = cache.select(world, world.camera, 512, 256, fixed, {}, 0.F, false, {.shadow_maps = true});
+        EXPECT_TRUE(unlit.choices.front().pages);
+        EXPECT_GT(unlit.status.paging.unmet_pages, 0U);
+        EXPECT_EQ(unlit.status.paging.routing.recovered, 0U);
+        auto& light = caster.lights.emplace_back();
+        light.entity = 40;
+        light.kind = scene::LightKind::Point;
+        light.position = {4, 2, -6};
+        light.properties.range = 32;
+        light.properties.intensity = 120;
+        light.properties.shadows = true;
+        auto maps = fixed;
+        maps.output = Output::Lighting;
+        maps.direct_diffuse = true;
+        maps.technique = Technique::Hard;
+        Renderer cold_map(device, test::shader_assets());
+        cold_map.resize(512, 256);
+        EXPECT_EQ(cold_map.set_capture_world(caster, {&maps, 1}).mesh_uploads, 1U);
+        cold_map.draw(world.camera, maps);
+        ASSERT_TRUE(cold_map.frame_plan().executes(Stage::LocalShadows));
+        auto const& paging = cold_map.mesh_lods().paging;
+        EXPECT_EQ(paging.fallback, MeshPageFallback::DetailBudget);
+        EXPECT_EQ(paging.routing.recovered, 1U);
+        EXPECT_EQ(paging.recovery_growth_bytes, 0U);
+        EXPECT_EQ(paging.unmet_pages, 0U);
+        EXPECT_EQ(paging.resident, 0U);
+        EXPECT_GT(paging.over_budget, 0U);
+        EXPECT_TRUE(cold_map.capture_source_hits() == exact.hits);
+        EXPECT_EQ(warm.set_capture_world(world, {&fixed, 1}).mesh_uploads, 0U);
+        warm.draw(world.camera, fixed);
+        ASSERT_NO_FATAL_FAILURE(expect_exact(warm, 0U, 0U));
+        fixed.recover_mesh_detail = false;
+        warm.draw(world.camera, fixed);
+        EXPECT_GT(warm.mesh_lods().paging.unmet_pages, 0U);
+        EXPECT_NE(warm.capture_visibility().depth, exact.depth);
+        fixed.recover_mesh_detail = true;
+        warm.draw(world.camera, fixed);
+        ASSERT_NO_FATAL_FAILURE(expect_exact(warm, 0U, 0U));
+    }
 
     {
         SCOPED_TRACE("shared placements and independently loaded identical streams");

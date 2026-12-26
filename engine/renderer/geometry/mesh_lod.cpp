@@ -445,7 +445,9 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
         auto const& section = world.sections[index];
         if (result.choices[index].mesh)
             continue;
-        if (!mesh_lod_candidate(section, resources_ && options.gpu_geometry ? &status.paging.routing : nullptr)) {
+        auto* routing =
+            resources_ && (options.gpu_geometry || demand.provider == GeometryProvider::FixedPages) ? &status.paging.routing : nullptr;
+        if (!mesh_lod_candidate(section, routing)) {
             continue;
         }
         ++status.eligible_sections;
@@ -458,6 +460,10 @@ MeshLodSelection MeshLodCache::select(scene::RenderWorldSnapshot const& world, s
             status.rendered_triangles += section.mesh->indices.size() / 3;
             continue;
         }
+        // The interactive source set fits outright. It bypassed page
+        // selection, so count each exact placement here without recovery.
+        if (routing && status.paging.fully_resident)
+            ++routing->no_reduction;
         auto& entry = entries_[section.mesh.get()];
         candidates.push_back(index);
         if (!entry.seen && !entry.generated && !status.paging.fully_resident && (fixed || options.static_mesh_lod_error_pixels > 0))

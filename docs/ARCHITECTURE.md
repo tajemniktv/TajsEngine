@@ -1519,16 +1519,25 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
-For GPU detail, a visible refinement that exceeds the payload budget
-triggers a whole-source recovery check. Reuse existing drawable vertex and
-index buffers first. A ray-only source may lack these buffers. New streams
-must fit the available budget after returning the source's planned pages,
+For both fixed pages and GPU detail, missing the current camera target
+under the payload budget triggers a whole-source recovery check. A
+speculative turn request alone cannot trigger recovery. Reuse drawable
+vertex and index buffers already retained or required by an exact shadow
+map caster in this publication. A ray-only source may lack these buffers.
+New camera streams must fit after returning the source's planned pages,
 with independent buffer alignment, a known memory budget and device growth
 headroom. Each distinct source stream counts once. Other placements may
 use the returned capacity. When recovery cannot fit, keep complete proxy
 coverage and report unmet current-view requests separately from speculative
 misses. Captures distinguish recovered placements and estimated stream growth
 from page residency. A recovery changes draw layout and can require reassembly.
+
+Exact indexed geometry remains the default. Meeting a projected camera
+target with a reduced surface can still put a receiver behind its exact
+caster, even with every requested page resident. The
+[lighting route](../tests/native/renderer/indirect_route.cpp) compares such
+receivers with bounded source projections. That diagnostic needs a complete
+ray source and a unique intersection on the same placement.
 
 Views sharing RenderResources on the render thread resolve immutable pages
 through a weak directory per canonical immutable source. Independently

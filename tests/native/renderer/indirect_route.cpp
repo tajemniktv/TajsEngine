@@ -11,6 +11,7 @@
 #include <format>
 #include <iostream>
 #include <memory>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -61,7 +62,7 @@ struct Comparison {
     }
 };
 
-enum class Mode { Environment, Screen, Low, High, MixedGeometry, Deferred, NoAo, Unavailable, Specular };
+enum class Mode { Environment, Screen, Low, High, MixedGeometry, ExactIndexed, RecoveredGeometry, Deferred, NoAo, Unavailable, Specular };
 struct Case {
     Mode        mode;
     char const* name;
@@ -70,8 +71,8 @@ struct Case {
 
 FrameOptions options(Mode mode) {
     FrameOptions frame;
-    bool const   low =
-        mode == Mode::Low || mode == Mode::MixedGeometry || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::Unavailable;
+    bool const   low = mode == Mode::Low || mode == Mode::MixedGeometry || mode == Mode::ExactIndexed || mode == Mode::RecoveredGeometry ||
+                       mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::Unavailable;
     frame.technique = Technique::Filtered;
     frame.ambient_occlusion = mode != Mode::NoAo;
     frame.capture_guides = true;
@@ -79,6 +80,11 @@ FrameOptions options(Mode mode) {
     frame.mesh_cluster_culling = true;
     frame.mesh_page_budget_kib = low ? 24U : 2048U;
     frame.static_mesh_lod_error_pixels = .002F;
+    if (mode == Mode::ExactIndexed) {
+        frame.mesh_cluster_culling = false;
+        frame.mesh_page_budget_kib = 0;
+        frame.static_mesh_lod_error_pixels = 0;
+    }
     // Compare indirect budgets with identical direct-light coverage. Exercise
     // missing map faces independently, both with and without a ray scene.
     frame.shadow_update_budget = mode == Mode::Deferred || mode == Mode::Unavailable ? 2U : 16U;
@@ -139,7 +145,7 @@ Sequence reference(graphics::Device& device, scene::RenderWorldSnapshot world, b
 }
 
 void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool outside, Case trial, Sequence const& truth, Sequence& low,
-            Sequence& high) {
+            Sequence& high, Sequence& indexed) {
     SCOPED_TRACE(trial.name);
     SCOPED_TRACE(outside);
     auto const before = graphics::graphics_diagnostics_options();
@@ -154,13 +160,16 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     viewer.resize(width, height);
     auto const mode = trial.mode;
     auto       frame = options(mode);
-    // Compare lighting budgets on the same surface for camera, maps and rays.
-    // Keep the default fixed readers as a separate TajsGeometry measurement.
+    // Keep the same reduced camera in both comparison arms. The normal
+    // recovery policy gets its own run against the exact indexed control.
     frame.match_camera_geometry = mode == Mode::Low || mode == Mode::High || mode == Mode::NoAo;
+    if (frame.match_camera_geometry || mode == Mode::MixedGeometry)
+        frame.recover_mesh_detail = false;
     auto const    scene_name = outside ? "exterior" : "interior";
     Comparison    errors;
     double        gpu_ms = 0, record_ms = 0, publish_ms = 0, wait_ms = 0;
     std::uint64_t pages = 0, requested = 0, changed_pages = 0, staging = 0, peak = 0;
+    std::uint64_t unmet = 0, recovered_placements = 0, recovery_bytes = 0;
     unsigned      shadow = 0, deferred = 0, missing = 0, invalid = 0, probes = 0, slots = 0, issued = 0, candidates = 0;
     for (unsigned i = 0; i < poses; ++i) {
         SCOPED_TRACE(i);
@@ -205,7 +214,8 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
             EXPECT_EQ(gi.probe_queries + gi.reflection_slots, 0U);
         }
-        if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::MixedGeometry) {
+        if (mode == Mode::High || mode == Mode::Low || mode == Mode::Deferred || mode == Mode::NoAo || mode == Mode::MixedGeometry ||
+            mode == Mode::RecoveredGeometry || mode == Mode::ExactIndexed) {
             ASSERT_EQ(plan.diffuse.effective, FrameProvider::DiffuseProbes);
             ASSERT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
             EXPECT_EQ(plan.visibility.effective, FrameProvider::FilteredShadows);
@@ -220,15 +230,31 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
         record_ms += double(completed->record_end_ns - completed->record_begin_ns) / 1e6;
         peak = std::max(peak, memory.total.allocated_bytes);
         auto const& page = viewer.mesh_lods().paging;
-        if (frame.match_camera_geometry || mode == Mode::MixedGeometry) {
+        if (frame.match_camera_geometry || mode == Mode::MixedGeometry || mode == Mode::RecoveredGeometry) {
             auto const& demand = viewer.mesh_lods().demand;
             ASSERT_TRUE(demand);
-            auto const fixed = mode == Mode::MixedGeometry ? GeometryQuality::ExactSource : GeometryQuality::MatchedCamera;
+            auto const fixed = frame.match_camera_geometry ? GeometryQuality::MatchedCamera : GeometryQuality::ExactSource;
+            EXPECT_EQ(demand->provider, GeometryProvider::FixedPages);
             EXPECT_EQ(demand->shadows.quality, fixed);
             EXPECT_EQ(demand->rays.quality, fixed);
+            EXPECT_EQ(page.routing.total(), world.sections.size());
+            if (mode != Mode::High) {
+                bool const recovered = mode == Mode::RecoveredGeometry;
+                EXPECT_EQ(page.fallback, MeshPageFallback::DetailBudget);
+                EXPECT_FALSE(page.fully_resident);
+                EXPECT_GT(page.over_budget, 0U);
+                EXPECT_EQ(page.routing.recovered, recovered ? 1U : 0U);
+                EXPECT_EQ(page.routing.paged, recovered ? 0U : 1U);
+                EXPECT_EQ(page.recovery_growth_bytes, 0U);
+                EXPECT_EQ(page.unmet_pages == 0, recovered);
+                EXPECT_EQ(page.resident == 0, recovered);
+            }
         }
         pages += page.resident;
         requested += page.requested;
+        unmet += page.unmet_pages;
+        recovered_placements += page.routing.recovered;
+        recovery_bytes += page.recovery_growth_bytes;
         EXPECT_EQ(completed->workload.detail_pages.staging_bytes, page.staging_bytes);
         EXPECT_EQ(viewer.mesh_page_uploads().size(), page.uploads);
         changed_pages += i ? page.loads : 0U;
@@ -258,15 +284,21 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
             test::require_close_images(
                 image, control, 3, [](float a, float b) { return .00002F * std::max({1.F, std::abs(a), std::abs(b)}); },
                 "AO eligibility and diagnostics must preserve coordinated lighting");
+        } else if (mode == Mode::ExactIndexed) {
+            indexed[i] = std::move(image);
+        } else if (mode == Mode::RecoveredGeometry) {
+            test::require_close_images(
+                image, indexed[i], 3, [](float a, float b) { return .00002F * std::max({1.F, std::abs(a), std::abs(b)}); },
+                "Exact recovery must preserve indexed lighting on every pose");
         } else if (mode == Mode::Low || mode == Mode::High) {
             (mode == Mode::Low ? low[i] : high[i]) = std::move(image);
         }
     }
-    EXPECT_GT(requested, 0U);
+    EXPECT_EQ(requested == 0, mode == Mode::ExactIndexed);
     EXPECT_GT(errors.changed, 0U);
     EXPECT_GT(errors.total, 0.);
     EXPECT_GT(invalid, 0U);
-    if (mode == Mode::Low || mode == Mode::NoAo || mode == Mode::MixedGeometry) {
+    if (mode == Mode::Low || mode == Mode::NoAo || mode == Mode::MixedGeometry || mode == Mode::RecoveredGeometry) {
         EXPECT_LT(pages, requested);
         EXPECT_EQ(missing, 0U);
         EXPECT_EQ(deferred, 0U);
@@ -292,7 +324,7 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     constexpr double values = width * height * 3;
     // Scene-linear bounds for this fixture and fixed reference sequence.
     // The cheaper route trades more residual for reduced refresh work.
-    if (mode == Mode::High || mode == Mode::Low) {
+    if (mode == Mode::High || mode == Mode::Low || mode == Mode::RecoveredGeometry || mode == Mode::ExactIndexed) {
         double const limit = outside ? (mode == Mode::High ? .030 : .040) : (mode == Mode::High ? .020 : .025);
         EXPECT_LT(errors.absolute_sum / (poses * values), limit);
         EXPECT_LT(errors.discontinuity / ((poses - 1) * values), outside ? .035 : .022);
@@ -301,11 +333,150 @@ void replay(graphics::Device& device, scene::RenderWorldSnapshot world, bool out
     std::cout << std::format("integrated {} {} MAE={:.6f} bias={:.6f} delta_MAE={:.6f} changed_MAE={:.6f} changed={} "
                              "gpu_mean_ms={:.4f} publish_ms={:.4f} record_ms={:.4f} draw_wait_ms={:.4f} sampled_peak_B={} "
                              "resident_sum={}/{} additional_loads={} page_staging_B={} selected={} deferred={} missing={} "
+                             "unmet={} recovered={} recovery_growth_B={} "
                              "probe_updates={} reflection_slots={} invalid_motion={}\n",
                              scene_name, trial.name, errors.absolute_sum / (poses * values), errors.signed_sum / (poses * values),
                              errors.discontinuity / ((poses - 1) * values), errors.changed_error / (3. * std::max(1U, errors.changed)),
                              errors.changed, gpu_ms / poses, publish_ms / poses, record_ms / poses, wait_ms / poses, peak, pages, requested,
-                             changed_pages, staging, shadow, deferred, missing, probes, slots, invalid);
+                             changed_pages, staging, shadow, deferred, missing, unmet, recovered_placements, recovery_bytes, probes, slots,
+                             invalid);
+}
+
+// Evaluate the source panel's piecewise planar height directly at the
+// measured receiver. A coarse receiver can sit behind its own exact caster.
+double source_panel_z(double x, double y) {
+    double const u = (x + 8.) * 3., v = (y + 4.) * 6.;
+    double const i = std::floor(u), j = std::floor(v);
+    auto const   z = [](double a, double b) { return .08 * std::sin(a / 4.) * std::cos(b / 3.); };
+    double const a = u - i, b = v - j;
+    if (a + b <= 1.) {
+        return (1. - a - b) * z(i, j) + a * z(i + 1., j) + b * z(i, j + 1.);
+    }
+    return (a + b - 1.) * z(i + 1., j + 1.) + (1. - a) * z(i, j + 1.) + (1. - b) * z(i + 1., j);
+}
+
+struct ReceiverProbe {
+    bool                  outside;
+    unsigned              pose;
+    ShadowReceiverRequest request;
+};
+
+struct CameraCut {
+    float    target;
+    unsigned kib;
+};
+
+void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, CameraCut cut) {
+    auto world = test::route::make_world(probe.outside);
+    test::route::pose(world, probe.outside, probe.pose);
+    auto const at_depth = [&](double z) {
+        double const pixel_m = (z + 4.5) * std::tan(24. * std::numbers::pi / 180.) / (height * .5);
+        double const x = world.camera.position.x + (probe.request.x + .5 - width * .5) * pixel_m;
+        double const y = (height * .5 - probe.request.y - .5) * pixel_m;
+        return DirectX::XMFLOAT3{float(x), float(y), float(z)};
+    };
+
+    Renderer view(device, test::shader_assets());
+    view.resize(width, height);
+    static_cast<void>(test::publish(view, world, true));
+    auto frame = options(Mode::RecoveredGeometry);
+    frame.gpu_geometry = gpu;
+    frame.shadow_receiver = probe.request;
+    frame.static_mesh_lod_error_pixels = cut.target;
+    frame.mesh_page_budget_kib = cut.kib;
+    bool const pressure = cut.kib == 24U;
+    bool const fine = cut.target == .002F;
+    for (auto technique : {Technique::Filtered, Technique::Hard, Technique::RayTraced}) {
+        auto const label = std::format("outside={} pose={} gpu={} px={} KiB={} technique={}", probe.outside, probe.pose, gpu, cut.target,
+                                       cut.kib, int(technique));
+        SCOPED_TRACE(label);
+        frame.technique = technique;
+        view.draw(world.camera, frame);
+        auto const& lods = view.mesh_lods();
+        ASSERT_TRUE(lods.demand);
+        EXPECT_EQ(lods.demand->provider, gpu ? GeometryProvider::Virtualized : GeometryProvider::FixedPages);
+        EXPECT_FLOAT_EQ(lods.demand->camera.error_pixels, cut.target);
+        EXPECT_EQ(lods.demand->rays.quality, GeometryQuality::ExactSource);
+        auto const& page = lods.paging;
+        EXPECT_EQ(page.routing.recovered, pressure ? 1U : 0U);
+        EXPECT_EQ(page.fallback, pressure ? MeshPageFallback::DetailBudget : MeshPageFallback::None);
+        EXPECT_EQ(page.unmet_pages, 0U);
+        if (!pressure) {
+            EXPECT_EQ(page.resident, page.requested);
+        }
+
+        auto const sample = view.shadow_receiver(probe.request);
+        ASSERT_TRUE(sample && sample->receiver);
+        EXPECT_TRUE(sample->complete_geometry);
+        EXPECT_EQ(sample->receiver->entity, 1U);
+        EXPECT_EQ(sample->light_entity, 90U);
+        auto const&  measured = sample->sample;
+        auto const   pos = measured.position_m;
+        auto const   expected = at_depth(pos.z);
+        double const behind = pos.z - source_panel_z(pos.x, pos.y);
+        EXPECT_NEAR(pos.x, expected.x, .00001);
+        EXPECT_NEAR(pos.y, expected.y, .00001);
+        if (fine) {
+            EXPECT_NEAR(behind, 0., .00001);
+            EXPECT_FLOAT_EQ(measured.visibility, probe.outside ? 1.F : 0.F);
+        }
+
+        // Record funded projected cuts without requiring an erroneous
+        // self-shadow or treating the projected error as a visibility bound.
+        auto const caster = sample->caster ? sample->caster->entity : 0U;
+        std::cout << std::format("receiver {} z={:.7f} behind={:.7f} visibility={} caster={} compare={}/{} pages={}/{}\n", label, pos.z,
+                                 behind, measured.visibility, caster, measured.comparison.y, measured.comparison.z, page.resident,
+                                 page.requested);
+        if (technique != Technique::RayTraced) {
+            EXPECT_EQ(lods.demand->shadows.quality, GeometryQuality::ExactSource);
+            EXPECT_EQ(sample->source, ReceiverSource::Map);
+            if (fine && technique == Technique::Hard) {
+                EXPECT_EQ(measured.comparison.w, 1.F);
+                EXPECT_EQ(measured.comparison.y < measured.comparison.z, probe.outside);
+            }
+            continue;
+        }
+        EXPECT_EQ(sample->source, ReceiverSource::Ray);
+        if (fine) {
+            EXPECT_EQ(sample->ray_result, probe.outside ? ReceiverOcclusion::Clear : ReceiverOcclusion::Blocked);
+            EXPECT_EQ(caster, probe.outside ? 0U : 7U);
+        }
+
+        // The entire source panel is between z = +/-8 cm. Keep the sun
+        // direction and measured bias fixed and change only the receiver.
+        auto const source = view.project_source(sample->publication, world.sections.front().surface_key(), at_depth(-.1), at_depth(.1));
+        ASSERT_EQ(source.status, ProjectionStatus::Unique);
+        auto const anchor = source.position_m;
+        EXPECT_NEAR(anchor.z, source_panel_z(anchor.x, anchor.y), .00001);
+        auto const trace = [&](DirectX::XMFLOAT3 origin) {
+            auto const d = measured.direction;
+            return view.trace_shadow_segment(origin, {origin.x + 30.F * d.x, origin.y + 30.F * d.y, origin.z + 30.F * d.z},
+                                             sample->publication);
+        };
+        auto const o = measured.origin_m;
+        auto const actual = trace(o);
+        EXPECT_EQ(actual.status, measured.visibility == 1.F ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+        auto const corrected = trace({o.x + (anchor.x - pos.x), o.y + (anchor.y - pos.y), o.z + (anchor.z - pos.z)});
+        EXPECT_EQ(corrected.status, probe.outside ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(corrected.entity, probe.outside ? 0U : 7U);
+        std::cout << std::format("source {} face={} z={:.7f} replay_caster={} source_caster={}\n", label, source.source_triangle, anchor.z,
+                                 actual.entity, corrected.entity);
+    }
+}
+
+TEST(RendererIndirectRouteGpu, CameraRecoveryPreservesShadowVisibility) {
+    graphics::Device device(test::validation());
+    // Both open-sky probes should see the sun. The indoor probe faces the
+    // same light through wall 7, so dropping blockers cannot fix the test.
+    constexpr ReceiverProbe probes[] = {{true, 0, {17, 42, 0}}, {true, 5, {16, 22, 0}}, {false, 0, {79, 23, 0}}};
+    constexpr CameraCut     cuts[] = {{.002F, 24}, {.002F, 2048}, {.5F, 2048}, {1.F, 2048}, {2.F, 2048}, {4.F, 2048}};
+    for (auto probe : probes) {
+        for (bool gpu : {false, true}) {
+            for (auto cut : cuts) {
+                check_receiver(device, probe, gpu, cut);
+            }
+        }
+    }
 }
 
 TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
@@ -317,7 +488,9 @@ TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
                               {Mode::Screen, "screen"},
                               {Mode::Low, "low-matched"},
                               {Mode::High, "high-matched"},
-                              {Mode::MixedGeometry, "low-mixed-geometry"},
+                              {Mode::MixedGeometry, "low-mixed-geometry-no-recovery"},
+                              {Mode::ExactIndexed, "low-exact-indexed"},
+                              {Mode::RecoveredGeometry, "low-fixed-readers"},
                               {Mode::NoAo, "low-no-ao"},
                               {Mode::Deferred, "low-deferred-shadows"},
                               {Mode::Unavailable, "unavailable"},
@@ -327,9 +500,9 @@ TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
     for (bool outside : {false, true}) {
         auto const world = test::route::make_world(outside);
         auto const truth = reference(device, world, outside);
-        Sequence   low, high;
+        Sequence   low, high, indexed;
         for (auto trial : cases) {
-            ASSERT_NO_FATAL_FAILURE(replay(device, world, outside, trial, truth, low, high));
+            ASSERT_NO_FATAL_FAILURE(replay(device, world, outside, trial, truth, low, high, indexed));
         }
     }
 }

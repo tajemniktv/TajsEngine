@@ -811,6 +811,7 @@ TEST(RendererMeshLod, ProjectedPageRouteAndSharedScaleHysteresis) {
     };
     auto const coarse = select();
     ASSERT_EQ(coarse.status.paging.resident, 0U);
+    EXPECT_EQ(coarse.status.paging.unmet_pages, coarse.status.paging.requested);
     ASSERT_GT(coarse.status.paging.level_counts[2], 0U);
     ASSERT_GT(coarse.status.maximum_error_pixels, 0.);
     auto published = world;
@@ -826,6 +827,7 @@ TEST(RendererMeshLod, ProjectedPageRouteAndSharedScaleHysteresis) {
     options.mesh_page_budget_kib = 1024;
     auto const full = select();
     ASSERT_EQ(full.status.paging.over_budget, 0U);
+    EXPECT_EQ(full.status.paging.unmet_pages, 0U);
     EXPECT_LE(full.status.maximum_error_pixels, options.static_mesh_lod_error_pixels);
     options.static_mesh_lod_error_pixels = static_cast<float>(coarse.status.maximum_error_pixels / .9);
     // At -50 the worst fallback is within budget but lacks the 15% headroom
@@ -840,6 +842,22 @@ TEST(RendererMeshLod, ProjectedPageRouteAndSharedScaleHysteresis) {
     auto const refined = select();
     ASSERT_GT(refined.status.paging.loads, 0U);
     ASSERT_LE(refined.status.maximum_error_pixels, options.static_mesh_lod_error_pixels);
+    {
+        // Fund one intermediate page. A large turn expands its bounds
+        // across the near plane and asks for exact vertices, but the
+        // intermediate cut still satisfies the actual camera.
+        auto limited = options;
+        limited.mesh_page_budget_kib = 10;
+        renderer::MeshLodCache pressure;
+        auto const             visible = pressure.select(world, world.camera, 640, 480, limited);
+        auto const             turn = pressure.select(world, world.camera, 640, 480, limited, {}, 1.F);
+        ASSERT_EQ(visible.status.paging.level_counts[1], 1U);
+        ASSERT_EQ(visible.status.paging.degraded, 0U);
+        ASSERT_EQ(turn.status.paging.degraded, 1U);
+        ASSERT_EQ(turn.choices, visible.choices);
+        EXPECT_EQ(visible.status.paging.unmet_pages, visible.status.paging.requested - 1U);
+        EXPECT_EQ(turn.status.paging.unmet_pages, visible.status.paging.unmet_pages);
+    }
     world.camera.position.z = -50;
     auto const held = select();
     EXPECT_GT(held.status.paging.retained, 0U);
@@ -1706,6 +1724,9 @@ TEST(RendererMeshLodGpu, ExactInteractiveForestUsesStableSourceStreams) {
     auto select = [&] { return cache.select(world, world.camera, 640, 480, frame, {}, MeshLodWindow::turn_radians, true); };
     auto exact = select();
     ASSERT_TRUE(exact.status.paging.fully_resident);
+    EXPECT_EQ(exact.status.paging.routing.no_reduction, world.sections.size());
+    EXPECT_EQ(exact.status.paging.routing.total(), world.sections.size());
+    EXPECT_EQ(exact.status.paging.requested, 0U);
     EXPECT_EQ(exact.choices.front().mesh, row.mesh);
     EXPECT_FALSE(exact.choices.front().pages);
     EXPECT_TRUE(exact.uploads.empty());
@@ -1714,8 +1735,21 @@ TEST(RendererMeshLodGpu, ExactInteractiveForestUsesStableSourceStreams) {
     frame.mesh_page_budget_kib = 1;
     auto bounded = select();
     EXPECT_FALSE(bounded.status.paging.fully_resident);
+    EXPECT_EQ(bounded.status.paging.routing.paged, world.sections.size());
     EXPECT_TRUE(bounded.choices.front().pages);
     EXPECT_EQ(select().choices, bounded.choices);
+    // Both visible placements share a funded page cut below the cost
+    // of a separately aligned source vertex and index allocation.
+    world.camera.position.z = -25;
+    frame.mesh_page_budget_kib = 160;
+    auto const  admitted = select();
+    auto const& pages = admitted.status.paging;
+    ASSERT_GT(pages.requested, 0U);
+    EXPECT_EQ(pages.admitted, pages.requested);
+    EXPECT_EQ(pages.resident, pages.requested);
+    EXPECT_EQ(pages.routing.paged, world.sections.size());
+    EXPECT_EQ(pages.routing.total(), world.sections.size());
+    EXPECT_EQ(admitted.choices.front().pages, admitted.choices.back().pages);
     device.wait_idle();
 }
 
@@ -2278,6 +2312,13 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     geometry.set_viewport_focused(true);
     geometry.draw(far_view, detail);
     ASSERT_EQ(geometry.mesh_lods().paging.resident, 1U);
+    // Keep the zoomed reader on the same visible page as the wide reader.
+    // A turn window can reach that page even when a centered zoom cannot.
+    ASSERT_EQ(geometry.mesh_page_uploads().size(), 1U);
+    auto const  hierarchy = assets::build_mesh_pages(row.mesh);
+    auto const& page = hierarchy.pages.at(geometry.mesh_page_uploads().front().group).bounds;
+    near_view.position.x = (page.min.x + page.max.x) * .5F;
+    near_view.position.y = (page.min.y + page.max.y) * .5F;
     auto const full = allocated(MemorySubsystem::MeshPages);
     ASSERT_GT(full, pinned);
     ASSERT_LE(full, limit);
@@ -2291,6 +2332,8 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     // page. Releasing the other reader could not free that allocation.
     texture.set_viewport_focused(true);
     texture.prepare(near_view, detail);
+    EXPECT_EQ(texture.mesh_lods().paging.resident, 1U);
+    EXPECT_TRUE(texture.mesh_page_uploads().empty());
     EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
     geometry.draw(far_view, detail);
     EXPECT_EQ(geometry.mesh_lods().paging.resident, 1U);
@@ -2688,6 +2731,7 @@ TEST(RendererMeshLodGpu, CpuRayAtlasKeepsOnlySelectedDetailPages) {
     EXPECT_EQ(hit.status, ShadowSegmentStatus::Blocked);
     EXPECT_EQ(hit.entity, 7U);
     frame.match_camera_geometry = true;
+    frame.recover_mesh_detail = false; // Measure the selected page atlas even with source streams retained.
     for (unsigned budget : {1U, 1024U, 1U}) {
         frame.mesh_page_budget_kib = budget;
         viewer.draw(world.camera, frame);
@@ -2732,6 +2776,7 @@ TEST(RendererMeshLodGpu, PageSwapPreservesMotionMaterialAndOffscreenCoverage) {
     test::publish(viewer, world, true);
     FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
     frame.match_camera_geometry = true; // Exercise the same-cut comparison explicitly.
+    frame.recover_mesh_detail = false;  // Require a mix of changed and retained pages.
     frame.capture_guides = true;
     frame.mesh_page_budget_kib = 1;
     frame.static_mesh_lod_error_pixels = .000001F;
@@ -2842,6 +2887,7 @@ TEST(RendererMeshLodGpu, SharedPageSwapKeepsEachMovingPlacement) {
     world.sections = {left, right};
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
     frame.capture_guides = true;
+    frame.recover_mesh_detail = false; // Both moving placements must exercise a page swap.
     frame.mesh_page_budget_kib = 1;
     frame.static_mesh_lod_error_pixels = .000001F;
     static_cast<void>(test::publish(viewer, world, false));
