@@ -267,16 +267,17 @@ function selectOutput(){
     $('work').replaceChildren();
     for(const side of ['A','B']){
         const row=get(side),cfg=m[side];
-        const actual=[methods[row.primary],methods[row.shadows]];
+        const active=['primary','shadows'].filter(key=>row[key]!=null);
+        const actual=active.map(key=>methods[row[key]]);
         const producers=Object.values(row.providers).map(v=>v?.effective).filter(Boolean);
         $('work').append(headline('dt',side+' providers'),headline('dd',producers.join(' · ').replaceAll('_',' ')));
         const draws=row.draws+(row.draws===1?' draw':' draws');
         const samples=row.primary_samples_per_pixel+(row.primary_samples_per_pixel===1?' primary sample':' primary samples');
         $('work').append(headline('dt',side+' capture'),headline('dd',fmt(row.capture_ms)+' ms · '+draws+' · '+samples+' per pixel on the final draw'));
-        $('label'+side).textContent=actual.join(' / ');
+        $('label'+side).textContent=actual.join(' / ')||'No active method';
         $('time'+side).textContent=row.final_gpu_ms==null?'GPU timing unavailable':fmt(row.final_gpu_ms)+' ms GPU';
-        if(row.primary!==cfg.primary||row.shadows!==cfg.shadows){
-            notices.push(side+' requested '+methods[cfg.primary]+' / '+methods[cfg.shadows]+'.');
+        if(active.some(key=>row[key]!==cfg[key])){
+            notices.push(side+' requested '+active.map(key=>methods[cfg[key]]).join(' / ')+'.');
         }
         const fallbacks=row.fallbacks.filter(reason=>row.available||reason!==row.reason);
         if(fallbacks.length)notices.push(side+' fallback — '+fallbacks.join(', ').replaceAll('_',' '));

@@ -3,7 +3,9 @@
 
 #include "engine/assets/native_asset_codec.h"
 #include "engine/platform/native_file_transaction.h"
+#include "engine/scene/components.h"
 #include "engine/scene/document_validation.h"
+#include "engine/scene/scene_instances.h"
 #include "tools/capture/experiment.h"
 #include "tools/capture/source_model.h"
 
@@ -38,8 +40,10 @@ void preserve_scene(Options const& options) {
     auto const          database = experiment_scene(request.input, e);
     auto const&         scene = database.find(e.scene)->get<assets::SceneAsset>()->graph;
     scene::validate_authored_scene(scene, database);
+    std::optional<scene::SceneDocument> resolved;
+    auto const& evaluated = scene::needs_scene_resolution(scene) ? resolved.emplace(scene::instantiate_scene(scene, database)) : scene;
     scene::AnimationSystem animation(scene::AnimationSystem::Playback::Manual);
-    auto const             world = scene::extract_render_world(scene, database, &animation, nullptr,
+    auto const             world = scene::extract_render_world(evaluated, database, &animation, nullptr,
                                                                {.entity = request.camera_entity, .clipping = e.settings.camera_clipping()});
     if (request.frame_bounds && world.sections.empty()) {
         throw std::invalid_argument("Bounds framing needs a Scene with mesh placements.");
@@ -47,8 +51,9 @@ void preserve_scene(Options const& options) {
     e.camera = request.frame_bounds ? capture::frame_bounds(world) : world.camera;
     e.camera_entity = request.frame_bounds ? 0 : world.camera_entity;
     e.clips = animation.playback();
-    if (world.environment.celestial) {
-        e.sky = world.environment.celestial->clock;
+    // A fixed procedural sky evaluates at noon without an authored clock.
+    if (auto const* environment = scene::authored_environment(evaluated); environment && world.environment.celestial) {
+        e.sky = environment->sky_clock;
     }
     e.width = request.width;
     e.height = request.height;

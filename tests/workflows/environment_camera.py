@@ -113,6 +113,22 @@ def main():
         "key\tDelete", test_state("camera_preview_entity", "eq", 0, True),
         "assert-missing\tviewport.camera.exit",
     ])
+    # A procedural sky without an authored clock evaluates at noon. Its
+    # evaluated time must not introduce a clock override during preservation.
+    execute("fixed-sky", [
+        perform(f"outliner.entity.{environment}"), perform("details.environment.clock.enabled"),
+        "assert-missing\tdetails.environment.clock.hours", test_state("sky_clock_seconds", "eq", 43200, True),
+        *save,
+    ])
+    bundle = run / "fixed-sky"
+    invoke("preserve", "--experiment", "--open", project, "--size", "128x72", "--capture-dir", bundle)
+    assert load_json(bundle / "experiment.json")["definition"]["sky_clock"] is None
+    invoke("replay", "--replay-experiment", bundle, "--capture-dir", bundle / "again")
+    first, again = [load_json(bundle / name / "run.json") for name in ("first", "again")]
+    assert first["input_identity"] == again["input_identity"] and not again["condition_changes"]
+    for side in ("A", "B"):
+        lighting = [result["variants"][side]["observations"]["lighting"] for result in (first, again)]
+        assert lighting[0]["sha256"] == lighting[1]["sha256"]
     print("Scene-owned environment, camera restoration, inherited clipping and explicit capture passed.")
 
 

@@ -128,8 +128,12 @@ Json observe_frame(renderer::Renderer const& renderer, FrameReport const& result
                       {"fallbacks", Json::parse(report.fallback_reasons)},
                       {"denied_resources", Json::parse(report.denied_resources)},
                       {"overrides", Json::parse(report.view_overrides)},
-                      {"primary", storage::primary_key(plan.effective.primary_visibility)},
-                      {"shadows", storage::shadow_key(plan.effective.technique)}};
+                      {"primary", plan.primary.effective == renderer::FrameProvider::Unavailable
+                                      ? Json(nullptr)
+                                      : Json(storage::primary_key(plan.effective.primary_visibility))},
+                      {"shadows", plan.visibility.effective == renderer::FrameProvider::Unavailable
+                                      ? Json(nullptr)
+                                      : Json(storage::shadow_key(plan.effective.technique))}};
     if (plan.available()) {
         row["image"] = result.display.generic_string();
         row["raw"] = (result.entity_ids.empty() ? result.linear : result.entity_ids).generic_string();

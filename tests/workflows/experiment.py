@@ -36,7 +36,8 @@ def verify(exe, root):
     execute("--project", project, "--init-project", "Experiments")
     scene = project.parent / "Content" / "Scenes" / "Main.tscene"
     original = project_fixture.read(scene)
-    graph = json.loads(original)["payload"]["graph"]
+    document = json.loads(original)
+    graph = document["payload"]["graph"]
     sphere = graph["next_entity_id"]
     script = root / "compare.tsv"
     menu = [activate("command.660"), activate("viewport.capture.compare")]
@@ -45,11 +46,18 @@ def verify(exe, root):
         activate("outliner.more"), activate("outliner.action.add"), activate("create.primitives"),
         activate("create.entity.sphere"), activate("command.603"),
         "perform\tdetails.field.0\tset-value\tOnly in the frozen view",
+        # Duplicate the framed view, then move the main camera far off the sphere.
+        # Capturing the wrong host leaves both ID images without the new entity.
+        activate("status.save"), activate("command.658.menu"),
+        "remember\tmain_eye\tviewport_camera_x",
+        "camera-step\t0\t50\t0\t0\t0", "assert-state\tviewport_camera_x\tne\t$main_eye",
+        f"host\t{document['id']}",
         *menu, "assert\tmodal.title\tlabel\tCompare renderers", "snapshot\tchoices",
         activate("experiment.a.raster"), activate("experiment.b.ray"),
         activate("experiment.a.shadows.0"), activate("experiment.b.shadows.4"),
         activate("experiment.output.2"), activate("modal.save"),
-        # Both Undo operations happen while the capture worker owns the old graph.
+        # Releasing the initiating window and undoing the edits cannot change the capture.
+        "assert-state\texperiment_running\teq\t1", "close-host",
         activate("status.save"), activate("command.109.menu"),
         activate("status.save"), activate("command.109.menu"),
         f"assert-missing\toutliner.entity.{sphere}", "assert\tstatus.save\tlabel\tSaved",
@@ -83,6 +91,9 @@ def verify(exe, root):
         assert variant["primary"] == expected["primary"] and variant["shadows"] == expected["shadows"]
         for name, row in variant["observations"].items():
             assert row["available"] and row["draws"] and row["providers"]["output"]["effective"], (side, name, row)
+            # Depth, IDs and material outputs don't run a lighting pass.
+            assert row["primary"] == expected["primary"]
+            assert row["shadows"] == (expected["shadows"] if name == "lighting" else None), (side, name, row["shadows"])
             assert digest(first / row["raw"]) == row["sha256"]
             assert run["comparisons"][name]["status"] == "compared"
         pixels = (first / variant["observations"]["surface-id"]["raw"]).read_bytes()
