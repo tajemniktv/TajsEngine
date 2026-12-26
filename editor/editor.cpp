@@ -1179,9 +1179,8 @@ private:
 
     void dispatch_intent(AssetEvent const& event, HostId host) {
         if (accepts_source(event.view, host)) {
-            if (scene_runtime().viewport.playing() && event.action != AssetAction::BrowseOpen &&
-                event.action != AssetAction::FindReferences) {
-                context_workspace().set_status(L"Play World is read-only. Stop Play or edit in another viewport.");
+            if (scene_runtime().viewport.live() && event.action != AssetAction::BrowseOpen && event.action != AssetAction::FindReferences) {
+                context_workspace().set_status(L"The live World is read-only. Stop or edit in another viewport.");
                 return;
             }
             dispatch_native_asset(event);
@@ -1665,7 +1664,6 @@ private:
         if (!work.pending) {
             ++scene_runtime().cadence_epoch;
         }
-        host.workspace.set_simulating(scene_runtime().viewport.simulating());
         host.workspace.set_pipeline_status(wide(work.pipelines.detail), work.pipelines.state == PipelinePreparation::State::Failed,
                                            gpu_->device.diagnostics_status().gpu_validation);
         host.dirty |= host.workspace.consume_present_dirty();
@@ -1687,10 +1685,14 @@ private:
             bool const previewing_camera = scene_view().preview_camera != 0;
             if (!previewing_camera && viewport.frame().output != Output::ShadowMap) {
                 draw_view_orientation(scene_view().camera, extent, overlay);
-                if (runtime.selection_world) {
+                if (auto const& sim = viewport.simulation()) {
+                    if (sim->selected() && viewport.selection_bounds()) {
+                        draw_component_guides(sim->session().level(), sim->selected(), scene_view().camera, extent, overlay);
+                    }
+                } else if (runtime.selection_world) {
                     draw_component_guides(level_document(), scene_view().document->primary(), scene_view().camera, extent, overlay);
                 }
-                if (scene_view().navigation_tools && !scene_view().source_edit && runtime.navigation.document &&
+                if (!viewport.simulating() && scene_view().navigation_tools && !scene_view().source_edit && runtime.navigation.document &&
                     runtime.navigation.document->navigation) {
                     draw_navigation(*runtime.navigation.document->navigation, runtime.navigation.samples, runtime.navigation.edges,
                                     scene_view().camera, extent, overlay);
@@ -1705,7 +1707,7 @@ private:
             if (auto const gizmo = previewing_camera ? std::nullopt : viewport_gizmo(extent)) {
                 draw_transform_gizmo(*gizmo, extent, scene_view().transform_tool, runtime.gesture.active_axis(), overlay);
             }
-            if (!previewing_camera && scene_view().terrain_sculpt && runtime.terrain_cursor) {
+            if (!viewport.simulating() && !previewing_camera && scene_view().terrain_sculpt && runtime.terrain_cursor) {
                 auto const& cursor = *runtime.terrain_cursor;
                 auto const& stroke = runtime.terrain_gesture;
                 auto const& source =
@@ -2504,6 +2506,10 @@ private:
                 play->sound(paths.size() == 1 ? std::move(paths.front()) : std::filesystem::path{});
             }
             return viewport;
+        }
+        if (scene_runtime().viewport.simulating()) {
+            host.workspace.set_status(L"Stop simulation or drop files in an Edit viewport.");
+            return false;
         }
         if (viewport) {
             std::erase_if(paths, [](auto const& path) { return !assets::is_model_source(path); });
@@ -3968,9 +3974,6 @@ private:
                 if (!view || !view->scene_state) {
                     throw std::invalid_argument("Open a Scene to control previews.");
                 }
-                if (scene_runtime().viewport.simulating()) {
-                    throw std::invalid_argument("Stop Simulate before editing the preview.");
-                }
                 auto& preview = *scene_view().editor_world();
                 using enum PreviewCommand;
                 switch (event.preview) {
@@ -4513,7 +4516,7 @@ private:
 
     void sync_host(Workspace& workspace, HostId host, bool const detached) {
         HostScope const scope(context_host_, host);
-        workspace.set_play(scene_runtime().viewport.play());
+        workspace.set_live_world(scene_runtime().viewport.play(), scene_runtime().viewport.simulation());
         std::vector<DocumentTab> tabs;
         auto const               active = views_.active(host);
         for (auto const& view : views_.ordered()) {
@@ -4869,7 +4872,7 @@ private:
     }
 
     void sync_outliner() {
-        if (scene_runtime().viewport.playing()) {
+        if (scene_runtime().viewport.live()) {
             return;
         }
         auto& workspace = context_workspace();
@@ -4878,7 +4881,7 @@ private:
             workspace.set_scene_instance_context(*projection.source, projection.resolved,
                                                  projection.source_edit ? projection.source_edit->placement : 0);
         }
-        if (scene_runtime().viewport.simulating() || scene_runtime().viewport.failed() || !scene_runtime().viewport.available()) {
+        if (scene_runtime().viewport.failed() || !scene_runtime().viewport.available()) {
             workspace.set_scene(level_document(), hidden_graph_entities(level_document(), scene_view().hidden));
         } else {
             workspace.set_scene(level_document(), scene_runtime().viewport.hidden());
@@ -4901,7 +4904,7 @@ private:
     int selection_index() const { return selection_index({scene_view().document->primary()}); }
 
     void sync_inspector() {
-        if (scene_runtime().viewport.playing()) {
+        if (scene_runtime().viewport.live()) {
             return;
         }
         int const index = selection_index();
@@ -4912,6 +4915,9 @@ private:
 
     void sync_outline(int const index) {
         auto& viewport = scene_runtime().viewport;
+        if (viewport.live()) {
+            return;
+        }
         scene_runtime().selection_world.reset();
         SelectionOutline outline;
         if (active_level_id() && index >= 0 && viewport.available() && !viewport.failed() && !viewport.is_hidden(index)) {
@@ -5511,14 +5517,13 @@ private:
                 continue;
             }
             auto& workspace = tool->workspace;
-            workspace.set_play(scene_runtime().viewport.play());
-            if (scene_runtime().viewport.playing()) {
+            workspace.set_live_world(scene_runtime().viewport.play(), scene_runtime().viewport.simulation());
+            if (scene_runtime().viewport.live()) {
                 continue;
             }
             auto const* view = views_.find(views_.active(source));
             auto const  target = source_edit_target(view);
             workspace.set_source_edit_name(target ? document_name(*target) : L"");
-            workspace.set_simulating(scene_runtime().viewport.simulating());
             if (view && view->scene_state) {
                 auto const& projection = graph_projection(*view);
                 workspace.set_scene_instance_context(*projection.source, projection.resolved,
@@ -5707,7 +5712,7 @@ private:
     }
 
     void dispatch(Event const& event) {
-        if (actions_.transition() || ((!history_command(event.action) || scene_runtime().viewport.playing()) &&
+        if (actions_.transition() || ((!history_command(event.action) || scene_runtime().viewport.live()) &&
                                       !context_workspace().command_available(event.action, event.entity != 0))) {
             return;
         }
@@ -5769,10 +5774,10 @@ private:
                 auto& viewport = scene_runtime().viewport;
                 viewport.toggle_simulation(level_document(), *project_.session().database(), scene_view(),
                                            renderer::render_extraction(project_.session().settings().values));
-                context_workspace().set_simulating(viewport.simulating());
-                context_workspace().set_status(viewport.simulating() ? L"Stop Simulate to change viewport visibility or drag properties."
+                context_window().suspend_scene_input();
+                context_workspace().set_status(viewport.simulating() ? L"Simulation is read-only. Open another viewport to edit the Scene."
                                                                      : L"");
-                sync_graph_panels(context_host_);
+                sync_active_document();
                 break;
             }
             case Action::PlayScene:
@@ -5826,7 +5831,7 @@ private:
                 save_preferences();
                 break;
             case Action::FrameSelection:
-                if (event.entity && selection_index({event.entity}) != no_selection) {
+                if (!scene_runtime().viewport.live() && event.entity && selection_index({event.entity}) != no_selection) {
                     select({event.entity});
                 }
                 frame_selection();
@@ -5986,6 +5991,10 @@ private:
         if (context_window().take_key(VK_ESCAPE)) {
             finish_move(true);
             if (active_level_id()) {
+                if (scene_runtime().viewport.simulating()) {
+                    dispatch({.action = Action::ToggleSimulation});
+                    return;
+                }
                 set_camera_preview(0U);
                 scene_runtime().walking.reset();
                 if (navigation_job_ && navigation_job_->inputs.view == views_.active(context_host_)) {
@@ -6299,7 +6308,7 @@ private:
                 return Capture;
             }
         }
-        if (!scene_view().terrain_sculpt)
+        if (scene_runtime().viewport.simulating() || !scene_view().terrain_sculpt)
             return Ignored;
         return terrain_pointer(event, bounds);
     }
@@ -6448,7 +6457,13 @@ private:
                     return;
                 }
             }
-            select({pick_object(scene_runtime().viewport.world(), scene_view().camera, pixel.x, pixel.y, viewport.x, viewport.y)});
+            auto const picked =
+                pick_object(scene_runtime().viewport.world(), scene_view().camera, pixel.x, pixel.y, viewport.x, viewport.y);
+            if (auto const& simulation = scene_runtime().viewport.simulation()) {
+                simulation->inspect(picked);
+                return;
+            }
+            select({picked});
             if (scene_view().transform_tool == TransformTool::Move) {
                 if (auto const gizmo = viewport_gizmo(viewport)) {
                     auto& runtime = scene_runtime();

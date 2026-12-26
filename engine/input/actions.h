@@ -17,6 +17,8 @@ class Actions {
 public:
     explicit Actions(std::span<Binding const> bindings);
 
+    // Replace and release one action without disturbing held input for the rest.
+    void set_binding(std::size_t action, Binding binding);
     void set_bindings(std::span<Binding const> bindings);
     void input(core::InputEvent const& event);
     void reset();

@@ -87,7 +87,7 @@ AssetDropFeedback Workspace::asset_drop(ContentEntry const& entry, Point point, 
             }
         }
     }
-    bool const simulated = (s.simulating || !s.play.expired()) && intent && intent->edit.action != AssetAction::Move;
+    bool const simulated = s.live_world() && intent && intent->edit.action != AssetAction::Move;
     if (simulated) {
         intent.reset();
     }

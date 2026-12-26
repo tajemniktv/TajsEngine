@@ -204,24 +204,44 @@ def workflow(args, root):
             settle(detached)
             time.sleep(.35)
 
-            # Simulation uses a separate World. Other views keep their edit controls.
+            # Start with a dirty Scene. The running Inspector and its selection
+            # belong to the simulation even as another window edits the light.
+            def rename_light(host, name):
+                click(host, selected)
+                click(host, "details.field.0")
+                press_keys(host, 0x11, ord("A"))
+                type_text(host, name)
+                click(host, selected)
+                inspected(host, name)
+
+            def live_name(host, name):
+                wait_for(lambda: find(host, "live.inspector.name")["name"] == name, f"live Inspector to show {name!r}")
+
+            rename_light(main, "Simulation lamp")
+            inspected(detached, "Simulation lamp")
+            select_player(main)
             for host, other in [(main, detached), (detached, main)]:
                 click(host, "viewport.simulate")
                 wait_for(lambda: find(host, "viewport.simulate")["name"] == "Stop", "running simulation")
                 assert find(other, "viewport.simulate")["name"] == "Simulate"
-                controls = rows(host, "^details[.]animation[.](play|pause|seek|reset)$")
-                assert len(controls) == 4 and not any(row["enabled"] for row in controls.values())
+                assert find(host, "live.inspector.title")["name"] == "Simulation World · Read-only"
+                live_name(host, player_name)
+                editing = rows(host, "^details[.](field|animation)[.]|^outliner[.]visibility[.]")
+                assert not editing, list(editing)
+                assert not rows(other, "^live[.]inspector[.]")
                 assert find(other, "details.animation.play")["enabled"]
                 if host == main:
+                    click(host, f"live.entity.{regular_entity['id']}")
+                    live_name(host, "Simulation lamp")
+                    inspected(other, player_name)
+                    press_keys(host, 0x11, ord("Z"))
+                    click(other, selected)
+                    inspected(other, "Simulation lamp")
                     # Restrict hides and drags to the Edit view. Committing there and
                     # undoing must leave the other viewport's simulation running.
-                    click(host, selected)
-                    inspected(other, regular_entity["name"])
-                    assert not find(host, visibility)["enabled"]
-                    assert not find(host, "details.field.1")["enabled"]
                     assert find(other, visibility)["enabled"]
                     click(other, visibility)
-                    assert find(other, visibility)["name"] == "Show " + regular_entity["name"]
+                    assert find(other, visibility)["name"] == "Show Simulation lamp"
                     click(other, visibility)
                     field = find(other, "details.field.1")
                     assert field["enabled"]
@@ -232,14 +252,22 @@ def workflow(args, root):
                         wait_for(lambda: find(other, "details.field.1")["value"] != field["value"], "transform drag")
                     finally:
                         left(False)
-                    wait_for(lambda: find(other, "status.save")["name"] == "Unsaved (1)", "committed transform")
+                    wait_for(lambda: find(other, "status.save")["name"] == "Unsaved (2)", "committed transform")
                     assert find(host, "viewport.simulate")["name"] == "Stop"
                     press_keys(other, 0x11, ord("Z"))
                     wait_for(lambda: find(other, "details.field.1")["value"] == field["value"], "restored transform")
                     assert find(host, "viewport.simulate")["name"] == "Stop"
-                    select_player(other)
+                    rename_light(other, "Sibling lamp")
+                    live_name(host, "Simulation lamp")
                 click(host, "viewport.simulate")
                 wait_for(lambda: find(host, "viewport.simulate")["name"] == "Simulate", "stopped simulation")
+                if host == main:
+                    inspected(host, "Sibling lamp")
+                    press_keys(host, 0x11, ord("Z"))
+                    inspected(other, "Simulation lamp")
+                    press_keys(host, 0x11, ord("Z"))
+                    inspected(other, regular_entity["name"])
+                    select_player(host)
                 assert find(host, visibility)["enabled"]
                 assert find(host, "details.animation.play")["enabled"]
                 settle(host)

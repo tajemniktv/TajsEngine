@@ -22,6 +22,30 @@ struct ViewportWork {
 
 scene::Camera frame_scene_bounds(scene::Bounds const& bounds);
 
+// Simulate runs on the editor thread. Panels can inspect its World and
+// change its local selection, but only the viewport advances the session.
+class SceneSimulation {
+public:
+    SceneSimulation(scene::SceneDocument const& document, assets::AssetDatabase const& database, scene::RenderExtraction extraction,
+                    scene::EntityId selected)
+        : session_(document, database, extraction, runtime::SessionMode::Simulate), selected_(selected) {}
+
+    [[nodiscard]] runtime::PlaySession const& session() const { return session_; }
+    [[nodiscard]] scene::EntityId selected() const { return selected_; }
+    void inspect(scene::EntityId id) {
+        if (selected_ != id) {
+            selected_ = id;
+            selection_changed_ = true;
+        }
+    }
+
+private:
+    friend class SceneViewport;
+    runtime::PlaySession session_;
+    scene::EntityId      selected_;
+    bool                 selection_changed_ = true;
+};
+
 // One render view follows its document view across hosts. A view owns its
 // presentation and pose cache. Editor World playback belongs to the document.
 class SceneViewport {
@@ -55,18 +79,19 @@ public:
         return simulation_ ? saved_camera_ : view.camera;
     }
     [[nodiscard]] std::shared_ptr<application::PlayRuntime> const& play() const { return play_; }
+    [[nodiscard]] std::shared_ptr<SceneSimulation> const& simulation() const { return simulation_; }
     void start_play(runtime::PlayPreview preview, scene::Camera const& observer);
     bool poll_play(SIZE extent, float dpi);
     void stop_play();
     [[nodiscard]] std::uint64_t cached_pose_updates() const {
-        return simulation_ ? simulation_->cached_pose_updates() : cached_pose_updates_;
+        return simulation_ ? simulation_->session().cached_pose_updates() : cached_pose_updates_;
     }
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const {
         if (play_) {
             return play_->latest() ? play_->latest()->animation : std::vector<scene::AnimationPlayback>{};
         }
         if (simulation_) {
-            return simulation_->animation_playback();
+            return simulation_->session().animation_playback();
         }
         return preview_ ? preview_->playback() : std::vector<scene::AnimationPlayback>{};
     }
@@ -89,7 +114,7 @@ public:
     [[nodiscard]] bool failed() const { return failed_; }
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
     [[nodiscard]] renderer::FrameOptions const& frame() const { return play_ ? play_->options() : frame_; }
-    [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return simulation_ ? simulation_->world() : world_; }
+    [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return simulation_ ? simulation_->session().world() : world_; }
     [[nodiscard]] scene::Camera const& display_camera(SceneDocumentViewState const& view) const {
         if (play_ && play_->latest()) {
             return play_->latest()->observation.camera;
@@ -166,7 +191,7 @@ private:
     renderer::FrameOptions                      frame_;
     std::shared_ptr<EditorWorld>                preview_;
     EditorWorld::Revision                       extracted_;
-    std::unique_ptr<runtime::PlaySession>       simulation_;
+    std::shared_ptr<SceneSimulation>            simulation_;
     scene::Camera                               saved_camera_, saved_bookmark_;
     scene::EntityId                             saved_preview_ = 0;
     std::shared_ptr<application::PlayRuntime>   play_;

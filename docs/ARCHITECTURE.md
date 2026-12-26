@@ -665,6 +665,8 @@ evaluates its projection without placement overrides.
 Preview state stays out of project history. **Simulate** captures the view's
 visibility and runs the same animation and physics as Play with no player
 or gameplay controls. It keeps editor navigation and inspection available.
+The Outliner and Inspector show the simulation's own selection and read-only
+state. Sibling Edit views still edit the working Scene.
 Stopping either mode restores the editing camera and returns to the latest
 Scene draft, including edits made in another viewport.
 Docking moves the view to another host and preserves its state. Closing the
@@ -870,6 +872,8 @@ Scene. Removing an inherited component suppresses it on that placement.
 **Review overrides** can restore the component from the current source
 without clearing edits to other properties. **Edit Source in Context**
 excludes that placement's overrides and outgoing member bindings.
+For a nested member the in-context action names the enclosing source
+Scene that receives the edit. **Edit Source** opens the member's own Scene.
 
 The containing Scene's optional graph `bindings` list addresses both ends
 of each connection. A local child attached to an inherited parent belongs
@@ -883,8 +887,9 @@ on the placement lets the author remap or discard it.
 **Detach** keeps the placement ID and allocates local IDs for inherited
 members. The project session follows incoming Scene dependencies and stages
 affected overrides, bindings and active selectors in the same transaction.
-Unverifiable remaps block the edit. Save the affected Scenes together if
-separating them would strand a reference. An evaluated World cannot be
+Unverifiable remaps block the edit. Resolve missing edits in nested sources
+before detaching. Save the affected Scenes together if separating them
+would strand a reference or a component override. An evaluated World cannot be
 saved as a draft. See the [linked Scene tests](../tests/native/scene/composition_instances.cpp).
 
 The editor camera belongs to a document view. On close or project change the
@@ -3000,6 +3005,8 @@ This is a local quick comparison. It does not create an authored Experiment
 asset, a benchmark or a persistent Lab layout. See
 [Compare renderers](DEVELOPMENT.md#compare-renderers) for the controls,
 artifact layout and replay command.
+
+#### Units
 
 Use meters for world distances and seconds for physical rates. Mesh scale is
 dimensionless. Directional illuminance uses lux, point and spot intensity use

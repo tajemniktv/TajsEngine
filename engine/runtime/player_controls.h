@@ -31,6 +31,7 @@ public:
     explicit PlayerControls(PlayerBindings const& bindings = {});
 
     void set_bindings(PlayerBindings const& bindings);
+    void set_look_button(core::PointerButton button);
     void input(core::InputEvent const& event);
     void reset();
     void set_active(bool active);

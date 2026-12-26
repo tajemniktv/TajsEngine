@@ -132,14 +132,31 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
     return result.stdout.decode("utf-8-sig").strip()
 
 
-def widget(handle, automation_id, horizontal=0.5):
-    command = f"""
+def _automation_root(handle):
+    # Windows includes owned windows in Descendants. Identical automation
+    # IDs in sibling viewports must resolve to the requested native host.
+    return f"""
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{handle})
+$walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+function Test-EditorWindowElement($element) {{
+    while ($null -ne $element) {{
+        $window = $element.Current.NativeWindowHandle
+        if ($window -ne 0) {{ return $window -eq {handle} }}
+        $element = $walker.GetParent($element)
+    }}
+    return $false
+}}
+"""
+
+
+def widget(handle, automation_id, horizontal=0.5):
+    command = _automation_root(handle) + f"""
 $condition = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '{automation_id}')
-$item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-if ($item -eq $null) {{ exit 2 }}
-$r = $item.Current.BoundingRectangle
+    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '{automation_id.replace("'", "''")}')
+$items = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
+    Where-Object {{ Test-EditorWindowElement $_ }})
+if ($items.Count -ne 1) {{ exit 2 }}
+$r = $items[0].Current.BoundingRectangle
 if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) {{ exit 2 }}
 """
     command += f'Write-Output ("{{0}},{{1}}" -f [int]($r.X + $r.Width * {horizontal}), [int]($r.Y + $r.Height * 0.5))'
@@ -149,8 +166,7 @@ if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) {{ exit 2 }}
 
 def automation_snapshot(handle, process_id, id_pattern="."):
     """Inspect current screen-space names, values, roles, patterns and focus."""
-    data = powershell_ui(f"""
-$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{handle})
+    data = powershell_ui(_automation_root(handle) + f"""
 if ($root.Current.ProcessId -ne {process_id}) {{ throw 'UI Automation target changed process' }}
 $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
     [System.Windows.Automation.Condition]::TrueCondition)
@@ -158,6 +174,7 @@ $rows = @(
   foreach ($item in $items) {{
     $current = $item.Current
     if ($current.AutomationId -notmatch '{id_pattern.replace("'", "''")}') {{ continue }}
+    if (-not (Test-EditorWindowElement $item)) {{ continue }}
     $rect = $current.BoundingRectangle
     if ($current.IsOffscreen -or $rect.IsEmpty) {{ continue }}
     $patterns = @($item.GetSupportedPatterns() | ForEach-Object {{ $_.ProgrammaticName }})
@@ -190,12 +207,12 @@ def automation_act(handle, process_id, automation_id, operation, value=""):
         "invoke": ("InvokePattern", "$pattern.Invoke()"),
         "value": ("ValuePattern", "$pattern.SetValue($value)"),
     }[operation]
-    powershell_ui(f"""
-$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{handle})
+    powershell_ui(_automation_root(handle) + f"""
 if ($root.Current.ProcessId -ne {process_id}) {{ throw 'UI Automation target changed process' }}
 $condition = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '{automation_id.replace("'", "''")}')
-$items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+$items = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
+    Where-Object {{ Test-EditorWindowElement $_ }})
 if ($items.Count -ne 1 -or $items[0].Current.IsOffscreen -or -not $items[0].Current.IsEnabled) {{
     throw 'UI Automation target is missing, disabled or ambiguous'
 }}

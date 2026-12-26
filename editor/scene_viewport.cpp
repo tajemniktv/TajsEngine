@@ -86,7 +86,7 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
             renderer_ = std::make_shared<RenderView>(this->frame(), resources, shaders);
         }
         if (simulation_) {
-            publication_ = simulation_->world();
+            publication_ = world();
         }
         dirty_ = configuration_changed_ = true;
         failed_ = false;
@@ -331,11 +331,12 @@ void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
         return;
     }
     if (simulation_) {
-        auto const revision = simulation_->scene_revision();
-        simulation_->set_preview_camera(next);
-        if (revision != simulation_->scene_revision() || next.near_distance_m != view.camera.near_distance_m) {
-            publication_ = simulation_->world();
-            outline_.update(simulation_->world(), hidden_);
+        auto&      session = simulation_->session_;
+        auto const revision = session.scene_revision();
+        session.set_preview_camera(next);
+        if (revision != session.scene_revision() || next.near_distance_m != view.camera.near_distance_m) {
+            publication_ = session.world();
+            outline_.update(session.world(), hidden_);
         }
         view.camera = next;
         reset_ |= camera_cut;
@@ -428,15 +429,17 @@ void SceneViewport::toggle_simulation(scene::SceneDocument const& document, asse
         if (play_ || !renderer_ || failed_ || drag_revision_ || publication_pending_)
             throw std::runtime_error("Wait for the Scene to finish loading or editing.");
         auto visible = viewport_scene(document, view.hidden, 0);
-        auto session =
-            std::make_unique<runtime::PlaySession>(visible.document(document), database, extraction, runtime::SessionMode::Simulate);
-        session->set_preview_camera(view.camera);
-        publication_ = session->world();
+        auto simulation = std::make_shared<SceneSimulation>(visible.document(document), database, extraction, view.document->primary());
+        simulation->session_.set_preview_camera(view.camera);
+        publication_ = simulation->session().world();
         saved_camera_ = view.camera;
         saved_bookmark_ = view.bookmark;
         saved_preview_ = std::exchange(view.preview_camera, 0);
-        simulation_ = std::move(session);
-        outline_.update(simulation_->world(), hidden_);
+        simulation_ = std::move(simulation);
+        // viewport_scene already removed hidden entities. Its rows no longer
+        // match the Edit mask, which refresh rebuilds from view.hidden at Stop.
+        hidden_.clear();
+        outline_ = {};
         simulation_elapsed_ = {};
     }
     dirty_ = reset_ = true;
@@ -450,13 +453,19 @@ void SceneViewport::tick_preview(scene::SceneDocument const& document, assets::A
     }
     if (simulation_) {
         using namespace std::chrono;
+        auto& session = simulation_->session_;
+        if (std::exchange(simulation_->selection_changed_, false)) {
+            auto const& level = session.level();
+            auto const  index = level.index(simulation_->selected());
+            set_outline(index && !is_hidden(*index) ? SelectionOutline(level, scene::EntityTransforms(level), *index) : SelectionOutline{});
+        }
         simulation_elapsed_ += duration_cast<nanoseconds>(duration<float>(elapsed));
         if (!publication_) {
-            auto const revision = simulation_->scene_revision();
-            simulation_->advance(std::exchange(simulation_elapsed_, nanoseconds{}));
-            if (simulation_->scene_revision() != revision) {
-                publication_ = simulation_->world();
-                outline_.update(simulation_->world(), hidden_);
+            auto const revision = session.scene_revision();
+            session.advance(std::exchange(simulation_elapsed_, nanoseconds{}));
+            if (session.scene_revision() != revision) {
+                publication_ = session.world();
+                outline_.update(session.world(), hidden_);
                 dirty_ = true;
             }
         }

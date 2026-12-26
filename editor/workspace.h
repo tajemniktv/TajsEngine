@@ -44,6 +44,7 @@ struct CompletedRenderFrame;
 namespace tajs::editor {
 struct ImportRequest;
 struct DiagnosticsView;
+class SceneSimulation;
 constexpr int no_selection = -1;
 
 enum class AssetPreviewState { Loading, Ready, Stale, Unavailable };
@@ -145,8 +146,7 @@ public:
     void set_history(HistoryScope scope, scene::HistoryPreview undo, scene::HistoryPreview redo);
     void set_status(std::wstring value, assets::AssetId imported = {});
     void set_capture_pending(bool pending);
-    void set_simulating(bool simulating);
-    void set_play(std::shared_ptr<application::PlayRuntime> const& play);
+    void set_live_world(std::shared_ptr<application::PlayRuntime> const& play, std::shared_ptr<SceneSimulation> const& simulation);
     void set_pipeline_status(std::wstring detail, bool failed, bool gpu_validation);
     void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);

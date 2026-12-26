@@ -109,6 +109,34 @@ TEST(RuntimePlayerControls, CancelsPendingLookWhenCaptureIsLost) {
     EXPECT_FLOAT_EQ(camera.yaw, 10.F * .0035F);
 }
 
+TEST(RuntimePlayerControls, SwitchingLookButtonCancelsDragButPreservesOtherActions) {
+    PlayerControls controls({.forward = std::uint32_t{'I'}});
+    scene::Camera  camera;
+    controls.input({.type = KeyDown, .key = 'I'});
+    controls.input({.type = KeyDown, .key = 'N'});
+    controls.input({.type = PointerDown, .button = core::PointerButton::Right});
+    controls.input({.type = PointerMove, .position = {30, 20}});
+    controls.set_look_button(core::PointerButton::Middle);
+    controls.input({.type = PointerMove, .position = {40, 10}});
+    controls.input({.type = PointerMove, .position = {60, 10}});
+    EXPECT_TRUE(controls.step(camera, 250ms));
+    EXPECT_FLOAT_EQ(camera.position.z, 1.F);
+    EXPECT_FLOAT_EQ(camera.yaw, 0.F);
+    EXPECT_FLOAT_EQ(camera.pitch, 0.F);
+    EXPECT_TRUE(controls.consume_next_clip());
+    EXPECT_FALSE(controls.consume_next_clip());
+
+    controls.input({.type = KeyUp, .key = 'I'});
+    controls.input({.type = PointerDown, .position = {60, 10}, .button = core::PointerButton::Right});
+    controls.input({.type = PointerMove, .position = {70, 10}});
+    EXPECT_FALSE(controls.step(camera, 250ms));
+    controls.input({.type = PointerDown, .position = {70, 10}, .button = core::PointerButton::Middle});
+    controls.input({.type = PointerMove, .position = {80, 10}});
+    EXPECT_TRUE(controls.step(camera, 250ms));
+    EXPECT_FLOAT_EQ(camera.yaw, 10.F * .0035F);
+    EXPECT_FLOAT_EQ(camera.position.z, 1.F);
+}
+
 TEST(RuntimePlayerControls, RebindsKeyboardAndMouseActionsWithoutInheritingHeldState) {
     PlayerControls controls;
     scene::Camera  camera;

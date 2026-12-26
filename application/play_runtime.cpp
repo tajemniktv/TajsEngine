@@ -64,7 +64,7 @@ struct PlayRuntime::State {
         observer.reset();
         auto& session = play.session();
         if (session.has_player()) {
-            session.controls().set_bindings({.look = session.observer_camera() ? core::PointerButton::Middle : core::PointerButton::Right});
+            session.controls().set_look_button(session.observer_camera() ? core::PointerButton::Middle : core::PointerButton::Right);
         }
     }
 

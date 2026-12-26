@@ -25,6 +25,11 @@ void PlayerControls::set_bindings(PlayerBindings const& bindings) {
     reset_pointer();
 }
 
+void PlayerControls::set_look_button(core::PointerButton button) {
+    actions_.set_binding(Look, button);
+    reset_pointer();
+}
+
 void PlayerControls::input(core::InputEvent const& event) {
     using enum core::InputType;
     bool const held = actions_.held(NextClip);

@@ -304,9 +304,10 @@ struct Workspace::State {
     void build_outliner(Item& root, Box b);
     void build_details(Item& root, Box b);
     void build_play_view(Item& root, Box bounds);
-    void build_play_outliner(Item& root, Box bounds, application::PlayRuntime& run);
-    void build_play_details(Item& root, Box bounds);
-    void poll_play();
+    void build_live_outliner(Item& root, Box bounds);
+    void build_live_details(Item& root, Box bounds);
+    void poll_live_world();
+    bool live_world() const { return !play.expired() || !simulation.expired(); }
     bool play_key(ui::InputEvent const& event);
     ui::InputReply play_pointer(ui::InputEvent event, Box bounds);
     void animation_timeline(Item& list, float& y, float width, float row, scene::EntityId entity, assets::AssetRecord const& record,
@@ -413,11 +414,11 @@ struct Workspace::State {
     void show_navigation_exclusions();
     std::wstring                                          pipeline_status;
     bool                                                  capture_pending = false;
-    bool                                                  simulating = false;
+    std::weak_ptr<SceneSimulation>                        simulation;
     std::weak_ptr<application::PlayRuntime>               play;
     std::shared_ptr<application::PlayFrame const>         play_frame;
-    std::chrono::steady_clock::time_point                 play_readout{};
-    float                                                 play_scroll = 0;
+    std::chrono::steady_clock::time_point                 live_readout{};
+    float                                                 live_outliner_scroll = 0;
     bool                                                  pipeline_failed = false;
     bool                                                  pipeline_validation = false;
     platform::SystemLoad                                  system_load;

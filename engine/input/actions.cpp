@@ -3,6 +3,8 @@
 namespace tajs::input {
 Actions::Actions(std::span<Binding const> bindings) { set_bindings(bindings); }
 
+void Actions::set_binding(std::size_t action, Binding binding) { actions_.at(action) = {binding}; }
+
 void Actions::set_bindings(std::span<Binding const> bindings) {
     std::vector<Action> next;
     next.reserve(bindings.size());

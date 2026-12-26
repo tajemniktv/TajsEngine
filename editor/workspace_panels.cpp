@@ -30,7 +30,6 @@ using assets::MaterialPropertyRange;
 namespace {
 constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 constexpr std::uint64_t gibibyte = 1024ULL * mebibyte;
-constexpr auto          simulation_visibility_hint = L"Stop Simulate to change viewport visibility.";
 
 std::wstring budget_value(std::uint64_t const bytes) {
     return std::format(L"{:.9g}", static_cast<double>(bytes) / static_cast<double>(gibibyte));
@@ -401,8 +400,8 @@ void Workspace::State::select_row(OutlinerRow const& row, ui::SelectionChange op
 }
 
 void Workspace::State::build_outliner(Item& root, Box b) {
-    if (auto run = play.lock()) {
-        build_play_outliner(root, b, *run);
+    if (live_world()) {
+        build_live_outliner(root, b);
         return;
     }
     auto& dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
@@ -425,9 +424,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                           {.id = "outliner.action.add", .label = L"Add entity", .choose = [this] { send({.action = Action::AddMenu}); }},
                           {.id = "outliner.action.show_all",
                            .label = L"Show all objects",
-                           .choose = [this] { send({.action = Action::ShowAllObjects}); },
-                           .enabled = !simulating,
-                           .tooltip = simulating ? simulation_visibility_hint : L""},
+                           .choose = [this] { send({.action = Action::ShowAllObjects}); }},
                       });
         });
     style_button(more, Icon::More, false, true, true);
@@ -690,9 +687,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                 .tooltip = hint},
                                {.id = "outliner.context.visibility",
                                 .label = std::format(L"{} {} entities", row.hidden ? L"Show" : L"Hide", ids.size()),
-                                .choose = [apply_group] { apply_group(Action::ToggleObjectVisibility); },
-                                .enabled = !simulating,
-                                .tooltip = simulating ? simulation_visibility_hint : L""},
+                                .choose = [apply_group] { apply_group(Action::ToggleObjectVisibility); }},
                                {.id = "outliner.context.delete",
                                 .label = std::format(L"Delete {} entities", ids.size()),
                                 .choose = [apply_group] { apply_group(Action::DeleteObject); },
@@ -760,14 +755,10 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 }
                 items.push_back({.id = "outliner.context.visibility",
                                  .label = row.hidden ? L"Show in viewport" : L"Hide in viewport",
-                                 .choose = [select] { select(Action::ToggleObjectVisibility); },
-                                 .enabled = !simulating,
-                                 .tooltip = simulating ? simulation_visibility_hint : L""});
-                items.push_back({.id = "outliner.context.all",
-                                 .label = L"Show all objects",
-                                 .choose = [this] { send({.action = Action::ShowAllObjects}); },
-                                 .enabled = !simulating,
-                                 .tooltip = simulating ? simulation_visibility_hint : L""});
+                                 .choose = [select] { select(Action::ToggleObjectVisibility); }});
+                items.push_back({.id = "outliner.context.all", .label = L"Show all objects", .choose = [this] {
+                                     send({.action = Action::ShowAllObjects});
+                                 }});
                 if (row.object >= 0) {
                     bool const editable = structure_editable(row.entity);
                     bool const instance = linked != scene_instance_context.end() && linked->second.instance == row.entity;
@@ -871,10 +862,10 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         }
         auto& visibility = button(
             list, key("outliner.visibility", row.entity), {.x = view.width - 29.0F, .y = y, .width = 26.0F, .height = row_height - 2.0F},
-            row.hidden ? L"Show " + row.name : L"Hide " + row.name, [select] { select(Action::ToggleObjectVisibility); }, !simulating,
-            false, Role::Toggle, row.hidden ? L"Off" : L"On");
+            row.hidden ? L"Show " + row.name : L"Hide " + row.name, [select] { select(Action::ToggleObjectVisibility); }, true, false,
+            Role::Toggle, row.hidden ? L"Off" : L"On");
         style_button(visibility, row.hidden ? Icon::EyeOff : Icon::Eye, false, true, true);
-        tooltips[visibility.id] = simulating ? simulation_visibility_hint : visibility.label;
+        tooltips[visibility.id] = visibility.label;
     }
     scrollbar(dock, "outliner.scroll", {.x = b.width - 11.0F, .y = view.y, .width = 10.0F, .height = view.height}, scene_view().outliner_y,
               content);
@@ -1017,8 +1008,8 @@ void Workspace::update_drag(scene::EntityRecord const& object, bool const dirty)
 }
 
 void Workspace::State::build_details(Item& root, Box b) {
-    if (!play.expired()) {
-        build_play_details(root, b);
+    if (live_world()) {
+        build_live_details(root, b);
         return;
     }
     auto const* tab = active_tab();
@@ -1147,10 +1138,6 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
         auto       item = node(widget_id, Role::TextField, bounds, std::move(title));
         auto const view = active_tab() ? active_tab()->view : ViewId{};
-        if (simulating) {
-            item.enabled = false;
-            tooltips[item.id] = L"Stop Simulate to edit the transform.";
-        }
         controls.bind_numeric(
             item, std::move(value), std::move(options),
             [commit = std::move(commit), to_property](std::wstring input) { commit(to_property(std::move(input))); },
@@ -1671,10 +1658,6 @@ void Workspace::State::build_details(Item& root, Box b) {
                 auto       hour = node("details.environment.clock.hours", Role::TextField,
                                        {.x = w * .57F, .y = y, .width = w * .41F, .height = 24.F}, hour_title);
                 auto const view = active_tab() ? active_tab()->view : ViewId{};
-                if (simulating && live) {
-                    hour.enabled = false;
-                    tooltips[hour.id] = L"Stop Simulate to edit the sky clock time.";
-                }
                 controls.bind_numeric(
                     hour, number(clock->hours), {.minimum = 0, .maximum = std::nextafter(24.F, 0.F), .step = .1},
                     [edit_clock](std::wstring value) { edit_clock("hours", std::move(value)); },
@@ -1821,40 +1804,26 @@ void Workspace::State::build_details(Item& root, Box b) {
                                  }
                              });
             auto const half = (w - 12.F) * .5F;
-            button(
-                list, "details.animation.play", {4.F, y, half, 24.F}, L"Play preview",
-                [this, entity] {
-                    send_asset({.action = AssetAction::ControlPreview, .entity = entity, .preview = PreviewCommand::PlayClip});
-                },
-                !simulating);
-            button(
-                list, "details.animation.pause", {8.F + half, y, half, 24.F}, L"Pause",
-                [this, entity] {
-                    send_asset({.action = AssetAction::ControlPreview, .entity = entity, .preview = PreviewCommand::PauseClip});
-                },
-                !simulating);
+            button(list, "details.animation.play", {4.F, y, half, 24.F}, L"Play preview", [this, entity] {
+                send_asset({.action = AssetAction::ControlPreview, .entity = entity, .preview = PreviewCommand::PlayClip});
+            });
+            button(list, "details.animation.pause", {8.F + half, y, half, 24.F}, L"Pause", [this, entity] {
+                send_asset({.action = AssetAction::ControlPreview, .entity = entity, .preview = PreviewCommand::PauseClip});
+            });
             y += row;
-            button(
-                list, "details.animation.seek", {4.F, y, half, 24.F}, L"Preview time…",
-                [this, entity, time = player.time_seconds] {
-                    ask_asset_text(L"Preview time (seconds)", number(time), [this, entity](std::wstring value) {
-                        send_asset({.action = AssetAction::ControlPreview,
-                                    .value = std::move(value),
-                                    .entity = entity,
-                                    .preview = PreviewCommand::SeekClip});
-                    });
-                },
-                !simulating);
-            button(
-                list, "details.animation.reset", {8.F + half, y, half, 24.F}, L"Authored pose",
-                [this, entity] {
-                    send_asset({.action = AssetAction::ControlPreview, .entity = entity, .preview = PreviewCommand::ResetClip});
-                },
-                !simulating);
+            button(list, "details.animation.seek", {4.F, y, half, 24.F}, L"Preview time…", [this, entity, time = player.time_seconds] {
+                ask_asset_text(L"Preview time (seconds)", number(time), [this, entity](std::wstring value) {
+                    send_asset({.action = AssetAction::ControlPreview,
+                                .value = std::move(value),
+                                .entity = entity,
+                                .preview = PreviewCommand::SeekClip});
+                });
+            });
+            button(list, "details.animation.reset", {8.F + half, y, half, 24.F}, L"Authored pose", [this, entity] {
+                send_asset({.action = AssetAction::ControlPreview, .entity = entity, .preview = PreviewCommand::ResetClip});
+            });
             y += row;
-            if (!simulating) {
-                animation_timeline(list, y, w, row, entity, *record, clip);
-            }
+            animation_timeline(list, y, w, row, entity, *record, clip);
             setting_field("animation.time", L"Start time (s)", number(player.time_seconds));
             setting_field("animation.speed", L"Speed", number(player.speed));
             auto const toggle = [&](std::string property, std::wstring title, bool value) {

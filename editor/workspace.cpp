@@ -342,8 +342,16 @@ bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::Entit
 bool Workspace::State::command_available(Action action, bool explicit_entity) const {
     auto const* tab = active_tab();
     bool const  level = tab && tab->document.kind == scene::DocumentKind::Scene;
-    if (!play.expired()) {
+    if (live_world()) {
         switch (action) {
+            case Action::ToggleSimulation:
+            case Action::ViewModeMenu:
+            case Action::SetOutput:
+            case Action::FrameSelection:
+            case Action::Bookmark:
+            case Action::RestoreCamera:
+            case Action::ResetCamera:
+                return level && !simulation.expired();
             case Action::Open:
             case Action::Close:
             case Action::PlayScene:
@@ -382,11 +390,11 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::CancelCapture:
             return capture_pending;
         case Action::CompareRenderers:
-            return level && !simulating && play.expired();
+            return level && !live_world();
         case Action::PlayScene:
         case Action::PlaySceneWalking:
         case Action::PlaySceneWithoutPlayer:
-            return level && !simulating && (!capture_pending || !play.expired());
+            return level && simulation.expired() && (!capture_pending || !play.expired());
         case Action::SaveAs:
         case Action::NewSceneViewport:
         case Action::ViewModeMenu:
@@ -419,9 +427,9 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::RenameObject:
             return selected;
         case Action::ToggleObjectVisibility:
-            return selected && !simulating;
+            return selected;
         case Action::ShowAllObjects:
-            return graph && !simulating;
+            return graph;
         case Action::SelectObject:
         case Action::AddMenu:
         case Action::Inspector:
@@ -1076,7 +1084,8 @@ void Workspace::State::build_viewport(Item& root) {
     }
     auto const* tab = active_tab();
     auto const  level = tab ? tab->scene_state : nullptr;
-    bool const  sculpt = level && level->terrain_sculpt;
+    bool const  simulating = !simulation.expired();
+    bool const  sculpt = !simulating && level && level->terrain_sculpt;
     auto        image = node("viewport.image", Role::Image, v, L"Live scene viewport");
     if (level) {
         image.on_input = [this, sculpt](Item& item, InputEvent const& event) {
@@ -1101,7 +1110,7 @@ void Workspace::State::build_viewport(Item& root) {
     constexpr float gap = 8.0F;
     constexpr float band = 35.0F;
     constexpr float performance_width = 152.0F;
-    bool const      nav = level && level->navigation_tools;
+    bool const      nav = !simulating && level && level->navigation_tools;
     // Keep the mode switch and scrollable palette reachable in short detached views.
     bool const  compact_palette = (sculpt || nav) && v.height < 270.F;
     bool const  hud = diagnostics_hud && !compact_palette;
@@ -1116,7 +1125,7 @@ void Workspace::State::build_viewport(Item& root) {
         return;
     }
     float const middle = v.x + v.width * .5F;
-    bool const  transforming = !sculpt && transform_tool != TransformTool::Select;
+    bool const  transforming = !simulating && !sculpt && transform_tool != TransformTool::Select;
     bool const  stacked_tools = transforming && available < 302.0F;
     float const tools_width = transforming && !stacked_tools ? 302.0F : 171.0F;
     float const tools_height = stacked_tools ? 2.0F * band : band;
@@ -1160,7 +1169,8 @@ void Workspace::State::build_viewport(Item& root) {
             auto const& display = TextLine(self.label, b.height, style).width() <= title.width ? self.label : self.value;
             caption(out, title, display, style);
         };
-
+    }
+    if (!simulating && !compact_palette) {
         auto& tools =
             group("viewport.toolbar", {.x = tools_left, .y = tools_top, .width = tools_width, .height = tools_height}, L"Transform tools");
         icon_button(tools, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::SelectTool, Icon::Select, L"Select",
@@ -1261,7 +1271,7 @@ void Workspace::State::build_viewport(Item& root) {
         };
         next_warning += height + gap;
     }
-    if (!source_edit_name.empty() && available >= 250.F) {
+    if (!simulating && !source_edit_name.empty() && available >= 250.F) {
         float const width = std::min(390.F, available);
         auto& context = group("viewport.source_edit", {.x = left, .y = next_warning, .width = width, .height = band}, L"Source editing");
         label(context, "viewport.source_edit.name", {.x = 9.F, .y = 0.F, .width = width - 63.F, .height = band},
@@ -1275,63 +1285,69 @@ void Workspace::State::build_viewport(Item& root) {
     bool const      path = renderer::frame_uses_path_transport(frame);
 
     auto const bottom_row = v.bottom() - inset - band - (pipeline_status.empty() ? 0.F : band + gap);
-    auto&      bottom = group("viewport.footer", {footer_left, bottom_row, controls_width, band}, L"Viewport actions");
+    if (simulating) {
+        auto& controls = group("viewport.footer", {footer_left, bottom_row, std::min(footer_width, 314.F), band}, L"Simulation");
+        auto& stop =
+            button(controls, "viewport.simulate", {3.F, 3.F, 62.F, 29.F}, L"Stop", [this] { send({.action = Action::ToggleSimulation}); });
+        style_button(stop, Icon::None, true);
+        tooltips[stop.id] = L"Stop simulation and return to Edit.";
+        icon_button(controls, {68.F, 3.F, 33.F, 29.F}, Action::FrameSelection, Icon::Frame, L"Frame selection", L"Frame selection");
+        label(controls, "viewport.simulation", {105.F, 0.F, 205.F, band}, footer_width >= 314.F ? L"Simulate · Editor camera" : L"Simulate",
+              live);
+        return;
+    }
+    auto& bottom = group("viewport.footer", {footer_left, bottom_row, controls_width, band}, L"Viewport actions");
     icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CaptureMenu, Icon::Camera, L"Capture",
                 L"Save a snapshot, export a converged PNG or compare renderers");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
                 L"Frame selection", selection >= 0);
     if (play_width > 0.F) {
         icon_button(bottom, {69.F, 3.F, play_width, 29.F}, Action::PlayScene, Icon::Play, L"Play Scene",
-                    simulating ? L"Stop Simulate before starting Play."
-                               : L"Play in this viewport. F1 controls, F8 detach camera, Esc stop.",
-                    !simulating);
+                    L"Play in this viewport. F1 controls, F8 detach camera, Esc stop.");
     }
     if (simulation_width > 0.F) {
-        auto& simulation = button(
-            bottom, "viewport.simulate", {69.F + play_width, 3.F, simulation_width, 29.F}, simulating ? L"Stop" : L"Simulate",
-            [this] { send({.action = Action::ToggleSimulation}); }, true, simulating);
-        style_button(simulation, Icon::None, simulating, false, true);
-        tooltips[simulation.id] = simulating ? L"Stop simulation and restore the Scene." : L"Run physics and animation in this viewport.";
+        auto& start = button(bottom, "viewport.simulate", {69.F + play_width, 3.F, simulation_width, 29.F}, L"Simulate",
+                             [this] { send({.action = Action::ToggleSimulation}); });
+        style_button(start, Icon::None, false, false, true);
+        tooltips[start.id] = L"Run physics and animation in this viewport.";
     }
-    auto& mode = button(
-        bottom, "viewport.mode", {70.F + playback_width, 3.F, controls_width - 73.F - playback_width, 29.F},
-        sculpt ? L"Terrain"
-        : nav  ? L"Navigation"
-               : L"Select",
-        [this, level] {
-            auto const* anchor = tree.find("viewport.mode");
-            if (!anchor || !level) {
-                return;
-            }
-            auto const choose = [this, level](bool terrain, bool navigation) {
-                level->terrain_sculpt = terrain;
-                level->navigation_tools = navigation;
-                if (viewport_input) {
-                    viewport_input({.type = InputType::PointerLeave}, {});
-                }
-                request();
-            };
-            open_menu("menu.viewport.mode", anchor->bounds,
-                      {{.id = "mode.select", .label = L"Select", .choose = [choose] { choose(false, false); }},
-                       {.id = "mode.terrain",
-                        .label = L"Terrain",
-                        .choose = [choose] { choose(true, false); },
-                        .tooltip = L"Point at terrain to sculpt or paint. Escape cancels a stroke."},
-                       {.id = "mode.navigation",
-                        .label = L"Navigation",
-                        .choose = [choose] { choose(false, true); },
-                        .enabled = !level->source_edit},
-                       {.id = "viewport.walk",
-                        .label = L"Collision Walk",
-                        .choose = [this] { send({.action = Action::ToggleWalking}); },
-                        .tooltip = L"Walk on collision surfaces with WASD. Escape stops."},
-                       {.id = "mode.previews",
-                        .label = L"Scene previews",
-                        .enabled = !simulating,
-                        .tooltip = simulating ? L"Stop Simulate to control previews." : L"Preview time is shared across Scene views.",
-                        .children = preview_items()}},
-                      false, true);
-        });
+    auto& mode = button(bottom, "viewport.mode", {70.F + playback_width, 3.F, controls_width - 73.F - playback_width, 29.F},
+                        sculpt ? L"Terrain"
+                        : nav  ? L"Navigation"
+                               : L"Select",
+                        [this, level] {
+                            auto const* anchor = tree.find("viewport.mode");
+                            if (!anchor || !level) {
+                                return;
+                            }
+                            auto const choose = [this, level](bool terrain, bool navigation) {
+                                level->terrain_sculpt = terrain;
+                                level->navigation_tools = navigation;
+                                if (viewport_input) {
+                                    viewport_input({.type = InputType::PointerLeave}, {});
+                                }
+                                request();
+                            };
+                            open_menu("menu.viewport.mode", anchor->bounds,
+                                      {{.id = "mode.select", .label = L"Select", .choose = [choose] { choose(false, false); }},
+                                       {.id = "mode.terrain",
+                                        .label = L"Terrain",
+                                        .choose = [choose] { choose(true, false); },
+                                        .tooltip = L"Point at terrain to sculpt or paint. Escape cancels a stroke."},
+                                       {.id = "mode.navigation",
+                                        .label = L"Navigation",
+                                        .choose = [choose] { choose(false, true); },
+                                        .enabled = !level->source_edit},
+                                       {.id = "viewport.walk",
+                                        .label = L"Collision Walk",
+                                        .choose = [this] { send({.action = Action::ToggleWalking}); },
+                                        .tooltip = L"Walk on collision surfaces with WASD. Escape stops."},
+                                       {.id = "mode.previews",
+                                        .label = L"Scene previews",
+                                        .tooltip = L"Preview time is shared across Scene views.",
+                                        .children = preview_items()}},
+                                      false, true);
+                        });
     style_button(mode, Icon::None, false, false, true, true);
     tooltips[mode.id] = L"Choose viewport tools and Scene previews";
     float const camera_width = stack_camera ? std::min(240.F, footer_width) : std::min(240.F, footer_width - controls_width - gap);
@@ -2091,7 +2107,7 @@ Tree& Workspace::semantic_tree() {
 }
 
 void Workspace::poll() {
-    state_->poll_play();
+    state_->poll_live_world();
     if (state_->layout.output_log_visible) {
         state_->refresh_log();
     }
@@ -2256,13 +2272,6 @@ void Workspace::set_status(std::wstring value, assets::AssetId imported) {
 void Workspace::set_capture_pending(bool pending) {
     if (state_->capture_pending != pending) {
         state_->capture_pending = pending;
-        state_->request();
-    }
-}
-
-void Workspace::set_simulating(bool simulating) {
-    if (state_->simulating != simulating) {
-        state_->simulating = simulating;
         state_->request();
     }
 }
@@ -2633,7 +2642,7 @@ void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> cons
     for (auto action : {Action::Undo, Action::Redo, Action::UndoProject, Action::RedoProject}) {
         auto       item = entry(action);
         auto const proposal = preview ? preview(action) : scene::HistoryPreview{};
-        item.enabled = s.play.expired() && can_restore(proposal);
+        item.enabled = !s.live_world() && can_restore(proposal);
         if (proposal.action) {
             auto const request = reviewed_action(action, s.history_scope, proposal.action);
             auto const label = std::wstring(command_descriptor(action)->label) + L" · " + wide(proposal.label);
@@ -2651,7 +2660,7 @@ void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> cons
     items.insert(items.end(),
                  {entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectSettings), entry(Action::NewSceneViewport)});
     auto const primary_rows = items.size();
-    items.insert(items.end(), {entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"),
+    items.insert(items.end(), {entry(Action::ToggleSimulation, s.simulation.expired() ? L"Simulate" : L"Stop simulation"),
                                entry(Action::PlayScene, s.play.expired() ? L"Play Scene" : L"Stop Play"), entry(Action::PlaySceneWalking),
                                entry(Action::PlaySceneWithoutPlayer), entry(Action::GeometryLab), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {

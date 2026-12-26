@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "editor/scene_viewport.h"
 #include "editor/scene_tools.h"
 #include "application/play_runtime.h"
 
@@ -15,9 +16,10 @@ float hud_offset(Rect bounds) {
 }
 } // namespace
 
-void Workspace::set_play(std::shared_ptr<application::PlayRuntime> const& play) {
+void Workspace::set_live_world(std::shared_ptr<application::PlayRuntime> const& play, std::shared_ptr<SceneSimulation> const& simulation) {
     auto& s = *state_;
-    if (!s.play.owner_before(play) && !play.owner_before(s.play)) {
+    if (!s.play.owner_before(play) && !play.owner_before(s.play) && !s.simulation.owner_before(simulation) &&
+        !simulation.owner_before(s.simulation)) {
         return;
     }
     if (auto old = s.play.lock(); old && !s.detached_panel) {
@@ -26,17 +28,29 @@ void Workspace::set_play(std::shared_ptr<application::PlayRuntime> const& play) 
     s.tree.cancel();
     s.tree.focus({});
     s.play = play;
+    s.simulation = simulation;
     s.play_frame.reset();
-    s.play_scroll = 0;
-    if (play && !s.detached_panel) {
+    s.live_outliner_scroll = 0;
+    s.live_readout = {};
+    if ((play || simulation) && !s.detached_panel) {
         s.pending_viewport_focus = true;
         s.graph_input_focus = State::GraphInputFocus::Viewport;
-        play->input({.type = InputType::FocusGained});
+        if (play) {
+            play->input({.type = InputType::FocusGained});
+        }
     }
     s.request();
 }
 
-void Workspace::State::poll_play() {
+void Workspace::State::poll_live_world() {
+    if (!simulation.expired()) {
+        auto const now = std::chrono::steady_clock::now();
+        if (now >= live_readout) {
+            live_readout = now + std::chrono::milliseconds(125);
+            request();
+        }
+        return;
+    }
     auto const run = play.lock();
     if (!run || !run->latest() || run->latest() == play_frame) {
         return;
@@ -46,10 +60,10 @@ void Workspace::State::poll_play() {
     bool const  refresh = !play_frame || play_frame->observing != next->observing || play_frame->heading != next->heading ||
                           play_frame->notice != next->notice || play_frame->observation.version.epoch != next->observation.version.epoch ||
                           (next->inspected ? next->inspected->id : 0) != (play_frame->inspected ? play_frame->inspected->id : 0) ||
-                          now >= play_readout;
+                          now >= live_readout;
     play_frame = next;
     if (refresh) {
-        play_readout = now + std::chrono::milliseconds(125);
+        live_readout = now + std::chrono::milliseconds(125);
         request();
     } else if (!next->heading.empty()) {
         request(false);
@@ -189,28 +203,35 @@ void Workspace::State::build_play_view(Item& root, Rect bounds) {
     }
 }
 
-void Workspace::State::build_play_outliner(Item& root, Rect bounds, application::PlayRuntime& run) {
-    auto& panel = region(root, "dock.outliner", Role::Panel, bounds, L"Play World");
-    label(panel, "play.outliner.title", {10.F, 4.F, bounds.width - 18.F, 30.F}, L"Play World", live, true);
-    auto const objects = run.objects();
-    if (objects.empty()) {
-        label(panel, "play.empty", {10.F, 40.F, bounds.width - 18.F, 28.F}, L"No entities", muted);
+void Workspace::State::build_live_outliner(Item& root, Rect bounds) {
+    auto const run = play.lock();
+    auto const sim = simulation.lock();
+    auto const title = sim ? L"Simulation World" : L"Play World";
+    auto&      panel = region(root, "dock.outliner", Role::Panel, bounds, title);
+    label(panel, "live.outliner.title", {10.F, 4.F, bounds.width - 18.F, 30.F}, title, live, true);
+    auto const count = sim ? sim->session().level().size() : run->objects().size();
+    if (!count) {
+        label(panel, "live.empty", {10.F, 40.F, bounds.width - 18.F, 28.F}, L"No entities", muted);
         return;
     }
     Rect const  area{5.F, 39.F, bounds.width - 16.F, std::max(0.F, bounds.height - 44.F)};
-    float const content = static_cast<float>(objects.size()) * outliner_row_height;
-    auto&       list = scroll(panel, "play.outliner", area, L"Live entities", play_scroll, content);
-    for (auto i = static_cast<std::size_t>(std::max(0.F, play_scroll) / outliner_row_height); i < objects.size(); ++i) {
+    float const content = static_cast<float>(count) * outliner_row_height;
+    auto&       list = scroll(panel, "live.outliner", area, L"Live entities", live_outliner_scroll, content);
+    for (auto i = static_cast<std::size_t>(std::max(0.F, live_outliner_scroll) / outliner_row_height); i < count; ++i) {
         float const y = static_cast<float>(i) * outliner_row_height;
-        if (y >= area.height + play_scroll) {
+        if (y >= area.height + live_outliner_scroll) {
             break;
         }
-        auto const id = objects[i].id;
-        bool const active = id == run.selected();
-        auto&      row = button(
-            list, key("play.entity", id), {1.F, y, area.width - 3.F, outliner_row_height - 1.F}, wide(objects[i].name),
-            [this, id] {
-                if (auto running = play.lock()) {
+        auto const  id = sim ? sim->session().level().entities()[i] : run->objects()[i].id;
+        auto const& name = sim ? sim->session().level().get<scene::NameComponent>(id).value : run->objects()[i].name;
+        bool const  active = id == (sim ? sim->selected() : run->selected());
+        auto&       row = button(
+            list, key("live.entity", id), {1.F, y, area.width - 3.F, outliner_row_height - 1.F}, wide(name),
+            [this, id, launch = simulation, playback = play] {
+                if (auto running = launch.lock()) {
+                    running->inspect(id);
+                    request();
+                } else if (auto running = playback.lock()) {
                     running->inspect(id);
                     request();
                 }
@@ -218,55 +239,67 @@ void Workspace::State::build_play_outliner(Item& root, Rect bounds, application:
             true, active);
         style_button(row, Icon::None, active, false, true);
     }
-    scrollbar(panel, "play.outliner.scroll", {bounds.width - 10.F, area.y, 9.F, area.height}, play_scroll, content);
+    scrollbar(panel, "live.outliner.scroll", {bounds.width - 10.F, area.y, 9.F, area.height}, live_outliner_scroll, content);
 }
 
-void Workspace::State::build_play_details(Item& root, Rect bounds) {
-    auto&      panel = region(root, "dock.details", Role::Panel, bounds, L"Play Inspector");
+void Workspace::State::build_live_details(Item& root, Rect bounds) {
+    auto const sim = simulation.lock();
+    auto&      panel = region(root, "dock.details", Role::Panel, bounds, sim ? L"Simulation Inspector" : L"Play Inspector");
     float      y = 5.F;
     auto const line = [&](std::string id, std::wstring value, Color color = text, bool heading = false) {
         label(panel, std::move(id), {10.F, y, bounds.width - 20.F, 27.F}, std::move(value), color, heading);
         y += 28.F;
     };
-    line("play.inspector.title", L"Play World · Read-only", live, true);
-    if (!play_frame) {
+    line("live.inspector.title", sim ? L"Simulation World · Read-only" : L"Play World · Read-only", live, true);
+    if (!sim && !play_frame) {
         return;
     }
-    auto const& observation = play_frame->observation;
-    line("play.tick", std::format(L"World {} · Tick {}", observation.version.epoch, observation.version.tick), muted);
+    auto const epoch = sim ? sim->session().level().registry().epoch() : play_frame->observation.version.epoch;
+    auto const tick = sim ? sim->session().completed_fixed_ticks() : play_frame->observation.version.tick;
+    line("live.tick", std::format(L"World {} · Tick {}", epoch, tick), muted);
     auto const position = [&](std::string id, std::wstring_view label, DirectX::XMFLOAT3 p) {
         line(std::move(id), std::format(L"{}   {:.2f}  {:.2f}  {:.2f}", label, p.x, p.y, p.z));
     };
-    if (play_frame->observing) {
-        position("play.observer.position", L"Observer", observation.camera.position);
+    if (play_frame && play_frame->observing) {
+        position("play.observer.position", L"Observer", play_frame->observation.camera.position);
     }
     if (auto run = play.lock(); run && run->has_player()) {
-        position("play.player.position", L"Player", observation.listener.position);
+        position("play.player.position", L"Player", play_frame->observation.listener.position);
     }
     y += 9.F;
-    if (!play_frame->inspected) {
-        line("play.inspector.empty", L"Select a live entity to inspect.", muted);
-        return;
-    }
-    auto const& object = *play_frame->inspected;
-    line("play.inspector.name", wide(object.name), accent, true);
-    line("play.inspector.id", std::format(L"Entity {}", object.id), muted);
-    position("play.inspector.position", L"Local", object.position);
-    if (auto const& light = object.components.light) {
-        line("play.inspector.intensity", std::format(L"Intensity   {:.5g}", light->properties.intensity));
-    }
-    if (auto const& env = object.components.environment; env && env->sky_clock) {
-        line("play.inspector.time", std::format(L"Time   {:.2f} h", env->sky_clock->hours));
-    }
-    for (auto const& playback : play_frame->animation) {
-        if (playback.entity == object.id) {
-            line("play.inspector.clip", std::format(L"Clip {}   {:.2f} s", playback.clip + 1U, playback.time_seconds));
+    std::optional<scene::EntityRecord> simulated;
+    if (sim) {
+        auto const& level = sim->session().level();
+        if (auto const index = level.index(sim->selected())) {
+            simulated = level.record_at(*index);
         }
     }
-    for (auto const& section : observation.sections()) {
+    auto const& inspected = sim ? simulated : play_frame->inspected;
+    if (!inspected) {
+        line("live.inspector.empty", L"Select a live entity to inspect.", muted);
+        return;
+    }
+    auto const& object = *inspected;
+    line("live.inspector.name", wide(object.name), accent, true);
+    line("live.inspector.id", std::format(L"Entity {}", object.id), muted);
+    position("live.inspector.position", L"Local", object.position);
+    if (auto const& light = object.components.light) {
+        line("live.inspector.intensity", std::format(L"Intensity   {:.5g}", light->properties.intensity));
+    }
+    if (auto const& env = object.components.environment; env && env->sky_clock) {
+        line("live.inspector.time", std::format(L"Time   {:.2f} h", env->sky_clock->hours));
+    }
+    auto const simulated_animation = sim ? sim->session().animation_playback() : std::vector<scene::AnimationPlayback>{};
+    for (auto const& playback : sim ? simulated_animation : play_frame->animation) {
+        if (playback.entity == object.id) {
+            line("live.inspector.clip",
+                 playback.clip_count ? std::format(L"Clip {}   {:.2f} s", playback.clip + 1U, playback.time_seconds) : L"Bind pose");
+        }
+    }
+    for (auto const& section : sim ? std::span(sim->session().world().sections) : play_frame->observation.sections()) {
         if (section.id == object.id) {
             auto const& world = section.transform;
-            position("play.inspector.world", L"Rendered", {world._41, world._42, world._43});
+            position("live.inspector.world", L"Rendered", {world._41, world._42, world._43});
             break;
         }
     }

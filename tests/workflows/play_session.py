@@ -84,16 +84,21 @@ def embedded_host(process, widget="play.stop", label="Stop"):
     return wait_for(find, f"embedded {widget}", timeout=60)
 
 
-def move_both(process, done):
+def move_both(process, moved, released):
     hwnd = embedded_host(process, "play.observer", "Return")
     # Keep both keys down together while the simulation and render workers run.
     # The script checks actual movement independently of the observer switch.
     for key in (ord("W"), 0x27):  # VK_RIGHT
         assert user32.PostMessageW(hwnd, 0x100, key, 0)
     time.sleep(.8)
-    for key in (ord("W"), 0x27):
-        assert user32.PostMessageW(hwnd, 0x101, key, 0)
-    done.touch()
+    assert user32.PostMessageW(hwnd, 0x101, 0x27, 0)
+    moved.touch()
+    # Keep W held through F8. Changing which button steers the player
+    # must not require another key press to continue moving.
+    embedded_host(process, "play.observer", "Detach view")
+    time.sleep(.8)
+    assert user32.PostMessageW(hwnd, 0x101, ord("W"), 0)
+    released.touch()
 
 
 def main(editor, player, fixture):
@@ -116,6 +121,7 @@ def main(editor, player, fixture):
         light = lamp["id"]
         intensity = f"Intensity   {lamp['components']['light']['intensity']:.5g}"
         moved = root / "moved.done"
+        released = root / "released.done"
         saved = {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
         state = ("editor_camera_x", "editor_camera_y", "editor_camera_z", "editor_camera_yaw", "editor_camera_pitch")
         script = root / "play.tsv"
@@ -134,7 +140,7 @@ def main(editor, player, fixture):
             test_state("play_observing", "eq", 0),
             test_state("viewport_camera_x", "ne", "$before_editor_camera_x"),
             "assert-missing\tdetails.field.0",
-            "assert\tplay.inspector.title\tlabel\tPlay World · Read-only",
+            "assert\tlive.inspector.title\tlabel\tPlay World · Read-only",
         ]
         observer_only = [
             test_state("play_ticks", "gt", 0, True),
@@ -153,25 +159,31 @@ def main(editor, player, fixture):
             "key\tF8", test_state("play_observing", "eq", 1, True),
             test_state("play_player_z", "ne", "$player_z", True),
             test_state("viewport_camera_x", "ne", "$observer_x", True),
-            f"wait-file\t{moved}", "wait\t100", "remember\tmoved_player\tplay_player_z",
+            f"wait-file\t{moved}", "wait\t100",
             test_state("viewport_camera_z", "eq", "$player_z"),
+            "key\tF8", test_state("play_observing", "eq", 0, True),
+            "remember\treturned_z\tplay_player_z", f"wait-file\t{released}", "wait\t100",
+            test_state("play_player_z", "ne", "$returned_z"),
+            "remember\tmoved_player\tplay_player_z",
+            "key\tF8", test_state("play_observing", "eq", 1, True),
+            test_state("viewport_camera_z", "eq", "$moved_player"),
             perform("play.observer"), test_state("play_observing", "eq", 0, True),
             test_state("viewport_camera_z", "eq", "$moved_player"),
-            perform(f"play.entity.{camera}"), "wait-for\tplay.inspector.name\tlabel\tDraft camera",
+            perform(f"live.entity.{camera}"), "wait-for\tlive.inspector.name\tlabel\tDraft camera",
             "key\tZ\tctrl", "key\tDelete", "assert-missing\tdetails.field.0",
-            perform(f"play.entity.{light}"), f"wait-for\tplay.inspector.intensity\tlabel\t{intensity}",
+            perform(f"live.entity.{light}"), f"wait-for\tlive.inspector.intensity\tlabel\t{intensity}",
             "key\tF1", test_state("play_hud", "eq", 1, True),
             "key\tF5", test_state("play_checkpoint", "eq", 1, True),
-            "key\tSpace", "wait-for\tplay.inspector.intensity\tlabel\tIntensity   0",
+            "key\tSpace", "wait-for\tlive.inspector.intensity\tlabel\tIntensity   0",
             "key\tF9", test_state("play_epoch", "ne", "$first", True),
-            f"wait-for\tplay.inspector.intensity\tlabel\t{intensity}",
+            f"wait-for\tlive.inspector.intensity\tlabel\t{intensity}",
             "remember\trestored\tplay_epoch",
             "key\tEscape", test_state("play_hud", "eq", 0, True), test_state("viewport_playing", "eq", 1),
             "key\tEscape", *edit,
             "key\tF5\tctrl", *play,
             test_state("play_epoch", "ne", "$first"), test_state("play_epoch", "ne", "$restored"),
             test_state("play_player_z", "eq", "$player_z"),
-            perform(f"play.entity.{light}"), f"wait-for\tplay.inspector.intensity\tlabel\t{intensity}",
+            perform(f"live.entity.{light}"), f"wait-for\tlive.inspector.intensity\tlabel\t{intensity}",
             # A sibling Edit view can change the source draft. Its rename must
             # not replace the running World, affect inspection, or disappear on Stop.
             "remember\trunning\tplay_epoch", perform("status.save"),
@@ -180,7 +192,7 @@ def main(editor, player, fixture):
             perform("details.field.0", "set-value", "Sibling camera"),
             "wait-for\tdetails.field.0\tvalue\tSibling camera", "close-host",
             test_state("play_epoch", "eq", "$running"),
-            perform(f"play.entity.{camera}"), "wait-for\tplay.inspector.name\tlabel\tDraft camera",
+            perform(f"live.entity.{camera}"), "wait-for\tlive.inspector.name\tlabel\tDraft camera",
             perform("play.stop"), test_state("viewport_playing", "eq", 0, True),
             node_value("details.field.0", "Sibling camera"),
             perform("status.save"), perform("command.109.menu"), *edit,
@@ -191,23 +203,32 @@ def main(editor, player, fixture):
             # A Camera is also useful to observe from without any gameplay.
             perform("status.save"), "key\tEnd", perform("command.672.menu"), *observer_only,
             test_state("viewport_camera_z", "eq", "$player_z"),
-            perform(f"play.entity.{camera}"), "wait-for\tplay.inspector.name\tlabel\tDraft camera",
+            perform(f"live.entity.{camera}"), "wait-for\tlive.inspector.name\tlabel\tDraft camera",
             perform("play.stop"), *edit,
             # Removing the last Camera leaves no implicit player. Simulate still
             # advances in its own mode and neither session writes the draft.
             perform(f"outliner.entity.{camera}", "focus"), "key\tDelete",
             f"assert-missing\toutliner.entity.{camera}",
             "key\tF5\tctrl", *observer_only,
-            f"assert-missing\tplay.entity.{camera}", perform("play.stop"),
+            f"assert-missing\tlive.entity.{camera}", perform("play.stop"),
             test_state("viewport_playing", "eq", 0, True),
+            # Simulate keeps the local hide and permits editor navigation.
+            # Stop restores the original editing pose and visibility controls.
+            "remember\tsim_start_x\tviewport_camera_x",
+            f"assert\toutliner.visibility.{light}\tlabel\tShow {lamp['name']}",
             perform("viewport.simulate"), test_state("viewport_simulating", "eq", 1, True),
             test_state("viewport_playing", "eq", 0),
+            "assert\tlive.inspector.title\tlabel\tSimulation World · Read-only",
+            f"assert-missing\tlive.entity.{light}",
+            "camera-step\t0\t1\t0\t0\t0", test_state("viewport_camera_x", "ne", "$sim_start_x"),
             perform("viewport.simulate"), test_state("viewport_simulating", "eq", 0, True),
+            test_state("viewport_camera_x", "eq", "$sim_start_x"),
+            f"assert\toutliner.visibility.{light}\tlabel\tShow {lamp['name']}",
             perform("status.save"), perform("command.109.menu"),
             perform(f"outliner.entity.{camera}"), node_value("details.field.0", "Draft camera"),
         ]) + "\n", encoding="utf-8")
         result = run([editor, "--open", project, "--ui-script", script], environment,
-                     lambda p: move_both(p, moved))
+                     lambda p: move_both(p, moved, released))
         assert '{"op":"complete"' in result, result[-4000:]
         assert saved == {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
 
