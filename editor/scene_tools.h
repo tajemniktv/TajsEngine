@@ -2,10 +2,13 @@
 
 #include "engine/scene/render_world.h"
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace tajs::editor {
 struct OutlinerEntry {
@@ -40,8 +43,27 @@ DirectX::XMFLOAT3 placement_translation(scene::Bounds const& bounds, DirectX::XM
 scene::EntityId pick_terrain(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
                              DirectX::XMFLOAT2 viewport, std::unordered_set<scene::EntityId> const& targets,
                              std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, DirectX::XMFLOAT3& position);
-scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityWorld const& document,
-                            scene::EntityTransforms const& transforms, std::size_t entity);
+// The authored subtree is stable between selection changes. Its visible
+// sections and their bounds belong to the pose published by this viewport.
+class SelectionOutline {
+public:
+    SelectionOutline() = default;
+    explicit SelectionOutline(scene::Bounds fixed) : bounds_(fixed) {}
+    SelectionOutline(scene::EntityWorld const& document, scene::EntityTransforms const& transforms, std::size_t entity);
+
+    void update(scene::RenderWorldSnapshot const& world, std::span<std::uint8_t const> hidden);
+    [[nodiscard]] std::optional<scene::Bounds> const& bounds() const { return bounds_; }
+
+private:
+    std::size_t                                        entity_ = 0;
+    std::unordered_set<scene::EntityId>                members_;
+    std::vector<std::pair<std::size_t, scene::Bounds>> markers_;
+    scene::Bounds                                      fallback_{};
+    std::weak_ptr<scene::AnimationLayout const>        layout_;
+    std::vector<std::size_t>                           rows_;
+    std::optional<scene::Bounds>                       bounds_;
+};
+
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,
                                                       DirectX::XMFLOAT3 point, DirectX::XMFLOAT3 normal);
 std::wstring wide(std::string_view text);

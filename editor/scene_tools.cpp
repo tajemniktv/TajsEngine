@@ -408,8 +408,8 @@ XMFLOAT3 placement_translation(scene::Bounds const& bounds, XMFLOAT3 target, boo
     return result;
 }
 
-scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityWorld const& document,
-                            scene::EntityTransforms const& transforms, std::size_t entity) {
+SelectionOutline::SelectionOutline(scene::EntityWorld const& document, scene::EntityTransforms const& transforms, std::size_t entity)
+    : entity_(entity) {
     auto const                                                        root = document.entities()[entity];
     std::unordered_map<scene::EntityId, std::vector<scene::EntityId>> children;
     document.each<scene::ParentComponent>(
@@ -420,21 +420,7 @@ scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::Enti
             subtree.insert(subtree.end(), found->second.begin(), found->second.end());
         }
     }
-    std::unordered_set<scene::EntityId> const members(subtree.begin(), subtree.end());
-    std::optional<scene::Bounds>              result;
-    auto const                                include = [&](scene::Bounds const& bounds) {
-        if (!result) {
-            result = bounds;
-        } else {
-            XMStoreFloat3(&result->min, XMVectorMin(XMLoadFloat3(&result->min), XMLoadFloat3(&bounds.min)));
-            XMStoreFloat3(&result->max, XMVectorMax(XMLoadFloat3(&result->max), XMLoadFloat3(&bounds.max)));
-        }
-    };
-    for (auto const& section : world.sections) {
-        if (members.contains(section.id)) {
-            include(section.bounds);
-        }
-    }
+    members_.insert(subtree.begin(), subtree.end());
     auto const marker = [&](std::size_t i) {
         auto const    position = transforms.position(i);
         auto const    extent = XMVectorReplicate(scene::local_light_marker_radius);
@@ -443,14 +429,55 @@ scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::Enti
         XMStoreFloat3(&point.max, XMLoadFloat3(&position) + extent);
         return point;
     };
+    fallback_ = marker(entity);
     for (auto const child : subtree) {
-        auto const index = *transforms.index(child);
         if (document.try_get<scene::CameraComponent>(child) || document.try_get<scene::LightComponent>(child) ||
             document.try_get<scene::ColliderComponent>(child)) {
-            include(marker(index));
+            auto const index = *transforms.index(child);
+            markers_.emplace_back(index, marker(index));
         }
     }
-    return result.value_or(marker(entity));
+}
+
+void SelectionOutline::update(scene::RenderWorldSnapshot const& world, std::span<std::uint8_t const> hidden) {
+    if (members_.empty()) {
+        return;
+    }
+    bounds_.reset();
+    auto const visible = [&](std::size_t index) { return index >= hidden.size() || !hidden[index]; };
+    if (!visible(entity_)) {
+        return;
+    }
+    // Visibility keys can replace a layout. While it is unchanged, only
+    // revisit the selected rows, even in a Scene with many static meshes.
+    if (!world.animation_layout || layout_.lock() != world.animation_layout) {
+        rows_.clear();
+        for (std::size_t i = 0; i < world.sections.size(); ++i) {
+            if (members_.contains(world.sections[i].id)) {
+                rows_.push_back(i);
+            }
+        }
+        layout_ = world.animation_layout;
+    }
+    auto const include = [&](scene::Bounds const& bounds) {
+        if (!bounds_) {
+            bounds_ = bounds;
+        } else {
+            XMStoreFloat3(&bounds_->min, XMVectorMin(XMLoadFloat3(&bounds_->min), XMLoadFloat3(&bounds.min)));
+            XMStoreFloat3(&bounds_->max, XMVectorMax(XMLoadFloat3(&bounds_->max), XMLoadFloat3(&bounds.max)));
+        }
+    };
+    for (auto row : rows_) {
+        include(world.sections.at(row).bounds);
+    }
+    for (auto const& [index, marker] : markers_) {
+        if (visible(index)) {
+            include(marker);
+        }
+    }
+    if (!bounds_) {
+        bounds_ = fallback_;
+    }
 }
 
 std::optional<XMFLOAT3> viewport_plane_point(scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport, XMFLOAT3 point,

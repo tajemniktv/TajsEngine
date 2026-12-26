@@ -79,8 +79,8 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     publication_pending_ = false;
     renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
-    auto staged = viewport_scene(document, view.hidden, view.preview_camera);
-    auto world = extract_base_world(staged.document(document), database, view);
+    auto staged = hidden_graph_entities(document, view.hidden);
+    auto world = extract_base_world(document, database, view, view.hidden);
     if (!view.framed) {
         view.camera = frame_scene_bounds(world.bounds);
         if (document.navigation && scene::authored_camera(document)) {
@@ -121,7 +121,7 @@ void SceneViewport::release_graphics() {
     overlay_dirty_ = true;
 }
 
-void SceneViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
+void SceneViewport::publish(std::vector<std::uint8_t> hidden, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                             std::shared_ptr<RenderView> replacement, bool retain_simulation) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
@@ -138,17 +138,18 @@ void SceneViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     }
     world_ = std::move(world);
     drag_revision_ = 0;
-    visibility_ = std::move(staged);
+    hidden_ = std::move(hidden);
+    outline_.update(this->world(), hidden_);
     dirty_ = true;
-    animation_pending_ = false;
-    sky_pending_ = false;
+    reset_ |= extracted_.cut != preview_->revision().cut;
+    extracted_ = preview_->revision();
 }
 
 void SceneViewport::stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                           renderer::FrameOptions const& frame) {
     TAJS_PROFILE_SCOPE_CATEGORY("Stage render world", diagnostics::Category::Scene);
-    auto staged = viewport_scene(document, view.hidden, view.preview_camera);
-    auto world = extract_base_world(staged.document(document), database, view);
+    auto staged = hidden_graph_entities(document, view.hidden);
+    auto world = extract_base_world(document, database, view, view.hidden);
     if (!world.camera_entity) {
         world.camera = view.camera;
     }
@@ -232,59 +233,44 @@ bool SceneViewport::translate_gesture(scene::SceneDocument const& document, asse
     return true;
 }
 
-void SceneViewport::sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database) {
-    auto const* environment = scene::authored_environment(document);
-    auto const  clock = environment && scene::environment_sky(*environment, database) ? environment->sky_clock : std::nullopt;
-    if (clock == authored_clock_ && document.active_environment == clock_entity_) {
-        return;
-    }
-    clock_entity_ = document.active_environment;
-    authored_clock_ = playback_clock_ = clock;
-    if (playback_clock_ && playback_clock_->playing) {
-        playback_clock_ = scene::advance_sky_clock(*playback_clock_, 0.0);
-    }
-    playback_minutes_ = 0.0;
-}
-
 scene::RenderWorldSnapshot SceneViewport::extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
-                                                             SceneDocumentViewState const& view) {
-    sync_sky_clock(document, database);
-    auto const preview = document.has<scene::CameraComponent>(view.preview_camera) ? view.preview_camera : 0U;
-    return scene::extract_render_world(document, database, &animation_, playback_clock_ ? &*playback_clock_ : nullptr,
-                                       {.entity = preview, .clipping = view.camera_clipping}, {}, {}, scene::ParticleExtraction::Sections,
-                                       &animation_cache_);
+                                                             SceneDocumentViewState const&              view,
+                                                             std::unordered_set<scene::EntityId> const& hidden) {
+    preview_ = view.editor_world();
+    preview_->synchronize(document, database);
+    auto const                         camera = document.has<scene::CameraComponent>(view.preview_camera) ? view.preview_camera : 0U;
+    std::vector<scene::EntityId> const excluded(hidden.begin(), hidden.end());
+    return scene::extract_render_world(document, database, &preview_->animation_, preview_->clock(),
+                                       {.entity = camera, .clipping = view.camera_clipping, .hidden = excluded}, preview_->particle_time(),
+                                       {}, scene::ParticleExtraction::Sections, &animation_cache_);
 }
 
 scene::SkyClock const* SceneViewport::displayed_sky_clock(scene::EntityId const entity) const {
-    return entity == clock_entity_ && world_.environment.celestial ? &world_.environment.celestial->clock : nullptr;
+    return preview_ && entity == preview_->clock_entity_ && world_.environment.celestial ? &world_.environment.celestial->clock : nullptr;
 }
 
 bool SceneViewport::sky_clock_finished() const {
-    auto const* displayed = displayed_sky_clock(clock_entity_);
-    return authored_clock_ && authored_clock_->playing && playback_clock_ && !playback_clock_->playing && displayed &&
-           displayed->date == playback_clock_->date && displayed->hours == playback_clock_->hours;
+    return preview_ && preview_->sky_finished() && extracted_.sky == preview_->revision().sky;
 }
 
-bool SceneViewport::sky_clock_playing() const { return playback_clock_ && playback_clock_->playing && world_.environment.celestial; }
-
-std::optional<scene::SkyClock> SceneViewport::edit_preview_clock(scene::SceneDocument const& document) const {
+scene::RenderWorldSnapshot SceneViewport::edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                                                       std::unordered_set<scene::EntityId> const& hidden) {
     auto const* displayed = displayed_sky_clock(document.active_environment);
     auto const& environment = scene::scene_environment(document);
-    if (!displayed || !environment.sky_clock || environment.sky_clock != authored_clock_ ||
+    if (!displayed || !environment.sky_clock || environment.sky_clock != preview_->authored_clock_ ||
         environment.texture != world_.environment.texture) {
-        return std::nullopt;
+        displayed = nullptr;
     }
-    auto clock = *environment.sky_clock;
-    clock.date = displayed->date;
-    clock.hours = displayed->hours;
-    return clock;
+    std::vector<scene::EntityId> const excluded(hidden.begin(), hidden.end());
+    return scene::extract_render_world(document, database, preview_ ? &preview_->animation_ : nullptr, displayed,
+                                       {.entity = 0U, .hidden = excluded},
+                                       preview_ ? preview_->particle_time() : std::chrono::nanoseconds{});
 }
 
 void SceneViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
-    if (!renderer_ || failed_ || drag_revision_ == revision) {
+    if (!renderer_ || failed_ || simulation_ || drag_revision_ == revision) {
         return;
     }
-    simulation_.reset();
     publication_ = scene::RenderWorldSnapshot(preview ? *preview : world_);
     drag_revision_ = revision;
     dirty_ = true;
@@ -292,10 +278,7 @@ void SceneViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
 
 void SceneViewport::set_edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                      std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision) {
-    auto const  visibility = viewport_scene(document, hidden);
-    auto const& visible = visibility.document(document);
-    auto const  clock = edit_preview_clock(visible);
-    auto        preview = scene::extract_render_world(visible, database, &animation_, clock ? &*clock : nullptr, {.entity = 0U});
+    auto preview = edit_preview(document, database, hidden);
     preview.camera = world_.camera;
     preview.terrain_cell_proxies = renderer::frame_publication(frame_).terrain_cell_proxies;
     scene::stream_render_cells(preview, preview.camera.position);
@@ -310,8 +293,12 @@ void SceneViewport::clear_edit_preview(std::uint64_t revision) {
 
 void SceneViewport::set_visibility(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                    SceneDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
-    auto staged = viewport_scene(document, hidden, view.preview_camera);
-    auto world = extract_base_world(staged.document(document), database, view);
+    // The visibility filter is part of the isolated session's launch snapshot.
+    if (simulation_) {
+        throw std::invalid_argument("Stop Simulate before changing viewport visibility.");
+    }
+    auto staged = hidden_graph_entities(document, hidden);
+    auto world = extract_base_world(document, database, view, hidden);
     if (!world.camera_entity) {
         world.camera = view.camera;
     }
@@ -320,12 +307,20 @@ void SceneViewport::set_visibility(scene::SceneDocument const& document, assets:
     camera_moved();
 }
 
+void SceneViewport::set_outline(SelectionOutline outline) {
+    outline_ = std::move(outline);
+    outline_.update(world(), hidden_);
+    invalidate_overlay();
+}
+
 void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut) {
     if (simulation_) {
         auto const revision = simulation_->scene_revision();
         simulation_->set_preview_camera(next);
-        if (revision != simulation_->scene_revision() || next.near_distance_m != view.camera.near_distance_m)
+        if (revision != simulation_->scene_revision() || next.near_distance_m != view.camera.near_distance_m) {
             publication_ = simulation_->world();
+            outline_.update(simulation_->world(), hidden_);
+        }
         view.camera = next;
         reset_ |= camera_cut;
         camera_moved();
@@ -351,6 +346,7 @@ void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
             staged.camera = next;
             publication_ = scene::RenderWorldSnapshot(staged);
             world_ = std::move(staged);
+            outline_.update(world_, hidden_);
             drag_revision_ = 0;
         }
     }
@@ -375,13 +371,14 @@ void SceneViewport::toggle_simulation(scene::SceneDocument const& document, asse
         session->set_preview_camera(view.camera);
         publication_ = session->world();
         simulation_ = std::move(session);
+        outline_.update(simulation_->world(), hidden_);
         simulation_elapsed_ = {};
     }
     dirty_ = reset_ = true;
 }
 
-void SceneViewport::tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
-                                   SceneDocumentViewState const& view, float elapsed) {
+void SceneViewport::tick_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                                 SceneDocumentViewState const& view, std::uint64_t update, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
     if (!renderer_ || failed_ || publication_pending_ || drag_revision_) {
         return;
@@ -394,63 +391,45 @@ void SceneViewport::tick_animation(scene::SceneDocument const& document, assets:
             simulation_->advance(std::exchange(simulation_elapsed_, nanoseconds{}));
             if (simulation_->scene_revision() != revision) {
                 publication_ = simulation_->world();
+                outline_.update(simulation_->world(), hidden_);
                 dirty_ = true;
             }
         }
         return;
     }
-    animation_pending_ |= animation_.advance(elapsed);
-    if (sky_clock_playing()) {
-        playback_minutes_ += static_cast<double>(elapsed) * authored_clock_->minutes_per_second;
-        auto const next = scene::advance_sky_clock(*authored_clock_, playback_minutes_);
-        sky_pending_ |= playback_clock_ != next;
-        playback_clock_ = next;
-    }
+    preview_->advance(update, elapsed);
     // Stage one immutable pose while the GPU consumes the previous submission.
     // Keep advancing the clocks on extra UI wakes, but do not rebuild that queued
     // pose. plan() still fences replacement of the render view's GPU resources.
-    if (!publication_ && (animation_pending_ || sky_pending_)) {
-        if (animation_pending_) {
-            if (animation_cache_ && scene::update_animation_world(world_, *animation_cache_, database, animation_,
-                                                                  playback_clock_ ? &*playback_clock_ : nullptr, view.camera_clipping)) {
-                if (!world_.camera_entity)
-                    world_.camera = view.camera;
-                publication_ = frame_.gpu_geometry ? pose_publisher_.capture(world_) : renderer::InteractiveWorld(world_);
-                dirty_ = true;
-                ++cached_pose_updates_;
-                animation_pending_ = sky_pending_ = false;
-            } else {
-                stage(document, database, view, frame_);
-            }
-        } else {
-            // Advancing the clock changes the celestial lights without rebuilding geometry.
-            scene::update_sky_clock(world_, *playback_clock_);
-            publication_ = scene::RenderWorldSnapshot(world_);
-            dirty_ = true;
-            sky_pending_ = false;
+    if (publication_ || !preview_pending()) {
+        return;
+    }
+    auto const next = preview_->revision();
+    if (next.particles != extracted_.particles) {
+        stage(document, database, view, frame_);
+        return;
+    }
+    if (next.pose != extracted_.pose) {
+        if (!animation_cache_ || !scene::update_animation_world(world_, *animation_cache_, database, preview_->animation_,
+                                                                preview_->clock(), view.camera_clipping)) {
+            stage(document, database, view, frame_);
+            return;
         }
+        if (!world_.camera_entity) {
+            world_.camera = view.camera;
+        }
+        publication_ = frame_.gpu_geometry ? pose_publisher_.capture(world_) : renderer::InteractiveWorld(world_);
+        outline_.update(world_, hidden_);
+        ++cached_pose_updates_;
+        dirty_ = true;
+    } else if (preview_->clock() && world_.environment.celestial) {
+        // A sky-only step keeps geometry and each view's animation cache intact.
+        scene::update_sky_clock(world_, *preview_->clock());
+        publication_ = scene::RenderWorldSnapshot(world_);
+        dirty_ = true;
     }
-}
-
-void SceneViewport::animation_play(scene::EntityId player, bool playing) {
-    animation_.play(player, playing);
-    animation_pending_ = true;
-}
-
-void SceneViewport::animation_seek(scene::EntityId player, float seconds) {
-    animation_.seek(player, seconds);
-    animation_pending_ = true;
-    if (renderer_) {
-        reset_ = true;
-    }
-}
-
-void SceneViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
-    animation_.select_clip(player, clip);
-    animation_pending_ = true;
-    if (renderer_) {
-        reset_ = true;
-    }
+    reset_ |= extracted_.cut != next.cut;
+    extracted_ = next;
 }
 
 void SceneViewport::set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
@@ -494,12 +473,12 @@ ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, 
         !ready || changed || live || gpu->probes_pending() != 0U || gpu->shadows_pending() != 0U || gpu->ray_build_pending();
     overlay_dirty_ |= renderer_->retry_overlay;
     // Playback and publication can wake a settled view before they produce a new scene.
-    bool const live_updates = simulating() || animation_.playing() || animation_pending_ || sky_pending_ || sky_clock_playing();
+    bool const live_updates = simulating() || preview_pending() || (preview_ && preview_->playing());
     // Stable scene work is ordered on the direct queue. Frame-local uploads,
     // descriptors and queries are owned by the command slot. Drain only the
     // old view before changing its resources or publishing a pending pose.
     bool const                    changed_inputs = publication_ || retry_ || resized || configuration_changed_;
-    bool const                    replacing = changed_inputs || renderer_->pending_world || animation_pending_ || sky_pending_ || reset_;
+    bool const                    replacing = changed_inputs || renderer_->pending_world || preview_pending() || reset_;
     bool const                    can_record = !replacing || device.submission_complete(renderer_->submission);
     renderer::PipelinePreparation pipelines{renderer_->pipelines, renderer_->detail};
     // Camera motion alone cannot fix a rejected publication or a missing
@@ -509,7 +488,7 @@ ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, 
     }
     return {.render = can_record && scene_pending,
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
-            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_ || animation_pending_ || sky_pending_),
+            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_ || preview_pending()),
             .pipelines = pipelines,
             .pending = scene_pending || overlay_dirty_ || live_updates,
             .live_updates = live_updates};

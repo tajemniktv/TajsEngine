@@ -704,10 +704,21 @@ struct AnimationExtraction {
     SceneDocument         document;
     std::vector<BindPose> bind;
     std::vector<EntityId> meshes;
+    std::vector<EntityId> hidden;
     // Visibility keys can replace dynamic rows but preserve the static subsequence.
     std::optional<Bounds>            static_bounds;
     std::shared_ptr<AnimationLayout> layout = std::make_shared<AnimationLayout>();
 };
+
+namespace {
+void apply_view_visibility(SceneDocument& document, std::span<EntityId const> hidden) {
+    for (auto entity : hidden) {
+        if (document.contains(entity)) {
+            document.set<VisibilityComponent>(entity, {false});
+        }
+    }
+}
+} // namespace
 
 bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cache, assets::AssetDatabase const& database,
                             AnimationSystem& animation, SkyClock const* clock, CameraClipping clipping) {
@@ -728,6 +739,7 @@ bool update_animation_world(RenderWorldSnapshot& world, AnimationExtraction& cac
             document.set<LightComponent>(pose.entity, *pose.light);
     }
     animation.evaluate(document, database, cache.layout);
+    apply_view_visibility(document, cache.hidden);
     EntityTransforms    transforms(document, TransformValidation::FiniteAffine);
     RenderWorldSnapshot delta;
     auto const&         rows = cache.layout->dynamic_sections;
@@ -836,6 +848,15 @@ RenderWorldSnapshot extract_render_world(SceneDocument const& authored, assets::
     } else if (animation) {
         animation->reset();
         animation = nullptr;
+    }
+    if (!view.hidden.empty()) {
+        if (!resolved) {
+            resolved = authored;
+        }
+        apply_view_visibility(*resolved, view.hidden);
+        if (next) {
+            next->hidden.assign(view.hidden.begin(), view.hidden.end());
+        }
     }
     if (has_terrain_anchors(resolved ? *resolved : authored)) {
         if (!resolved) {

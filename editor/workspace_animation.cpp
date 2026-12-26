@@ -63,7 +63,10 @@ void Workspace::State::animation_timeline(Item& list, float& y, float width, flo
     auto const select_key = [this, source, cursor, entity](std::size_t index) {
         auto const time = source->clips[cursor.clip].tracks[cursor.track].times[index];
         scene_view().animation_cursor.key = index;
-        send_asset({.action = AssetAction::PreviewAnimation, .property = "seek", .value = std::format(L"{}", time), .entity = entity});
+        send_asset({.action = AssetAction::ControlPreview,
+                    .value = std::format(L"{}", time),
+                    .entity = entity,
+                    .preview = PreviewCommand::SeekClip});
         request();
     };
     auto& timeline = button(list, "details.animation.timeline", {4.F, y, width - 8.F, 25.F}, L"Preview selected key",

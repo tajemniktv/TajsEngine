@@ -152,8 +152,6 @@ struct Workspace::State {
         bool            layer_active = true;
     };
 
-    ui::Selection<scene::EntityId> outliner_selection;
-    ViewId                         selection_view = 0;
     void select_row(OutlinerRow const& row, ui::SelectionChange operation);
 
     struct SceneInstanceContext {
@@ -245,12 +243,13 @@ struct Workspace::State {
     void apply_layout(WorkspacePreferences value, bool persist = true);
     void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false, bool viewport_owner = false);
     [[nodiscard]] std::vector<MenuItem> entity_creation_items(scene::EntityId parent = 0);
+    [[nodiscard]] std::vector<MenuItem> preview_items();
     [[nodiscard]] std::vector<MenuItem> component_creation_items(scene::EntityId entity, std::string anchor);
     void close_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_import_review(Item& root);
-    void build_history(Item& root);
+    void build_history(Item& root, Modal const& form);
     void select_history(Action action);
     ui::ReviewBrowser review_browser;
     void build_import_options(Item& dialog, float width);

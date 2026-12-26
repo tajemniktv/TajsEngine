@@ -84,6 +84,11 @@ execute("create-and-history", [
     assert_value("details.field.0", "Point Light"),
     *menu_command(101),
     perform(f"outliner.entity.{parent}", "add-to-selection"),
+    # A narrowed hierarchy can hide part of a group without clearing it.
+    perform("outliner.search", "set-value", "Point Light"),
+    f"assert-missing\toutliner.entity.{parent}",
+    "assert\toutliner.count\tlabel\t2 selected",
+    perform("outliner.search", "set-value", ""),
     f"click\toutliner.entity.{child}\tright",
     "assert\toutliner.context.delete\tlabel\tDelete 2 entities",
     perform("outliner.context.delete"),

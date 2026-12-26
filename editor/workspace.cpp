@@ -391,14 +391,16 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::DeleteObject:
             return structural;
         case Action::RenameObject:
-        case Action::ToggleObjectVisibility:
             return selected;
+        case Action::ToggleObjectVisibility:
+            return selected && !simulating;
+        case Action::ShowAllObjects:
+            return graph && !simulating;
         case Action::SelectObject:
         case Action::AddMenu:
         case Action::Inspector:
         case Action::SearchOutliner:
         case Action::ShowOutliner:
-        case Action::ShowAllObjects:
             return graph;
         case Action::ProjectSettings:
         case Action::ProjectScenes:
@@ -416,15 +418,42 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
     }
 }
 
+std::vector<ui::MenuItem> Workspace::State::preview_items() {
+    auto const& preview = *scene_view().editor_world();
+    auto        choose = [this](PreviewCommand command) {
+        return [this, command] { send_asset({.action = AssetAction::ControlPreview, .preview = command}); };
+    };
+    using enum PreviewCommand;
+    return {{.id = "preview.freeze",
+             .label = preview.frozen() ? L"Resume previews" : L"Freeze previews",
+             .choose = choose(preview.frozen() ? Resume : Freeze)},
+            {.id = "preview.sky",
+             .label = preview.sky_playing() ? L"Pause sky and wind" : L"Play sky and wind",
+             .choose = choose(preview.sky_playing() ? PauseSky : PlaySky),
+             .enabled = preview.clock() != nullptr,
+             .tooltip = preview.clock() ? L"" : L"Enable the sky clock in the active Environment."},
+            {.id = "preview.particles",
+             .label = preview.particles_playing() ? L"Pause particles" : L"Play particles",
+             .choose = choose(preview.particles_playing() ? PauseParticles : PlayParticles),
+             .enabled = preview.has_particles(),
+             .tooltip = preview.has_particles() ? L"" : L"Add a Particle Emitter to the Scene."},
+            {.id = "preview.reset",
+             .label = L"Reset previews",
+             .choose = choose(Reset),
+             .tooltip = L"Restore authored poses, sky time and initial particle state."}};
+}
+
 void Workspace::State::send(Event event) {
     if (event.action == Action::DeleteObject || event.action == Action::DuplicateObject) {
-        auto const ids = outliner_selection.items();
-        if (selection_view == active_view && ids.size() > 1 &&
-            outliner_selection.contains(event.entity ? event.entity : scene_view().selected_entity)) {
+        auto const& document = *scene_view().document;
+        auto const  ids = document.selection().items();
+        if (ids.size() > 1 && document.selection().contains(event.entity ? event.entity : document.primary())) {
             if (!source_edit_name.empty() || !std::ranges::all_of(ids, [this](auto id) { return structure_editable(id); })) {
                 return;
             }
-            event.entities.assign(ids.begin(), ids.end());
+            if (event.entities.empty()) {
+                event.entities.assign(ids.begin(), ids.end());
+            }
         }
     }
     // Pending text may become the next history entry when the command is queued.
@@ -1230,41 +1259,47 @@ void Workspace::State::build_viewport(Item& root) {
         style_button(simulation, Icon::None, simulating, false, true);
         tooltips[simulation.id] = simulating ? L"Stop simulation and restore the Scene." : L"Run physics and animation in this viewport.";
     }
-    auto& mode = button(bottom, "viewport.mode", {70.F + playback_width, 3.F, controls_width - 73.F - playback_width, 29.F},
-                        sculpt ? L"Terrain"
-                        : nav  ? L"Navigation"
-                               : L"Select",
-                        [this, level] {
-                            auto const* anchor = tree.find("viewport.mode");
-                            if (!anchor || !level) {
-                                return;
-                            }
-                            auto const choose = [this, level](bool terrain, bool navigation) {
-                                level->terrain_sculpt = terrain;
-                                level->navigation_tools = navigation;
-                                if (viewport_input) {
-                                    viewport_input({.type = InputType::PointerLeave}, {});
-                                }
-                                request();
-                            };
-                            open_menu("menu.viewport.mode", anchor->bounds,
-                                      {{.id = "mode.select", .label = L"Select", .choose = [choose] { choose(false, false); }},
-                                       {.id = "mode.terrain",
-                                        .label = L"Terrain",
-                                        .choose = [choose] { choose(true, false); },
-                                        .tooltip = L"Point at terrain to sculpt or paint. Escape cancels a stroke."},
-                                       {.id = "mode.navigation",
-                                        .label = L"Navigation",
-                                        .choose = [choose] { choose(false, true); },
-                                        .enabled = !level->source_edit},
-                                       {.id = "viewport.walk",
-                                        .label = L"Collision Walk",
-                                        .choose = [this] { send({.action = Action::ToggleWalking}); },
-                                        .tooltip = L"Walk on collision surfaces with WASD. Escape stops."}},
-                                      false, true);
-                        });
+    auto& mode = button(
+        bottom, "viewport.mode", {70.F + playback_width, 3.F, controls_width - 73.F - playback_width, 29.F},
+        sculpt ? L"Terrain"
+        : nav  ? L"Navigation"
+               : L"Select",
+        [this, level] {
+            auto const* anchor = tree.find("viewport.mode");
+            if (!anchor || !level) {
+                return;
+            }
+            auto const choose = [this, level](bool terrain, bool navigation) {
+                level->terrain_sculpt = terrain;
+                level->navigation_tools = navigation;
+                if (viewport_input) {
+                    viewport_input({.type = InputType::PointerLeave}, {});
+                }
+                request();
+            };
+            open_menu("menu.viewport.mode", anchor->bounds,
+                      {{.id = "mode.select", .label = L"Select", .choose = [choose] { choose(false, false); }},
+                       {.id = "mode.terrain",
+                        .label = L"Terrain",
+                        .choose = [choose] { choose(true, false); },
+                        .tooltip = L"Point at terrain to sculpt or paint. Escape cancels a stroke."},
+                       {.id = "mode.navigation",
+                        .label = L"Navigation",
+                        .choose = [choose] { choose(false, true); },
+                        .enabled = !level->source_edit},
+                       {.id = "viewport.walk",
+                        .label = L"Collision Walk",
+                        .choose = [this] { send({.action = Action::ToggleWalking}); },
+                        .tooltip = L"Walk on collision surfaces with WASD. Escape stops."},
+                       {.id = "mode.previews",
+                        .label = L"Scene previews",
+                        .enabled = !simulating,
+                        .tooltip = simulating ? L"Stop Simulate to control previews." : L"Preview time is shared across Scene views.",
+                        .children = preview_items()}},
+                      false, true);
+        });
     style_button(mode, Icon::None, false, false, true, true);
-    tooltips[mode.id] = L"Choose viewport tools";
+    tooltips[mode.id] = L"Choose viewport tools and Scene previews";
     float const camera_width = stack_camera ? std::min(240.F, footer_width) : std::min(240.F, footer_width - controls_width - gap);
     auto const  camera_y = stack_camera && !hide_camera ? bottom_row - band - gap : bottom_row;
     if (!hide_camera) {
@@ -2607,6 +2642,9 @@ void Workspace::show_history(std::function<std::vector<scene::HistoryPreview>(Ac
 }
 
 void Workspace::State::select_history(Action action) {
+    if (!modal || !modal->history) {
+        return;
+    }
     auto& view = *modal->history;
     view.action = action;
     std::vector<ui::ReviewEntry> rows;
@@ -2620,8 +2658,8 @@ void Workspace::State::select_history(Action action) {
     request();
 }
 
-void Workspace::State::build_history(Item& root) {
-    auto const& view = *modal->history;
+void Workspace::State::build_history(Item& root, Modal const& form) {
+    auto const& view = *form.history;
     auto const& entries = view.stacks.at(view.action);
     bool const  project = view.action == Action::UndoProject || view.action == Action::RedoProject;
     bool const  forward = view.action == Action::RedoProject || view.action == Action::Redo;
@@ -2632,8 +2670,8 @@ void Workspace::State::build_history(Item& root) {
     float const row = ui_style->control_height();
     float const inner = w - 32.F;
     auto& dialog = ui::add_modal_dialog(root, "modal", {.width = width, .height = height}, {(width - w) * .5F, (height - h) * .5F, w, h},
-                                        modal->title, *ui_style);
-    label(dialog, "modal.title", {16.F, 8.F, inner, row}, modal->title, accent, true);
+                                        form.title, *ui_style);
+    label(dialog, "modal.title", {16.F, 8.F, inner, row}, form.title, accent, true);
 
     bool const  stacked = inner < 500.F;
     float const direction_width = stacked ? inner : 222.F;

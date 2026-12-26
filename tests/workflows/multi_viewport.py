@@ -1,4 +1,4 @@
-"""Verify two finite path viewports through real HWNDs and renderer records."""
+"""Exercise a shared Scene and two finite path histories through real HWNDs."""
 
 import project_fixture as fixture_io
 import argparse
@@ -16,8 +16,8 @@ import time
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "validation"))
-from native_editor import (automation_act, automation_snapshot, begin_press, cursor_position, key, left, move,
-                           press_keys, user32, wait_for, windows)
+from native_editor import (automation_act, automation_snapshot, begin_drag, begin_press, cursor_position, key, left, move,
+                           press_keys, require_foreground, type_text, user32, wait_for, windows)
 
 
 def write_animation(path):
@@ -85,6 +85,7 @@ def workflow(args, root):
     instance = next(entity for entity in entities if entity.get("scene_instance", {}).get("source") == composition["id"])
     regular_entity = next(entity for entity in entities if "light" in entity.get("components", {}))
     selected = f"outliner.entity.{regular_entity['id']}"
+    placement = f"outliner.entity.{instance['id']}"
     player_name = player["name"]
     cursor = cursor_position()
     width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
@@ -102,20 +103,31 @@ def workflow(args, root):
             def find(host, name):
                 return wait_for(lambda: rows(host, f"^{name.replace('.', '[.]')}$").get(name), name)
 
-            def click(host, name):
+            def click(host, name, control=False):
                 x, y, w, h = find(host, name)["bounds"]
-                begin_press(host, (round(x + w * .5), round(y + h * .5)))
-                left(False)
+                if control:
+                    require_foreground(host)
+                    key(0x11, True)
+                try:
+                    begin_press(host, (round(x + w * .5), round(y + h * .5)))
+                finally:
+                    left(False)
+                    if control:
+                        key(0x11, False)
+
+            def inspected(host, name):
+                wait_for(lambda: rows(host, "^details[.]field[.]0$").get("details.field.0", {}).get("value") == name,
+                         f"the sibling Inspector to show {name!r}")
 
             def settle(host):
-                wait_for(lambda: rows(host, "^viewport[.]samples$").get("viewport.samples", {}).get("name") == samples + " spp",
-                         "the finite path budget")
+                budget = f"Path Transport · {samples} spp"
+                wait_for(lambda: rows(host, "^viewport[.]samples$").get("viewport.samples", {}).get("name") == budget,
+                         budget)
 
-            def playback_button(host, action):
+            def select_player(host):
                 players = rows(host, "^outliner[.]entity[.]")
-                item = next(row["id"] for row in players.values() if row["name"] == player_name and row["id"] != f"outliner.entity.{instance['id']}")
+                item = next(row["id"] for row in players.values() if row["name"] == player_name and row["id"] != placement)
                 click(host, item)
-                click(host, f"details.animation.{action}")
 
             settle(main)
             # A console launch can start behind another app. Acquire focus
@@ -133,26 +145,47 @@ def workflow(args, root):
             # Selection and hover after convergence should present the settled image.
             selection_start = ticks()
             click(main, selected)
+            inspected(detached, regular_entity["name"])
+            click(main, placement, control=True)
+            assert find(detached, "outliner.count")["name"] == "2 selected"
+            click(main, placement, control=True)
+            inspected(detached, regular_entity["name"])
             time.sleep(.35)
             selection_end = ticks()
 
+            # A local hide must leave both the selected ID and the sibling's history intact.
+            visibility = f"outliner.visibility.{regular_entity['id']}"
+            visibility_start = ticks()
+            click(detached, visibility)
+            assert find(detached, visibility)["name"] == "Show " + regular_entity["name"]
+            assert find(main, visibility)["name"] == "Hide " + regular_entity["name"]
+            inspected(detached, regular_entity["name"])
+            settle(detached)
+            click(detached, visibility)
+            settle(detached)
+            time.sleep(.35)
+            visibility_end = ticks()
+
             playback = {}
-            for view, host in [("main", main), ("detached", detached)]:
-                find(host, f"outliner.entity.{instance['id']}")
-                playback_button(host, "play")
+            for view, host, other in [("main", main, detached), ("detached", detached, main)]:
+                click(host, selected)
+                select_player(host)
+                assert find(other, "details.animation.play")["enabled"]
+                click(host, "details.animation.play")
                 time.sleep(.3)
                 start = ticks()
                 time.sleep(1)
                 end = ticks()
-                click(host, "details.animation.pause")
+                # The sibling picked up both the selection and the running preview.
+                click(other, "details.animation.pause")
                 settle(host)
+                settle(other)
                 time.sleep(.35)
                 paused_start = ticks()
                 time.sleep(.5)
                 playback[view] = (start, end, paused_start, ticks())
 
-            playback_button(main, "play")
-            playback_button(detached, "play")
+            click(main, "details.animation.play")
             simultaneous_start = ticks()
             time.sleep(.8)
             simultaneous_end = ticks()
@@ -167,23 +200,51 @@ def workflow(args, root):
             time.sleep(.7)
             restored_end = ticks()
             click(detached, "details.animation.pause")
-            click(main, "details.animation.pause")
             settle(main)
             settle(detached)
             time.sleep(.35)
 
-            # Simulation and manual preview controls belong to one viewport.
+            # Simulation uses a separate World. Other views keep their edit controls.
             for host, other in [(main, detached), (detached, main)]:
                 click(host, "viewport.simulate")
                 wait_for(lambda: find(host, "viewport.simulate")["name"] == "Stop", "running simulation")
                 assert find(other, "viewport.simulate")["name"] == "Simulate"
-                controls = rows(host, "^details[.]animation[.](play|pause|seek)$")
-                assert len(controls) == 3 and not any(row["enabled"] for row in controls.values())
+                controls = rows(host, "^details[.]animation[.](play|pause|seek|reset)$")
+                assert len(controls) == 4 and not any(row["enabled"] for row in controls.values())
+                assert find(other, "details.animation.play")["enabled"]
+                if host == main:
+                    # Restrict hides and drags to the Edit view. Committing there and
+                    # undoing must leave the other viewport's simulation running.
+                    click(host, selected)
+                    inspected(other, regular_entity["name"])
+                    assert not find(host, visibility)["enabled"]
+                    assert not find(host, "details.field.1")["enabled"]
+                    assert find(other, visibility)["enabled"]
+                    click(other, visibility)
+                    assert find(other, visibility)["name"] == "Show " + regular_entity["name"]
+                    click(other, visibility)
+                    field = find(other, "details.field.1")
+                    assert field["enabled"]
+                    x, y, w, h = field["bounds"]
+                    origin = round(x + w * .5), round(y + h * .5)
+                    try:
+                        begin_drag(other, origin, (origin[0] + 20, origin[1]))
+                        wait_for(lambda: find(other, "details.field.1")["value"] != field["value"], "transform drag")
+                    finally:
+                        left(False)
+                    wait_for(lambda: find(other, "status.save")["name"] == "Unsaved (1)", "committed transform")
+                    assert find(host, "viewport.simulate")["name"] == "Stop"
+                    press_keys(other, 0x11, ord("Z"))
+                    wait_for(lambda: find(other, "details.field.1")["value"] == field["value"], "restored transform")
+                    assert find(host, "viewport.simulate")["name"] == "Stop"
+                    select_player(other)
                 click(host, "viewport.simulate")
                 wait_for(lambda: find(host, "viewport.simulate")["name"] == "Simulate", "stopped simulation")
+                assert find(host, visibility)["enabled"]
                 assert find(host, "details.animation.play")["enabled"]
                 settle(host)
             time.sleep(.35)
+            assert find(main, "status.save")["name"] == "Saved"
 
             # A camera move and resize on the detached viewport leave the main scene history settled.
             before_camera = ticks()
@@ -214,6 +275,13 @@ def workflow(args, root):
 
             # A committed graph edit reaches both views. Closing the dirty secondary keeps the draft alive.
             click(main, selected)
+            click(main, "details.field.0")
+            press_keys(main, 0x11, ord("A"))
+            type_text(main, "Shared lamp")
+            click(detached, placement)
+            inspected(main, instance["name"])
+            click(main, selected)
+            inspected(detached, "Shared lamp")
             press_keys(main, 0x11, ord("D"))
             settle(main)
             settle(detached)
@@ -224,6 +292,8 @@ def workflow(args, root):
             assert fixture_io.read(level) == saved
             press_keys(main, 0x11, ord("S"))
             wait_for(lambda: fixture_io.read(level) != saved, "save the shared draft from the remaining view")
+            names = {entity["id"]: entity["name"] for entity in json.loads(fixture_io.read(level))["payload"]["graph"]["entities"]}
+            assert names[regular_entity["id"]] == "Shared lamp" and names[instance["id"]] == instance["name"]
             assert user32.PostMessageW(main, 0x0010, 0, 0)
             assert process.wait(timeout=30) == 0
         finally:
@@ -246,6 +316,9 @@ def workflow(args, root):
     # A capture boundary can split a lifetime. Require a complete chain for
     # both views and check every chain whose events survived the capture.
     accepted, recorded, retired = {}, {}, {}
+    animation = {}
+    previous_time = None
+    checked_steps = 0
     ui_threads = set()
     with (capture / "events.csv").open(newline="", encoding="utf-8") as file:
         for event in csv.DictReader(file):
@@ -257,6 +330,19 @@ def workflow(args, root):
                 recorded[event["frame_id"]] = event
             elif event["label"] == "Publication.Retired":
                 retired[event["frame_id"]] = event
+            elif event["label"] == "Animation advance" and simultaneous_start <= int(event["begin_ticks"]) < simultaneous_end:
+                current = float(event["value"])
+                animation.setdefault(event["frame_id"], {})[event["related_id"]] = current
+                if event["related_id"] == view_ids["main"]:
+                    # Two views could still agree after a double advance. The
+                    # fixture loops at two seconds and plays at unit speed.
+                    detail = dict(item.split("=", 1) for item in event["detail"].split(";"))
+                    if previous_time is not None and detail["playing"] == "true":
+                        delta = float(detail["applied_delta_s"])
+                        error = (current - previous_time - delta + 1.0) % 2.0 - 1.0
+                        assert abs(error) < 1e-6, (event["frame_id"], previous_time, current, delta)
+                        checked_steps += 1
+                    previous_time = current if detail["playing"] == "true" else None
     linked_views = set()
     render_threads = set()
     for frame in scene:
@@ -287,9 +373,16 @@ def workflow(args, root):
     assert not between(scene, selection_start, selection_end)
     assert any(row["kind"] == "present" and row["view_id"] == view_ids["main"] and row["reused_image"] == "1"
                for row in between(frames, selection_start, selection_end))
-    for name, (start, end, paused_start, paused_end) in playback.items():
-        assert len({row["scene_revision"] for row in between(for_view(name), start, end)}) >= 2, name
-        assert not between(for_view(name), paused_start, paused_end), name
+    assert not between(for_view("main"), visibility_start, visibility_end)
+    assert between(for_view("detached"), visibility_start, visibility_end)
+    for initiator, (start, end, paused_start, paused_end) in playback.items():
+        for name in view_ids:
+            assert len({row["scene_revision"] for row in between(for_view(name), start, end)}) >= 2, (initiator, name)
+            assert not between(for_view(name), paused_start, paused_end), (initiator, name)
+    paired = [times for times in animation.values() if times.keys() == set(view_ids.values())]
+    assert checked_steps > 0, "No consecutive playback updates"
+    assert len({times[view_ids["main"]] for times in paired}) >= 2, "No shared moving clip"
+    assert all(len(set(times.values())) == 1 for times in paired), "Views sampled different times in one editor update"
     assert not between(for_view("main"), before_camera, before_content)
     camera = for_view("detached")
     moved = between(camera, before_camera, before_resize)
@@ -304,7 +397,7 @@ def workflow(args, root):
     assert all(any(row["sample_begin"] == "0" for row in between(for_view(name), before_asset, before_edit)) for name in view_ids)
     assert all(between(for_view(name), before_edit, before_close) for name in view_ids)
     assert not [row for row in for_view("detached") if int(row["begin_ticks"]) >= before_close]
-    print("PASS: both finite viewport histories stay live on demand, pause, resize and close independently.")
+    print("PASS: two views share selection and preview time while simulation, cameras and frame histories stay independent.")
 
 
 def main():

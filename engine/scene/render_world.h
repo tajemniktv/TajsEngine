@@ -174,6 +174,9 @@ struct CameraViewSelection {
     // Unspecified uses the Scene runtime camera. Zero leaves the view to the host.
     std::optional<EntityId> entity{};
     CameraClipping          clipping{};
+    // Hide these subtrees in this view after pose evaluation. Their clocks,
+    // transform dependencies and participation in other views stay intact.
+    std::span<EntityId const> hidden{};
 };
 
 // Republish only when moving to a different resident set. The viewport and picking share this snapshot.

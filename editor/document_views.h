@@ -3,10 +3,12 @@
 #include <future>
 
 #include "editor/editor_commands.h"
+#include "editor/editor_world.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/scene/document.h"
 #include "engine/project/document_key.h"
 #include "engine/assets/terrain.h"
+#include "engine/ui/controls/collection.h"
 
 #include <algorithm>
 #include <array>
@@ -64,7 +66,55 @@ enum class OutlinerFilter { All, Visible, Hidden };
 struct SourceEditContext {
     assets::AssetId source;
     scene::EntityId placement;
+    // The source's camera, environment and player overrides can differ from the containing Scene.
+    std::shared_ptr<EditorWorld> preview = std::make_shared<EditorWorld>();
     bool operator==(SourceEditContext const&) const = default;
+};
+
+struct SceneDocumentState {
+    std::shared_ptr<EditorWorld> world = std::make_shared<EditorWorld>();
+
+    [[nodiscard]] ui::Selection<scene::EntityId> const& selection() const { return selection_; }
+
+    [[nodiscard]] scene::EntityId primary() const {
+        // A toggle can leave keyboard focus on an unselected item.
+        auto const current = selection_.current();
+        if (current && selection_.contains(*current)) {
+            return *current;
+        }
+        auto const group = selection_.items();
+        return group.empty() ? scene::EntityId{} : group.back();
+    }
+
+    void select(scene::EntityId entity, ui::SelectionChange operation = ui::SelectionChange::Replace,
+                std::span<scene::EntityId const> order = {}) {
+        suspended_.reset();
+        if (entity) {
+            selection_.change(entity, order, operation);
+        } else {
+            selection_.clear();
+        }
+    }
+
+    void reconcile(scene::EntityWorld const& graph) {
+        // Undo can remove part of a group. Keep only live command targets,
+        // and recover the original selection if the same IDs return before
+        // the author makes a different choice in any view.
+        auto const exists = [&](scene::EntityId id) { return graph.contains(id); };
+        if (suspended_) {
+            selection_ = *suspended_;
+        }
+        if (std::ranges::all_of(selection_.items(), exists)) {
+            suspended_.reset();
+        } else if (!suspended_) {
+            suspended_ = selection_;
+        }
+        selection_.reconcile(exists);
+    }
+
+private:
+    ui::Selection<scene::EntityId>                selection_;
+    std::optional<ui::Selection<scene::EntityId>> suspended_;
 };
 
 struct SceneDocumentViewState {
@@ -72,37 +122,40 @@ struct SceneDocumentViewState {
         assets::AssetId source{};
         std::size_t     clip = 0, track = 0, key = 0;
     };
-    scene::EntityId                       selected_entity = 0;
-    scene::Camera                         camera{}, bookmark{};
-    scene::EntityId                       preview_camera = 0;
-    scene::CameraClipping                 camera_clipping{};
-    std::unordered_set<scene::EntityId>   hidden;
-    std::unordered_set<scene::EntityId>   collapsed_entities;
-    TransformTool                         transform_tool = TransformTool::Select;
-    bool                                  navigation_tools = false;
-    float                                 navigation_tools_y = 0.F;
-    bool                                  terrain_sculpt = false;
-    float                                 terrain_tools_y = 0.F;
-    assets::TerrainBrush                  terrain_brush{};
-    assets::AssetId                       terrain_brush_texture{};
-    assets::AssetId                       foliage_mesh{};
-    float                                 foliage_spacing_m = 2.F;
-    renderer::Output                      output = renderer::Output::Lighting;
-    unsigned                              debug_light = 0;
-    bool                                  reference_override = false;
-    bool                                  sky_clock_finished = false;
-    bool                                  framed = false;
-    float                                 outliner_y = 0.F, details_y = 0.F;
-    std::wstring                          outliner_search;
-    bool                                  expand_objects = true;
-    OutlinerFilter                        outliner_filter = OutlinerFilter::All;
-    std::unordered_map<std::string, bool> inspector_sections;
-    AnimationCursor                       animation_cursor{};
-    std::array<bool, 3>                   environment_sections{};
-    scene::EntityId                       inspected_entity = 0;
-    std::string                           focus_component;
-    std::optional<SourceEditContext>      source_edit{};
+    explicit SceneDocumentViewState(std::shared_ptr<SceneDocumentState> shared = std::make_shared<SceneDocumentState>())
+        : document(std::move(shared)) {}
+    std::shared_ptr<SceneDocumentState> const document;
+    scene::Camera                             camera{}, bookmark{};
+    scene::EntityId                           preview_camera = 0;
+    scene::CameraClipping                     camera_clipping{};
+    std::unordered_set<scene::EntityId>       hidden;
+    std::unordered_set<scene::EntityId>       collapsed_entities;
+    TransformTool                             transform_tool = TransformTool::Select;
+    bool                                      navigation_tools = false;
+    float                                     navigation_tools_y = 0.F;
+    bool                                      terrain_sculpt = false;
+    float                                     terrain_tools_y = 0.F;
+    assets::TerrainBrush                      terrain_brush{};
+    assets::AssetId                           terrain_brush_texture{};
+    assets::AssetId                           foliage_mesh{};
+    float                                     foliage_spacing_m = 2.F;
+    renderer::Output                          output = renderer::Output::Lighting;
+    unsigned                                  debug_light = 0;
+    bool                                      reference_override = false;
+    bool                                      sky_clock_finished = false;
+    bool                                      framed = false;
+    float                                     outliner_y = 0.F, details_y = 0.F;
+    std::wstring                              outliner_search;
+    bool                                      expand_objects = true;
+    OutlinerFilter                            outliner_filter = OutlinerFilter::All;
+    std::unordered_map<std::string, bool>     inspector_sections;
+    AnimationCursor                           animation_cursor{};
+    std::array<bool, 3>                       environment_sections{};
+    scene::EntityId                           inspected_entity = 0;
+    std::string                               focus_component;
+    std::optional<SourceEditContext>          source_edit{};
 
+    [[nodiscard]] std::shared_ptr<EditorWorld> const& editor_world() const { return source_edit ? source_edit->preview : document->world; }
     [[nodiscard]] renderer::Output render_output() const { return reference_override ? renderer::Output::PathReference : output; }
 };
 
@@ -129,7 +182,7 @@ struct DocumentTab {
     bool operator==(DocumentTab const&) const = default;
 };
 
-// Normal opens reuse a view. Extra Scene views share the document key and own their view state.
+// The last view releases the document's selection and preview. Rehosting keeps both alive.
 class DocumentViews {
 public:
     [[nodiscard]] DocumentView const* find(ViewId view) const {
@@ -164,13 +217,13 @@ public:
         }
         auto const view = next_view_++;
         bool const asset = document.kind == scene::DocumentKind::Asset;
-        bool const level_view = document.kind == scene::DocumentKind::Scene;
+        bool const scene_view = document.kind == scene::DocumentKind::Scene;
         bool const project_settings = document.kind == scene::DocumentKind::ProjectSettings;
         views_.push_back({.id = view,
                           .document = document,
                           .host = main_document_host,
                           .asset_state = asset ? std::make_shared<AssetDocumentViewState>() : nullptr,
-                          .scene_state = level_view ? std::make_shared<SceneDocumentViewState>() : nullptr,
+                          .scene_state = scene_view ? std::make_shared<SceneDocumentViewState>() : nullptr,
                           .project_settings_state = project_settings ? std::make_shared<ProjectSettingsViewState>() : nullptr});
         if (activate_view) {
             activate(view);
@@ -178,13 +231,13 @@ public:
         return view;
     }
 
-    ViewId duplicate_scene(ViewId source) {
+    ViewId duplicate_scene_view(ViewId source) {
         auto const* original = find(source);
         if (!original || original->document.kind != scene::DocumentKind::Scene) {
             return {};
         }
         auto const& previous = *original->scene_state;
-        auto        state = std::make_shared<SceneDocumentViewState>();
+        auto        state = std::make_shared<SceneDocumentViewState>(previous.document);
         state->camera = previous.camera;
         state->bookmark = previous.bookmark;
         state->framed = previous.framed;

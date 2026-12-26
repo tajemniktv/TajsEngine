@@ -647,11 +647,24 @@ dormant overrides cannot attach to a new entity.
 | --- | --- |
 | Project session | Drafts, baselines, undo and redo across documents |
 | Play session | One disposable ECS World, input state, camera and simulation time |
-| Document view | Selection, camera, tool and display state |
+| Open Scene document | Selected entities and the Editor World's preview clocks |
+| Document view | Camera, local visibility, tool state, debug output and any isolated Simulate session |
 | Render view | Image targets and temporal history |
 | Native window | Host surface, input routing and presentation |
 
-Two views of one Scene share edits and undo. Each can frame a different object.
+Two views of one Scene share edits, Undo, entity selection and preview time.
+The [Editor World](../editor/editor_world.cpp) advances once per editor update.
+Each [viewport](../editor/scene_viewport.cpp) tracks the last pose, sky and
+particle revisions it consumed. It can catch up after being minimized or
+waiting for a render submission. Local hides apply after pose evaluation.
+Pausing previews leaves camera movement and progressive rendering available.
+The viewport tool menu opens **Scene previews** to pause sky and wind or
+particles, freeze all previews or reset them. Animation Player Details
+provides clip playback, scrubbing and **Authored pose**. Edit Source
+evaluates its projection without placement overrides.
+Preview state stays out of project history. Simulate captures the view's
+visibility when it starts. Stop returns to the latest Scene draft, including
+edits made in another viewport.
 Docking moves the view to another host and preserves its state. Closing the
 last tab releases the view while the session retains its draft. Save All
 includes closed documents. Project replacement and exit protect unsaved work.
@@ -873,7 +886,7 @@ disabled sky and ordinary HDRIs produce no celestial lights. An independent
 directional light always contributes its own illumination. A new default
 Scene includes one such light.
 
-The editor advances a playing clock on viewport updates. Play advances the
+The Editor World advances a playing clock once per update across its views. Play advances the
 clock at fixed simulation steps. With the clock disabled a procedural sky
 uses the default noon state. [Scene extraction](../engine/scene/render_world.cpp)
 evaluates both bodies once, rotates their directions with the Environment,

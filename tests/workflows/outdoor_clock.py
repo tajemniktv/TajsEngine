@@ -157,11 +157,17 @@ def main():
     native = saved_clock()
     assert native["date"] == 20260403 and abs(native["hours"] * 3600 - 75) < .001 and not native["playing"], native
     assert (native["latitude_degrees"], native["longitude_degrees"], native["utc_offset_hours"], native["minutes_per_second"]) == (34.25, -1.5, 1, 240)
+    previews = [perform("viewport.mode"), perform("mode.previews")]
     execute("reopen-clock", [
         *active, node_value(day_field, "2026-04-03"), node_value(clock + "latitude", "34.25"),
         node_value(clock + "longitude", "-1.5"), node_value(clock + "utc_offset", "1"),
         test_state(editor_clock, "eq", 75, True), "assert\tdocument.tab.1\tlabel\tMain",
         "snapshot\tReopened authoring state and scene match the saved clock",
+        *previews, perform("preview.sky"), test_state(editor_clock, "gt", 75, True),
+        *previews, perform("preview.sky"), "wait\t200", "remember\tpaused_preview\t" + editor_clock,
+        "wait\t250", test_state(editor_clock, "eq", "$paused_preview"),
+        *previews, perform("preview.reset"), test_state(editor_clock, "eq", 75, True),
+        "assert\tdocument.tab.1\tlabel\tMain", "assert\tstatus.save\tlabel\tSaved",
     ])
     assert fixture_io.read(level) == saved
     at_end = [f"wait-for\t{clock}playing\tlabel\tUse final clock time", test_state(editor_clock, "eq", 86400, True)]

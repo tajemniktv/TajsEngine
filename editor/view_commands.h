@@ -32,6 +32,7 @@ struct Event {
     scene::EntityId              target_entity = 0;
     ViewId                       view = 0;
     std::vector<scene::EntityId> entities{};
+    ui::SelectionChange          selection_change = ui::SelectionChange::Replace;
     std::uint64_t                history_action = 0;
     HistoryScope                 history_scope{};
 };
@@ -74,7 +75,7 @@ enum class AssetAction {
     TerrainAnchor,
     AddTerrainRegion,
     MoveTerrainRegion,
-    PreviewAnimation,
+    ControlPreview,
     CopyAnimation,
     EditAnimationKey,
     CreateSlotInstance,
@@ -113,6 +114,20 @@ enum class AssetAction {
     DeleteScene
 };
 
+enum class PreviewCommand {
+    PlayClip,
+    PauseClip,
+    SeekClip,
+    ResetClip,
+    PlaySky,
+    PauseSky,
+    PlayParticles,
+    PauseParticles,
+    Freeze,
+    Resume,
+    Reset
+};
+
 struct AssetEvent {
     AssetAction                                   action;
     assets::AssetId                               asset{}, reference{};
@@ -134,6 +149,7 @@ struct AssetEvent {
     scene::EntityId                               terrain_target = 0;
     int                                           region_dx = 0, region_dz = 0;
     std::optional<assets::AnimationKeyEdit>       animation_key{};
+    PreviewCommand                                preview = PreviewCommand::PlayClip;
 };
 
 enum class DocumentAction { Open, Activate, Close, Detach, Dock };

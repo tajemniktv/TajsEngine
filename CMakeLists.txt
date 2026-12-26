@@ -92,6 +92,7 @@ add_executable(TajsEngine
     editor/editor.cpp
     editor/editor_commands.cpp
     editor/editor_project.cpp
+    editor/editor_world.cpp
     editor/level_transform.cpp
     editor/scene_viewport.cpp
     editor/viewport_camera.cpp

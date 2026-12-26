@@ -546,6 +546,237 @@ TEST(EditorDocumentViews, StaticTranslationGesture) {
     EXPECT_FALSE(viewport.translate_gesture(document, database, mover));
 }
 
+TEST(EditorDocumentViews, RedoRecoversOnlyAnUnchangedSelection) {
+    using namespace tajs;
+    scene::SceneDocument           before;
+    auto const                     first = before.insert({.name = "Box"});
+    auto                           after = before;
+    auto const                     second = after.insert({.name = "Sphere"});
+    editor::SceneDocumentViewState main, detached(main.document);
+    main.document->select(first);
+    detached.document->select(second, ui::SelectionChange::Add);
+    main.document->reconcile(before);
+    EXPECT_EQ(detached.document->primary(), first);
+    EXPECT_FALSE(detached.document->selection().contains(second));
+    detached.document->reconcile(after);
+    EXPECT_EQ(main.document->primary(), second);
+    EXPECT_TRUE(main.document->selection().contains(first));
+
+    main.document->select(second);
+    detached.document->reconcile(before);
+    EXPECT_EQ(main.document->primary(), 0U);
+    main.document->select(first);
+    detached.document->reconcile(after);
+    EXPECT_EQ(detached.document->primary(), first);
+    EXPECT_FALSE(detached.document->selection().contains(second));
+}
+
+TEST(EditorDocumentViews, SharedClipSurvivesHiddenPlayersScrubbingAndSimulation) {
+    using namespace tajs;
+    assets::AnimationSetAsset source;
+    source.nodes.push_back({.name = "Box"});
+    source.clips.push_back({.name = "Slide",
+                            .key = "slide",
+                            .duration_seconds = 2,
+                            .tracks = {{.property = "translation", .components = 3, .times = {0, 2}, .values = {0, 0, 0, 2, 0, 0}}}});
+    assets::AssetDatabase                 database;
+    auto const                            animation = database.create("Animation", source);
+    scene::SceneDocument                  document;
+    scene::AnimationPlayerComponent const authored{.source = animation, .time_seconds = .25F, .playing = true};
+    auto const                            root = document.insert({.name = "Player", .components = {.animation_player = authored}});
+    auto const                            box = document.insert(
+        {.name = "Box",
+         .parent = root,
+         .components = {.static_mesh = scene::StaticMeshComponent{.mesh = assets::engine_primitive_id(assets::PrimitiveKind::Box)},
+                        .animation_node = scene::AnimationNodeComponent{.index = 0}}});
+    editor::SceneDocumentViewState first, second(first.document);
+    editor::SceneViewport          a, b;
+    auto                           frame = renderer::frame_options(scene::RenderSettings{});
+    auto                           drain = [](auto& viewport, auto& view) {
+        return viewport.request({64, 64}, {.render = true, .pipelines = {}}, viewport.display_camera(view), {}, {});
+    };
+    auto step = [&](std::uint64_t update) {
+        b.tick_preview(document, database, second, update, .25F);
+        a.tick_preview(document, database, first, update, .25F);
+    };
+    a.refresh(document, database, first, frame, {}, {});
+    drain(a, first);
+    step(1);
+    auto& preview = *first.editor_world();
+    ASSERT_FALSE(preview.playing());
+    ASSERT_EQ(a.world().sections.size(), 1U);
+    EXPECT_FLOAT_EQ(a.world().sections.front().transform._41, .25F);
+    preview.play(root, true);
+    step(2);
+    drain(a, first);
+    b.refresh(document, database, second, frame, {}, {});
+    drain(b, second);
+    ASSERT_EQ(b.world().sections.size(), 1U);
+    EXPECT_FLOAT_EQ(b.world().sections.front().transform._41, .5F);
+    // The selected player owns its animated child. Frame selection and its
+    // outline must follow the pose extracted by each view, including when
+    // one view still has an older pose queued.
+    first.document->select(root);
+    scene::EntityTransforms const transforms(document);
+    auto const                    selected = transforms.index(first.document->primary()).value();
+    a.set_outline({document, transforms, selected});
+    b.set_outline({document, transforms, selected});
+    auto const center = [](editor::SceneViewport const& viewport) {
+        auto const& bounds = viewport.selection_bounds().value();
+        return (bounds.min.x + bounds.max.x) * .5F;
+    };
+    EXPECT_FLOAT_EQ(center(a), .5F);
+    step(3);
+    EXPECT_FLOAT_EQ(a.world().sections.front().transform._41, .75F);
+    EXPECT_FLOAT_EQ(b.world().sections.front().transform._41, .75F);
+    EXPECT_FLOAT_EQ(center(a), .75F);
+    EXPECT_FLOAT_EQ(center(b), .75F);
+    EXPECT_GE(a.cached_pose_updates(), 2U);
+    EXPECT_GE(b.cached_pose_updates(), 1U);
+    drain(a, first);
+    b.set_visibility(document, database, second, {root});
+    drain(b, second);
+    step(4);
+    EXPECT_TRUE(b.world().sections.empty());
+    EXPECT_FALSE(b.selection_bounds());
+    EXPECT_FLOAT_EQ(a.world().sections.front().transform._41, 1.F);
+    drain(a, first);
+    b.set_visibility(document, database, second, {box});
+    drain(b, second);
+    second.editor_world()->seek(root, 1.75F);
+    step(5);
+    EXPECT_TRUE(b.world().sections.empty());
+    EXPECT_FLOAT_EQ(a.world().sections.front().transform._41, 1.75F);
+    EXPECT_TRUE(drain(a, first).reset);
+    EXPECT_TRUE(drain(b, second).reset);
+    b.set_visibility(document, database, second, {});
+    drain(b, second);
+    ASSERT_EQ(b.world().sections.size(), 1U);
+    EXPECT_FLOAT_EQ(b.world().sections.front().transform._41, 1.75F);
+    EXPECT_FLOAT_EQ(center(b), 1.75F);
+    preview.seek(root, .25F);
+    step(6);
+    drain(a, first);
+    second.editor_world()->seek(root, 1.75F);
+    step(7);
+    EXPECT_FLOAT_EQ(center(a), 1.75F);
+    EXPECT_FLOAT_EQ(center(b), .25F);
+    drain(b, second);
+    step(8);
+    EXPECT_FLOAT_EQ(center(b), 1.75F);
+    drain(a, first);
+    drain(b, second);
+    b.toggle_simulation(document, database, second, {});
+    drain(b, second);
+    step(9);
+    EXPECT_TRUE(b.simulating());
+    EXPECT_TRUE(b.animation_playback().at(0).playing);
+    EXPECT_FALSE(preview.playing());
+    EXPECT_FLOAT_EQ(a.world().sections.front().transform._41, 1.75F);
+    EXPECT_NE(b.world().sections.at(0).transform._41, 1.75F);
+    // Even queued Outliner and drag callbacks must leave the live session intact.
+    auto const simulated = b.world().sections.at(0).transform._41;
+    drain(b, second);
+    EXPECT_THROW(b.set_visibility(document, database, second, {root}), std::invalid_argument);
+    EXPECT_TRUE(second.hidden.empty());
+    b.set_drag_world(&a.world(), 1);
+    b.set_drag_world(nullptr, 0);
+    EXPECT_FALSE(drain(b, second).world);
+    ASSERT_TRUE(b.simulating());
+    EXPECT_FLOAT_EQ(b.world().sections.at(0).transform._41, simulated);
+    a.set_visibility(document, database, first, {root});
+    EXPECT_TRUE(a.world().sections.empty());
+    a.set_visibility(document, database, first, {});
+    drain(a, first);
+    a.set_drag_world(&b.world(), 1);
+    EXPECT_TRUE(drain(a, first).world);
+    a.set_drag_world(nullptr, 0);
+    EXPECT_TRUE(drain(a, first).world);
+    b.toggle_simulation(document, database, second, {});
+    b.refresh(document, database, second, frame, {}, {});
+    drain(b, second);
+    EXPECT_FLOAT_EQ(b.world().sections.at(0).transform._41, 1.75F);
+    preview.reset_pose(root, authored);
+    step(10);
+    EXPECT_FLOAT_EQ(a.world().sections.front().transform._41, .25F);
+    EXPECT_FLOAT_EQ(b.world().sections.at(0).transform._41, .25F);
+    EXPECT_EQ(document.get<scene::AnimationPlayerComponent>(root), authored);
+    EXPECT_FLOAT_EQ(document.get<scene::TransformComponent>(box).position.x, 0.F);
+}
+
+TEST(EditorDocumentViews, SharedSkyAndParticlesRespectViewVisibilityAndSubmissionLag) {
+    using namespace tajs;
+    using namespace std::chrono_literals;
+    scene::SceneDocument  document;
+    assets::AssetDatabase database;
+    auto const            sky = scene::create_entity(document, database, scene::EntityTemplate::Environment, {});
+    document.patch<scene::Environment>(sky,
+                                       [](auto& value) { value.sky_clock = scene::SkyClock{.hours = 12.F, .minutes_per_second = 60.F}; });
+    auto const emitter = scene::create_entity(document, database, scene::EntityTemplate::ParticleEmitter, {});
+    document.set(emitter, scene::ParticleEmitterComponent{.rate = 16U, .prewarm = false, .lifetime_s = 1.F});
+    editor::SceneDocumentViewState first, second(first.document);
+    editor::SceneViewport          a, b;
+    auto                           frame = renderer::frame_options(scene::RenderSettings{});
+    a.refresh(document, database, first, frame, {}, {});
+    b.refresh(document, database, second, frame, {}, {});
+    auto drain = [](auto& viewport, auto& view) {
+        return viewport.request({64, 64}, {.render = true, .pipelines = {}}, viewport.display_camera(view), {}, {});
+    };
+    auto const initial = drain(a, first);
+    auto const other = drain(b, second);
+    EXPECT_NE(initial.target, other.target);
+    auto& preview = *first.editor_world();
+    ASSERT_TRUE(a.displayed_sky_clock(sky));
+    ASSERT_EQ(a.world().sections.size(), 1U);
+    preview.play_sky(true);
+    preview.play_particles(true);
+    auto step = [&](std::uint64_t update) {
+        a.tick_preview(document, database, first, update, .25F);
+        b.tick_preview(document, database, second, update, .25F);
+    };
+    step(1);
+    EXPECT_FLOAT_EQ(a.displayed_sky_clock(sky)->hours, 12.25F);
+    EXPECT_FLOAT_EQ(b.displayed_sky_clock(sky)->hours, 12.25F);
+    EXPECT_EQ(preview.particle_time(), 250ms);
+    EXPECT_EQ(b.world().sections.size(), 5U);
+    drain(a, first);
+    step(2);
+    EXPECT_FLOAT_EQ(a.displayed_sky_clock(sky)->hours, 12.5F);
+    EXPECT_FLOAT_EQ(b.displayed_sky_clock(sky)->hours, 12.25F);
+    drain(b, second);
+    preview.freeze(true);
+    step(3);
+    EXPECT_FLOAT_EQ(b.displayed_sky_clock(sky)->hours, 12.5F);
+    EXPECT_EQ(preview.particle_time(), 500ms);
+    b.set_visibility(document, database, second, {sky, emitter});
+    EXPECT_FALSE(b.displayed_sky_clock(sky));
+    EXPECT_TRUE(b.world().sections.empty());
+    auto camera = second.camera;
+    camera.position.x += 3.F;
+    b.set_camera(second, camera);
+    EXPECT_NE(first.camera.position.x, second.camera.position.x);
+    drain(a, first);
+    drain(b, second);
+    preview.play_particles(false);
+    preview.freeze(false);
+    step(4);
+    EXPECT_FLOAT_EQ(a.displayed_sky_clock(sky)->hours, 12.75F);
+    EXPECT_EQ(preview.particle_time(), 500ms);
+    b.set_visibility(document, database, second, {});
+    ASSERT_TRUE(b.displayed_sky_clock(sky));
+    EXPECT_FLOAT_EQ(b.displayed_sky_clock(sky)->hours, 12.75F);
+    EXPECT_EQ(b.world().sections.size(), 9U);
+    drain(a, first);
+    drain(b, second);
+    preview.reset(document);
+    step(5);
+    EXPECT_FALSE(preview.playing());
+    EXPECT_EQ(preview.particle_time(), 0ns);
+    EXPECT_FLOAT_EQ(a.displayed_sky_clock(sky)->hours, 12.F);
+    EXPECT_EQ(b.world().sections.size(), 1U);
+    EXPECT_EQ(document.get<scene::Environment>(sky).sky_clock, (scene::SkyClock{.hours = 12.F, .minutes_per_second = 60.F}));
+}
+
 TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     using namespace tajs;
     auto const                     document = scene::create_default_scene();
@@ -768,7 +999,7 @@ TEST(EditorDocumentViews, Contracts) {
     auto const            material_view = registry.open(material);
     auto const            scene_state = registry.find(level)->scene_state;
     auto const            material_state = registry.find(material)->asset_state;
-    scene_state->selected_entity = 72;
+    scene_state->document->select(72);
     scene_state->output = renderer::Output::Normals;
     scene_state->reference_override = true;
     material_state->y = 125.F;
@@ -818,9 +1049,9 @@ TEST(EditorDocumentViews, Contracts) {
     require(registry.move(material_view, editor::main_document_host), "A floating document must dock.");
     require(registry.find(material)->asset_state == material_state && registry.find(material)->asset_state->y == 125.F,
             "Docking must preserve the view state itself.");
-    require(registry.find(level)->scene_state == scene_state && scene_state->selected_entity == 72 &&
+    require(registry.find(level)->scene_state == scene_state && scene_state->document->primary() == 72 &&
                 scene_state->output == renderer::Output::Normals && scene_state->render_output() == renderer::Output::PathReference,
-            "Moving another view must preserve the Level's selection and independent reference override.");
+            "Moving another view must preserve the Scene's selection and independent reference override.");
     scene_state->reference_override = false;
     require(scene_state->render_output() == renderer::Output::Normals,
             "Disabling the reference override must reveal the retained ordinary output.");
@@ -834,9 +1065,32 @@ TEST(EditorDocumentViews, Contracts) {
                 settings_state->group == 1U,
             "Project Settings must share document hosting and preserve its view state.");
     require(registry.close(settings_view) && registry.active(floating) == 0, "Closing Project Settings must clear its floating host.");
+    auto const duplicate = registry.duplicate_scene_view(level_view);
+    auto const sibling = registry.find(duplicate)->scene_state;
+    ASSERT_TRUE(registry.move(duplicate, floating));
+    EXPECT_EQ(sibling->document->primary(), 72U);
+    sibling->document->select(40, ui::SelectionChange::Toggle);
+    EXPECT_EQ(scene_state->document->primary(), 40U);
+    EXPECT_TRUE(scene_state->document->selection().contains(72));
+    scene_state->document->select(40, ui::SelectionChange::Toggle);
+    EXPECT_EQ(sibling->document->primary(), 72U);
+    sibling->hidden.insert(72);
+    sibling->reference_override = true;
+    EXPECT_TRUE(scene_state->hidden.empty());
+    EXPECT_FALSE(scene_state->reference_override);
+    sibling->source_edit = editor::SourceEditContext{assets::new_asset_id(), 72};
+    sibling->editor_world()->freeze(true);
+    EXPECT_FALSE(scene_state->editor_world()->frozen());
+    sibling->source_edit.reset();
+    scene_state->editor_world()->freeze(true);
+    EXPECT_TRUE(sibling->editor_world()->frozen());
+    ASSERT_TRUE(registry.close(duplicate));
+    EXPECT_EQ(scene_state->document->primary(), 72U);
     require(registry.close(material_view) && registry.close(level_view) && registry.active() == 0 && registry.ordered().empty(),
             "Closing the final view must leave the workspace empty.");
     auto const reopened = registry.open(level, false);
+    EXPECT_EQ(registry.find(reopened)->scene_state->document->primary(), 0U);
+    EXPECT_FALSE(registry.find(reopened)->scene_state->editor_world()->frozen());
     require(reopened != level_view && registry.active() == 0 && registry.find(reopened)->document == level,
             "Opening a restored draft in the background must not activate it or reuse a closed view ID.");
     registry.clear();

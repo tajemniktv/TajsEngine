@@ -21,8 +21,8 @@ struct ViewportWork {
 
 scene::Camera frame_scene_bounds(scene::Bounds const& bounds);
 
-// One render view follows the document view across window hosts. Camera and selection
-// remain in the document view. Accepted authoring data is an input to publication.
+// One render view follows its document view across hosts. A view owns its
+// presentation and pose cache. Editor World playback belongs to the document.
 class SceneViewport {
 public:
     void refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
@@ -43,23 +43,24 @@ public:
     void set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut = true);
     void set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                     renderer::Output output, unsigned light_slot = 0);
-    void tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
-                        float elapsed);
+    void tick_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
+                      std::uint64_t update, float elapsed);
     void toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                            scene::RenderExtraction extraction);
     [[nodiscard]] bool simulating() const { return simulation_ != nullptr; }
-    void animation_play(scene::EntityId player, bool playing);
-    void animation_seek(scene::EntityId player, float seconds);
-    void animation_clip(scene::EntityId player, std::uint32_t clip);
     [[nodiscard]] std::uint64_t cached_pose_updates() const {
         return simulation_ ? simulation_->cached_pose_updates() : cached_pose_updates_;
     }
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const {
-        return simulation_ ? simulation_->animation_playback() : animation_.playback();
+        if (simulation_) {
+            return simulation_->animation_playback();
+        }
+        return preview_ ? preview_->playback() : std::vector<scene::AnimationPlayback>{};
     }
     [[nodiscard]] scene::SkyClock const* displayed_sky_clock(scene::EntityId entity) const;
     [[nodiscard]] bool sky_clock_finished() const;
-    [[nodiscard]] std::optional<scene::SkyClock> edit_preview_clock(scene::SceneDocument const& document) const;
+    [[nodiscard]] scene::RenderWorldSnapshot edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+                                                          std::unordered_set<scene::EntityId> const& hidden);
 
     void invalidate_publication() {
         simulation_.reset();
@@ -77,7 +78,10 @@ public:
     [[nodiscard]] scene::Camera const& display_camera(SceneDocumentViewState const& view) const {
         return world().camera_entity ? world().camera : view.camera;
     }
-    [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
+    [[nodiscard]] std::span<std::uint8_t const> hidden() const { return hidden_; }
+    [[nodiscard]] bool is_hidden(std::size_t index) const { return index < hidden_.size() && hidden_[index]; }
+    void set_outline(SelectionOutline outline);
+    [[nodiscard]] std::optional<scene::Bounds> const& selection_bounds() const { return outline_.bounds(); }
 
     // Only the recording owner touches GPU state during a batch. The UI
     // consumes feedback between batches and can replace the handle at any time.
@@ -125,32 +129,28 @@ public:
 
 private:
     [[nodiscard]] bool needs_new_view(renderer::FrameOptions const& frame) const;
-    void publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
+    void publish(std::vector<std::uint8_t> hidden, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                  std::shared_ptr<RenderView> replacement = {}, bool retain_simulation = false);
-    void sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database);
-    [[nodiscard]] bool sky_clock_playing() const;
+    [[nodiscard]] bool preview_pending() const { return !simulation_ && preview_ && extracted_ != preview_->revision(); }
     scene::RenderWorldSnapshot extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
-                                                  SceneDocumentViewState const& view);
+                                                  SceneDocumentViewState const& view, std::unordered_set<scene::EntityId> const& hidden);
 
     std::shared_ptr<RenderView>                 renderer_;
     std::optional<renderer::InteractiveWorld>   publication_;
     bool                                        reset_ = false, moved_ = false, retry_ = false;
-    ViewportScene                               visibility_;
+    std::vector<std::uint8_t>                   hidden_;
+    SelectionOutline                            outline_;
     renderer::PosePublisher                     pose_publisher_;
     scene::EntityId                             translating_ = 0;
     std::vector<bool>                           cylindrical_;
     scene::RenderWorldSnapshot                  world_;
     renderer::FrameOptions                      frame_;
-    scene::AnimationSystem                      animation_{scene::AnimationSystem::Playback::Manual};
+    std::shared_ptr<EditorWorld>                preview_;
+    EditorWorld::Revision                       extracted_;
     std::unique_ptr<runtime::PlaySession>       simulation_;
     std::chrono::nanoseconds                    simulation_elapsed_{};
     std::shared_ptr<scene::AnimationExtraction> animation_cache_;
     std::uint64_t                               cached_pose_updates_ = 0;
-    scene::EntityId                             clock_entity_ = 0;
-    std::optional<scene::SkyClock>              authored_clock_, playback_clock_;
-    double                                      playback_minutes_ = 0.0;
-    bool                                        sky_pending_ = false;
-    bool                                        animation_pending_ = false;
     bool                                        configuration_changed_ = true;
     bool                                        dirty_ = true;
     SIZE                                        extent_{};

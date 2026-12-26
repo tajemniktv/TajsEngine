@@ -90,7 +90,14 @@ def main(exe):
         def command(number):
             return [perform("status.save"), perform(f"command.{number}.menu")]
 
-        execute([perform("details.animation.pause"), perform("details.animation.copy"),
+        previews = [perform("viewport.mode"), perform("mode.previews")]
+        execute(["assert-state\tanimations_playing\teq\t0", perform("details.animation.play"),
+                 "wait-state\tanimation_time_ms\tgt\t0", *previews, perform("preview.freeze"),
+                 "remember\tfrozen\tanimation_time_ms", "wait\t200", "assert-state\tanimation_time_ms\teq\t$frozen",
+                 *previews, perform("preview.freeze"), "wait-state\tanimation_time_ms\tgt\t$frozen",
+                 perform("details.animation.reset"), "wait-state\tanimation_time_ms\teq\t0",
+                 "assert-state\tanimations_playing\teq\t0", "assert\tstatus.save\tlabel\tSaved",
+                 perform("details.animation.pause"), perform("details.animation.copy"),
                  perform("details.animation.next"), node_value(key_time, "1"),
                  perform(key_time, "set-value", "0.75"), node_value(key_time, "0.75"),
                  perform(key_x, "set-value", "1.5"), node_value(key_x, "1.5"),
