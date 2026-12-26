@@ -666,6 +666,7 @@ TEST(EditorDocumentViews, SharedClipSurvivesHiddenPlayersScrubbingAndSimulation)
     EXPECT_FLOAT_EQ(center(b), 1.75F);
     drain(a, first);
     drain(b, second);
+    auto const edit_camera = second.camera;
     b.toggle_simulation(document, database, second, {});
     drain(b, second);
     step(9);
@@ -684,6 +685,17 @@ TEST(EditorDocumentViews, SharedClipSurvivesHiddenPlayersScrubbingAndSimulation)
     EXPECT_FALSE(drain(b, second).world);
     ASSERT_TRUE(b.simulating());
     EXPECT_FLOAT_EQ(b.world().sections.at(0).transform._41, simulated);
+    // Navigating the simulation and losing its GPU view must leave the editing camera intact.
+    auto fly = edit_camera;
+    fly.position.x += 8.F;
+    b.set_camera(second, fly);
+    EXPECT_FLOAT_EQ(b.display_camera(second).position.x, fly.position.x);
+    EXPECT_FLOAT_EQ(b.editing_camera(second).position.x, edit_camera.position.x);
+    b.release_graphics();
+    b.refresh(document, database, second, frame, {}, {});
+    EXPECT_TRUE(b.simulating());
+    EXPECT_FLOAT_EQ(b.world().sections.at(0).transform._41, simulated);
+    EXPECT_FLOAT_EQ(b.display_camera(second).position.x, fly.position.x);
     a.set_visibility(document, database, first, {root});
     EXPECT_TRUE(a.world().sections.empty());
     a.set_visibility(document, database, first, {});
@@ -695,6 +707,7 @@ TEST(EditorDocumentViews, SharedClipSurvivesHiddenPlayersScrubbingAndSimulation)
     b.toggle_simulation(document, database, second, {});
     b.refresh(document, database, second, frame, {}, {});
     drain(b, second);
+    EXPECT_FLOAT_EQ(b.display_camera(second).position.x, edit_camera.position.x);
     EXPECT_FLOAT_EQ(b.world().sections.at(0).transform._41, 1.75F);
     preview.reset_pose(root, authored);
     step(10);

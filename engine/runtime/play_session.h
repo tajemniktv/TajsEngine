@@ -17,6 +17,8 @@
 #include <vector>
 
 namespace tajs::runtime {
+enum class SessionMode { PlayWithPlayer, PlayWithoutPlayer, Simulate };
+
 struct PlayVersion {
     std::uint64_t epoch = 0, sequence = 0, tick = 0, scene = 0, motion = 0;
     bool operator==(PlayVersion const&) const = default;
@@ -25,8 +27,10 @@ struct PlayVersion {
 struct PlayPublication {
     PlayVersion   version;
     scene::Camera camera;
+    scene::Camera listener;
 
     [[nodiscard]] scene::RenderWorldSnapshot snapshot() const;
+    [[nodiscard]] scene::EntityId camera_id() const { return camera_entity; }
     [[nodiscard]] std::span<scene::EvaluatedStaticMeshSection const> sections() const;
 
 private:
@@ -53,7 +57,8 @@ private:
 // The starting Scene and catalog may be saved data or the editor's current drafts.
 class PlaySession {
 public:
-    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderExtraction extraction = {});
+    PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderExtraction extraction = {},
+                SessionMode mode = SessionMode::PlayWithPlayer);
 
     void advance(std::chrono::nanoseconds elapsed);
     // Both calls reuse the live session's fixed-step physics world.
@@ -61,18 +66,27 @@ public:
     void enable_collision_walk();
     // Adopt a host-controlled camera without changing the live Scene or its authored camera.
     void set_preview_camera(scene::Camera const& camera);
+    // An observer changes visual residency only. The player retains collision demand and the gameplay listener.
+    void set_observer_camera(std::optional<scene::Camera> camera);
+    [[nodiscard]] std::optional<scene::Camera> const& observer_camera() const { return observer_; }
     void set_light_intensity(scene::EntityId id, float intensity);
     // The host supplies the stable authored Scene ID. Restore builds a fresh
     // session, with new ECS and physics handles and no inherited held input.
     [[nodiscard]] std::string save_state(assets::AssetId root_scene) const;
     [[nodiscard]] static std::unique_ptr<PlaySession> restore_state(std::string_view bytes, assets::AssetId root_scene,
                                                                     scene::SceneDocument const& root, assets::AssetDatabase const& database,
-                                                                    scene::RenderExtraction extraction = {});
+                                                                    scene::RenderExtraction extraction = {},
+                                                                    SessionMode             mode = SessionMode::PlayWithPlayer);
     void transition_animation(scene::EntityId player, std::uint32_t clip, float duration_seconds);
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
-    void input(core::InputEvent const& event) { controls_.input(event); }
-    [[nodiscard]] PlayerControls& controls() { return controls_; }
-    [[nodiscard]] PlayerControls const& controls() const { return controls_; }
+    void input(core::InputEvent const& event) {
+        if (controls_) {
+            controls_->input(event);
+        }
+    }
+    [[nodiscard]] SessionMode mode() const { return mode_; }
+    [[nodiscard]] bool has_player() const { return controls_.has_value(); }
+    [[nodiscard]] PlayerControls& controls() { return controls_.value(); }
 
     [[nodiscard]] scene::SceneDocument const& level() const { return simulation_.level(); }
     [[nodiscard]] std::uint64_t completed_fixed_ticks() const { return simulation_.completed_fixed_ticks(); }
@@ -92,7 +106,9 @@ private:
     scene::RenderExtraction const               extraction_;
     scene::ParticleExtraction const             particle_extraction_;
     scene::AnimationSystem                      animation_;
-    PlayerControls                              controls_;
+    SessionMode const                           mode_;
+    std::optional<PlayerControls>               controls_;
+    std::optional<scene::Camera>                observer_;
     LevelSimulation                             simulation_;
     std::shared_ptr<scene::AnimationExtraction> animation_cache_;
     scene::RenderWorldSnapshot                  world_;

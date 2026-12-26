@@ -1,7 +1,5 @@
 #pragma once
 
-#include <windows.h>
-
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -15,8 +13,7 @@ class PlayPreview;
 }
 
 namespace tajs::application {
-// Blocks until the play window closes or reaches the optional frame limit.
-// The caller owns the session, the idle recording context, and any owner modality.
-std::uint64_t run_play_window(runtime::PlayPreview& preview, std::filesystem::path const& assets,
-                              std::shared_ptr<renderer::RenderResources> const& resources, HWND owner = nullptr, unsigned frame_limit = 0);
+// The standalone player runs until the window closes or reaches the frame limit.
+std::uint64_t run_play_window(runtime::PlayPreview preview, std::filesystem::path const& assets,
+                              std::shared_ptr<renderer::RenderResources> const& resources, unsigned frame_limit = 0);
 } // namespace tajs::application

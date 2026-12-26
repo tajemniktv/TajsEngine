@@ -96,9 +96,8 @@ int wmain(int const argc, wchar_t** argv) {
         tajs::graphics::Device     device(options.validation);
         auto const                 resources =
             std::make_shared<tajs::renderer::RenderResources>(device, std::make_shared<tajs::renderer::FramePipelineWorker>());
-        tajs::runtime::PlayPreview preview(session);
-        auto const                 frames =
-            tajs::application::run_play_window(preview, tajs::application::runtime_assets(), resources, nullptr, options.frame_limit);
+        auto const  frames = tajs::application::run_play_window(tajs::runtime::PlayPreview(session), tajs::application::runtime_assets(),
+                                                                resources, options.frame_limit);
         auto const& camera = session.world().camera;
         std::cout << std::format("TajsPlayer frames={} camera=({},{},{}) yaw={} pitch={}\n", frames, camera.position.x, camera.position.y,
                                  camera.position.z, camera.yaw, camera.pitch);

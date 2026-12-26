@@ -98,23 +98,28 @@ without opening the editor.
 Scene editing starts with animation playback paused. Select a player and use
 **Play preview** in Details to inspect an individual clip. Choose **Simulate**
 in the viewport footer to run the Scene's automatic animations, cloth physics,
-particles and sky clock while keeping the editor camera. **Stop** discards the
-simulation. Each viewport runs independently. Editing the Scene can stop its
-simulation.
+particles and sky clock with the editor camera and no gameplay controller.
+**Stop** discards the simulation and restores your editing view.
 
-Press **Ctrl+F5** or choose **Play Scene** in the viewport footer. Play opens the
-active Scene in a separate window with its current unsaved edits, including edits
-to linked Scenes. Editing pauses until you press **Esc** or close the Play window.
-Stopping discards the runtime changes.
+Press **Ctrl+F5** or choose **Play Scene** in the viewport footer. Each run
+starts a fresh Play World with current unsaved edits, including edits to linked
+Scenes. Click an entity in the viewport or Outliner to inspect its live state.
+The Play Inspector is read-only. You can edit the original Scene in another
+viewport. **Esc** or **Stop** returns to Edit and discards the run.
 
-Play starts at the Scene camera, or at the origin if there is no camera.
-Drag with the right mouse button to look around. Fly with **WASD**, move down
-and up with **Q/E**, and hold **Shift** to move faster. Free flight has no
-collision. Play uses project render settings with frame generation disabled.
-To start Play from your current view, select the Scene camera in the Outliner
-and choose **Align camera to viewport** in Details. This edits the Scene camera.
+Play starts at the active Scene Camera. Right-drag to look, fly with **WASD**,
+move down and up with **Q/E**, and hold **Shift** to move faster. Choose
+**Play Scene with Collision Walk** for a player that collides with the Scene.
+Choose **Play Scene without a player** in the project menu to observe the
+running Scene with no gameplay controls or HUD. Ordinary Play also starts
+this way if the Scene has no active Camera.
 
-Press **F1** to open Play controls. Use **Tab** and **Enter** or the
+Press **F8** or **Detach view** to move an observer independently. Fly the
+observer with the arrow keys and **Page Up/Down** and right-drag to look.
+Keep steering the player with **WASD** and middle-drag. **F8** returns to
+the player. Spatial audio follows the player while you observe.
+
+With a player, press **F1** to open Play controls. Use **Tab** and **Enter** or the
 mouse to change lights, adjust intensity, or switch between English and Polish.
 The simulation keeps running. **Esc** dismisses the controls first. Press
 **N** to crossfade to the next animation on players with multiple clips.
@@ -128,7 +133,7 @@ Try [Winter Courtyard](tests/fixtures/rendering/Content/Levels/WinterCourtyard.t
 to see which changes survive a restore while snow falls and the banners move.
 
 To preview spatial audio, drop a mono PCM16 WAV (8–96 kHz, up to 16 MiB)
-into the editor's Play window. The sound loops at a fixed point three metres
+into the Play viewport. The sound loops at a fixed point three metres
 ahead of your starting position at the time of the drop. Move around to
 hear the change. **F2** stops the sound. Dropping another WAV replaces it.
 The preview stays in memory and leaves the project unchanged.

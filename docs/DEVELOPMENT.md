@@ -372,8 +372,9 @@ Scene runs without editor services, launch the development host from the build t
 ```
 
 `TajsPlayer` reads the project and its assets directly. It shares the editor's
-Play controls and accepts `--frames N` for a bounded run. Installing the engine
-does not package a project for distribution.
+Play simulation and controls and accepts `--frames N` for a bounded run. The
+standalone window omits the editor's Inspector and draft checkpoints.
+Installing the engine does not package a project for distribution.
 
 ## Diagnose a problem
 

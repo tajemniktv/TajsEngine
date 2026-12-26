@@ -1,7 +1,6 @@
 #include "application/commands.h"
 #include "application/diagnostics.h"
 #include "application/options.h"
-#include "application/play_window.h"
 #include "application/profiling.h"
 #include "application/project_launcher.h"
 
@@ -140,9 +139,6 @@ int run_application(int const argc, wchar_t** argv) {
             tajs::editor::run(
                 assets, capture.input, capture.validation, capture.ambient_occlusion, options.ui_script,
                 [&capture] { launch_ui_gallery(capture.validation); },
-                [&assets](runtime::PlayPreview& preview, auto const& resources, platform::Window& owner) {
-                    run_play_window(preview, assets, resources, owner.handle());
-                },
                 startup ? editor::StartupProgress{[&startup](editor::StartupStage stage) { startup->update(stage); }}
                         : editor::StartupProgress{});
         } else {

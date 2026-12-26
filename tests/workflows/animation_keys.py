@@ -11,10 +11,9 @@ import re
 import struct
 import sys
 import tempfile
-import time
 
 from outdoor_clock import load_json, node_value, perform, sha256
-from play_session import play_window, run, user32
+from play_session import run
 
 
 def write_model(path):
@@ -42,14 +41,6 @@ def write_model(path):
                                      meshes=[dict(primitives=[dict(attributes=dict(POSITION=positions))])],
                                      buffers=[dict(uri=uri, byteLength=len(data))], bufferViews=views, accessors=accessors)),
                     encoding="utf-8")
-
-
-def preview(process):
-    hwnd = play_window(process, "TajsEngine - Play  |  N  Next animation  |  F1  Controls")
-    assert user32.PostMessageW(hwnd, 0x100, ord("N"), 0)
-    assert user32.PostMessageW(hwnd, 0x101, ord("N"), 0)
-    time.sleep(.5)
-    assert user32.PostMessageW(hwnd, 0x100, 0x1B, 0)
 
 
 def main(exe):
@@ -82,9 +73,9 @@ def main(exe):
         key_x = "details.animation.key.value.0"
         script = root / "keys.tsv"
 
-        def execute(commands, interact=None):
+        def execute(commands):
             script.write_text("\n".join([perform(f"outliner.entity.{player}"), *commands]) + "\n", encoding="utf-8")
-            output = run([exe, "--open", scene, "--ui-script", script], environment, interact)
+            output = run([exe, "--open", scene, "--ui-script", script], environment)
             assert '{"op":"complete"' in output, output[-4000:]
 
         def command(number):
@@ -109,7 +100,9 @@ def main(exe):
         assert track["times"] == [0, .75, 2] and track["values"][3] == 1.5, track
         edited = sha256(copy)
         execute([perform("details.animation.next"), node_value(key_time, "0.75"), node_value(key_x, "1.5"),
-                 "key\tF5\tctrl", node_value(key_x, "1.5")], preview)
+                 "key\tF5\tctrl", "wait-state\tplay_ticks\tgt\t0", "assert-state\tplay_clip\teq\t0",
+                 "key\tN", "wait-state\tplay_clip\teq\t1", "key\tEscape",
+                 "wait-state\tviewport_playing\teq\t0", node_value(key_x, "1.5")])
         assert sha256(copy) == edited and sha256(source) == source_hash and sha256(model) == original
 
 

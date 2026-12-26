@@ -21,6 +21,10 @@ namespace tajs::assets {
 struct ImportReview;
 }
 
+namespace tajs::application {
+class PlayRuntime;
+}
+
 namespace tajs::platform {
 class Window;
 }
@@ -138,6 +142,7 @@ public:
     void set_status(std::wstring value, assets::AssetId imported = {});
     void set_capture_pending(bool pending);
     void set_simulating(bool simulating);
+    void set_play(std::shared_ptr<application::PlayRuntime> const& play);
     void set_pipeline_status(std::wstring detail, bool failed, bool gpu_validation);
     void set_unsaved_actions(std::size_t count);
     void set_system_load(platform::SystemLoad value);

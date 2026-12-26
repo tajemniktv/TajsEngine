@@ -76,7 +76,9 @@ bool PlayHud::input(core::InputEvent const& event) {
     using enum core::InputType;
     if (event.type == KeyDown && (event.key == toggle_hud || (event.key == escape && visible_))) {
         if (!event.repeat) {
-            play_.session().controls().reset();
+            if (play_.session().has_player()) {
+                play_.session().controls().reset();
+            }
             tree_.cancel();
             visible_ = !visible_;
             if (visible_) {

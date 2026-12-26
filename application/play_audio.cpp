@@ -44,7 +44,7 @@ audio::Source audition_source(scene::RenderWorldSnapshot const& world, XMFLOAT3 
     return audition_source(world.camera, world.sections, position);
 }
 
-void PlayAudio::start(scene::RenderWorldSnapshot const& world, std::filesystem::path const& path) {
+void PlayAudio::start(runtime::PlayPublication const& world, std::filesystem::path const& path) {
     auto const bytes = std::filesystem::file_size(path);
     if (!bytes || bytes > audio::max_wave_bytes) {
         throw std::invalid_argument("Expected a mono PCM16 WAVE file of at most 16 MiB.");
@@ -56,7 +56,7 @@ void PlayAudio::start(scene::RenderWorldSnapshot const& world, std::filesystem::
     }
     auto     sound = audio::decode_wave(file);
     XMFLOAT3 position;
-    XMStoreFloat3(&position, XMLoadFloat3(&world.camera.position) + world.camera.forward() * 3.F);
+    XMStoreFloat3(&position, XMLoadFloat3(&world.listener.position) + world.listener.forward() * 3.F);
     if (!mixer_) {
         auto mixer = std::make_unique<audio::Mixer>();
         mixer->set_gain(audio::Bus::Ambience, .25F);
@@ -71,7 +71,7 @@ void PlayAudio::start(scene::RenderWorldSnapshot const& world, std::filesystem::
 }
 
 audio::Source audition_source(runtime::PlayPublication const& observation, XMFLOAT3 position) {
-    return audition_source(observation.camera, observation.sections(), position);
+    return audition_source(observation.listener, observation.sections(), position);
 }
 
 void PlayAudio::update(runtime::PlayPublication const& observation) {

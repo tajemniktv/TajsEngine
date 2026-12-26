@@ -342,9 +342,32 @@ bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::Entit
 bool Workspace::State::command_available(Action action, bool explicit_entity) const {
     auto const* tab = active_tab();
     bool const  level = tab && tab->document.kind == scene::DocumentKind::Scene;
-    bool const  graph = tab && tab->scene_state;
-    bool const  selected = graph && (explicit_entity || object.has_value());
-    bool const  structural = selected && (explicit_entity || structure_editable(object->id));
+    if (!play.expired()) {
+        switch (action) {
+            case Action::Open:
+            case Action::Close:
+            case Action::PlayScene:
+            case Action::NewSceneViewport:
+            case Action::DetachDocument:
+            case Action::RedockDocument:
+            case Action::ShowOutliner:
+            case Action::ShowAssets:
+            case Action::Inspector:
+            case Action::ProjectSettings:
+            case Action::Preferences:
+            case Action::ToggleDiagnostics:
+            case Action::ToggleOutputLog:
+            case Action::ToggleViewportFocus:
+            case Action::SaveWorkspaceLayout:
+            case Action::RetryViewportPipelines:
+                break;
+            default:
+                return false;
+        }
+    }
+    bool const graph = tab && tab->scene_state;
+    bool const selected = graph && (explicit_entity || object.has_value());
+    bool const structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
         case Action::ImportAssets:
             return !assets_busy;
@@ -360,9 +383,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return capture_pending;
         case Action::PlayScene:
         case Action::PlaySceneWalking:
-            // Play pins its opening revision. Import publication resumes when
-            // the modal play loop returns to the editor.
-            return level && !capture_pending;
+        case Action::PlaySceneWithoutPlayer:
+            return level && !simulating && (!capture_pending || !play.expired());
         case Action::SaveAs:
         case Action::NewSceneViewport:
         case Action::ViewModeMenu:
@@ -474,6 +496,7 @@ void Workspace::State::send(Event event) {
         case Action::NewSceneViewport:
         case Action::PlayScene:
         case Action::PlaySceneWalking:
+        case Action::PlaySceneWithoutPlayer:
         case Action::ToggleSimulation:
         case Action::Close:
         case Action::NewScene:
@@ -1044,6 +1067,10 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
+    if (!play.expired()) {
+        build_play_view(root, v);
+        return;
+    }
     auto const* tab = active_tab();
     auto const  level = tab ? tab->scene_state : nullptr;
     bool const  sculpt = level && level->terrain_sculpt;
@@ -1252,7 +1279,9 @@ void Workspace::State::build_viewport(Item& root) {
                 L"Frame selection", selection >= 0);
     if (play_width > 0.F) {
         icon_button(bottom, {69.F, 3.F, play_width, 29.F}, Action::PlayScene, Icon::Play, L"Play Scene",
-                    L"Play this Scene. Press N to blend to the next animation clip or Esc to stop.");
+                    simulating ? L"Stop Simulate before starting Play."
+                               : L"Play in this viewport. F1 controls, F8 detach camera, Esc stop.",
+                    !simulating);
     }
     if (simulation_width > 0.F) {
         auto& simulation = button(
@@ -1980,6 +2009,9 @@ void Workspace::State::update_terrain_hover_modifiers(InputEvent const& event) {
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
+    if (!s.play.expired() && s.play_key(event)) {
+        return true;
+    }
     // Mouse look hides the cursor, which can pass over viewport overlays.
     if (event.type == InputType::Wheel && s.window.mouse_look_active() && viewport_input_allowed() && s.viewport_input)
         return s.viewport_input(event, viewport_rect()) != InputReply::Ignored;
@@ -2056,6 +2088,7 @@ Tree& Workspace::semantic_tree() {
 }
 
 void Workspace::poll() {
+    state_->poll_play();
     if (state_->layout.output_log_visible) {
         state_->refresh_log();
     }
@@ -2586,7 +2619,7 @@ void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> cons
     for (auto action : {Action::Undo, Action::Redo, Action::UndoProject, Action::RedoProject}) {
         auto       item = entry(action);
         auto const proposal = preview ? preview(action) : scene::HistoryPreview{};
-        item.enabled = can_restore(proposal);
+        item.enabled = s.play.expired() && can_restore(proposal);
         if (proposal.action) {
             auto const request = reviewed_action(action, s.history_scope, proposal.action);
             auto const label = std::wstring(command_descriptor(action)->label) + L" · " + wide(proposal.label);
@@ -2604,8 +2637,9 @@ void Workspace::show_open_menu(std::function<scene::HistoryPreview(Action)> cons
     items.insert(items.end(),
                  {entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectSettings), entry(Action::NewSceneViewport)});
     auto const primary_rows = items.size();
-    items.insert(items.end(), {entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"), entry(Action::PlayScene),
-                               entry(Action::PlaySceneWalking), entry(Action::GeometryLab), entry(Action::UiGallery)});
+    items.insert(items.end(), {entry(Action::ToggleSimulation, s.simulating ? L"Stop simulation" : L"Simulate"),
+                               entry(Action::PlayScene, s.play.expired() ? L"Play Scene" : L"Stop Play"), entry(Action::PlaySceneWalking),
+                               entry(Action::PlaySceneWithoutPlayer), entry(Action::GeometryLab), entry(Action::UiGallery)});
     if (!s.detached_document || s.active_document(scene::DocumentKind::Scene)) {
         std::vector<State::MenuItem> panels;
         for (unsigned index = 0; index < pane_names.size(); ++index) {

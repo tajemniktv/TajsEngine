@@ -51,6 +51,9 @@ bool SceneViewport::needs_new_view(renderer::FrameOptions const& frame) const {
 
 void SceneViewport::update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
                                     scene::CameraClipping clipping) {
+    if (live()) {
+        return;
+    }
     renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
     bool const clip_changed =
@@ -77,6 +80,18 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
                             std::shared_ptr<renderer::RenderResources> const& resources) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport publication", diagnostics::Category::Scene);
     publication_pending_ = false;
+    if (live()) {
+        // A live view can lose its GPU resources while its isolated World keeps running.
+        if (needs_new_view(this->frame())) {
+            renderer_ = std::make_shared<RenderView>(this->frame(), resources, shaders);
+        }
+        if (simulation_) {
+            publication_ = simulation_->world();
+        }
+        dirty_ = configuration_changed_ = true;
+        failed_ = false;
+        return;
+    }
     renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
     auto staged = hidden_graph_entities(document, view.hidden);
@@ -100,9 +115,7 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     std::shared_ptr<RenderView> replacement;
     if (needs_new_view(frame))
         replacement = std::make_shared<RenderView>(frame, resources, shaders);
-    // After losing a render view, an existing CPU simulation is still valid.
-    bool const retain_simulation = !renderer_ && simulation_;
-    publish(std::move(staged), std::move(world), frame, std::move(replacement), retain_simulation);
+    publish(std::move(staged), std::move(world), frame, std::move(replacement));
     configuration_changed_ = true;
     frame_ = frame;
     if (failed_ || camera_cut) {
@@ -122,19 +135,16 @@ void SceneViewport::release_graphics() {
 }
 
 void SceneViewport::publish(std::vector<std::uint8_t> hidden, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
-                            std::shared_ptr<RenderView> replacement, bool retain_simulation) {
+                            std::shared_ptr<RenderView> replacement) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
     scene::stream_render_cells(world, world.camera.position);
     translating_ = 0;
     pose_publisher_ = {};
-    publication_ = retain_simulation ? simulation_->world() : world;
+    publication_ = world;
     if (replacement) {
         renderer_ = std::move(replacement);
         extent_ = {};
-    }
-    if (!retain_simulation) {
-        simulation_.reset();
     }
     world_ = std::move(world);
     drag_revision_ = 0;
@@ -148,6 +158,9 @@ void SceneViewport::publish(std::vector<std::uint8_t> hidden, scene::RenderWorld
 void SceneViewport::stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                           renderer::FrameOptions const& frame) {
     TAJS_PROFILE_SCOPE_CATEGORY("Stage render world", diagnostics::Category::Scene);
+    if (live()) {
+        return;
+    }
     auto staged = hidden_graph_entities(document, view.hidden);
     auto world = extract_base_world(document, database, view, view.hidden);
     if (!world.camera_entity) {
@@ -163,7 +176,7 @@ bool SceneViewport::translate_gesture(scene::SceneDocument const& document, asse
     // The first sample is staged normally and seeds the immutable base.
     // Later samples only touch the translated primitive. Composition, children
     // and animations can change other rows and require normal extraction.
-    if (!entity || publication_pending_ || failed_ || simulation_ || drag_revision_ || !frame_.gpu_geometry ||
+    if (!entity || publication_pending_ || failed_ || live() || drag_revision_ || !frame_.gpu_geometry ||
         renderer::frame_needs_ray_scene(frame_) || world_.cell_source || world_.particle_batch || world_.camera_entity)
         return false;
     if (!translating_) {
@@ -268,7 +281,7 @@ scene::RenderWorldSnapshot SceneViewport::edit_preview(scene::SceneDocument cons
 }
 
 void SceneViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
-    if (!renderer_ || failed_ || simulation_ || drag_revision_ == revision) {
+    if (!renderer_ || failed_ || live() || drag_revision_ == revision) {
         return;
     }
     publication_ = scene::RenderWorldSnapshot(preview ? *preview : world_);
@@ -294,8 +307,8 @@ void SceneViewport::clear_edit_preview(std::uint64_t revision) {
 void SceneViewport::set_visibility(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                    SceneDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
     // The visibility filter is part of the isolated session's launch snapshot.
-    if (simulation_) {
-        throw std::invalid_argument("Stop Simulate before changing viewport visibility.");
+    if (live()) {
+        throw std::invalid_argument("Stop playback before changing viewport visibility.");
     }
     auto staged = hidden_graph_entities(document, hidden);
     auto world = extract_base_world(document, database, view, hidden);
@@ -314,6 +327,9 @@ void SceneViewport::set_outline(SelectionOutline outline) {
 }
 
 void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut) {
+    if (play_) {
+        return;
+    }
     if (simulation_) {
         auto const revision = simulation_->scene_revision();
         simulation_->set_preview_camera(next);
@@ -358,18 +374,67 @@ void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
     camera_moved();
 }
 
+void SceneViewport::start_play(runtime::PlayPreview preview, scene::Camera const& observer) {
+    if (live() || !renderer_ || failed_ || drag_revision_ || publication_pending_) {
+        throw std::runtime_error("Finish editing or stop the running session before starting Play.");
+    }
+    auto play = std::make_shared<application::PlayRuntime>(std::move(preview), observer);
+    auto renderer = std::make_shared<RenderView>(play->options(), renderer_->resources, renderer_->shaders);
+    play_ = std::move(play);
+    renderer_ = std::move(renderer);
+    play_version_ = {};
+    extent_ = {};
+    publication_.reset();
+    overlay_dirty_ = moved_ = reset_ = false;
+    dirty_ = configuration_changed_ = true;
+}
+
+bool SceneViewport::poll_play(SIZE extent, float dpi) {
+    if (!play_ || !play_->poll(static_cast<unsigned>(std::max(0L, extent.cx)), static_cast<unsigned>(std::max(0L, extent.cy)), dpi)) {
+        return false;
+    }
+    auto const& frame = *play_->latest();
+    auto const  version = frame.observation.version;
+    if (version.epoch != play_version_.epoch || version.scene != play_version_.scene) {
+        world_ = frame.observation.snapshot();
+        configuration_changed_ = dirty_ = true;
+    } else if (version.motion != play_version_.motion) {
+        world_.camera = frame.observation.camera;
+        world_.camera_entity = frame.observation.camera_id();
+        dirty_ = true;
+    }
+    play_version_ = version;
+    return true;
+}
+
+void SceneViewport::stop_play() {
+    if (!play_) {
+        return;
+    }
+    play_.reset();
+    release_graphics();
+    world_ = {};
+}
+
 void SceneViewport::toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
-                                      SceneDocumentViewState const& view, scene::RenderExtraction extraction) {
+                                      SceneDocumentViewState& view, scene::RenderExtraction extraction) {
     if (simulation_) {
+        view.camera = saved_camera_;
+        view.bookmark = saved_bookmark_;
+        view.preview_camera = saved_preview_;
         simulation_.reset();
         invalidate_publication();
     } else {
-        if (!renderer_ || failed_ || drag_revision_ || publication_pending_)
+        if (play_ || !renderer_ || failed_ || drag_revision_ || publication_pending_)
             throw std::runtime_error("Wait for the Scene to finish loading or editing.");
-        auto visible = viewport_scene(document, view.hidden, view.preview_camera);
-        auto session = std::make_unique<runtime::PlaySession>(visible.document(document), database, extraction);
+        auto visible = viewport_scene(document, view.hidden, 0);
+        auto session =
+            std::make_unique<runtime::PlaySession>(visible.document(document), database, extraction, runtime::SessionMode::Simulate);
         session->set_preview_camera(view.camera);
         publication_ = session->world();
+        saved_camera_ = view.camera;
+        saved_bookmark_ = view.bookmark;
+        saved_preview_ = std::exchange(view.preview_camera, 0);
         simulation_ = std::move(session);
         outline_.update(simulation_->world(), hidden_);
         simulation_elapsed_ = {};
@@ -380,7 +445,7 @@ void SceneViewport::toggle_simulation(scene::SceneDocument const& document, asse
 void SceneViewport::tick_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                  SceneDocumentViewState const& view, std::uint64_t update, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
-    if (!renderer_ || failed_ || publication_pending_ || drag_revision_) {
+    if (play_ || !renderer_ || failed_ || publication_pending_ || drag_revision_) {
         return;
     }
     if (simulation_) {
@@ -446,6 +511,9 @@ void SceneViewport::set_output(scene::SceneDocument const& document, assets::Ass
     renderer::select_frame_output(frame, selected_output);
     frame.debug_light = light_slot;
     if (!same_publication_inputs(world_, frame, frame_)) {
+        if (live()) {
+            throw std::invalid_argument("Stop playback before changing the render path.");
+        }
         stage(document, database, view, frame);
     }
     configuration_changed_ = true;
@@ -460,6 +528,9 @@ ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, 
     if (!renderer_ || failed_ || viewport.cx <= 0 || viewport.cy <= 0) {
         return {};
     }
+    if (play_ && !play_->latest()) {
+        return {.pipelines = {}, .pending = true, .live_updates = true};
+    }
     bool const resized = viewport.cx != extent_.cx || viewport.cy != extent_.cy;
     if (moving || resized) {
         dirty_ = true;
@@ -468,12 +539,12 @@ ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, 
     bool const  ready = gpu && gpu->preview_texture().resource;
     bool const  changed = dirty_ || renderer_->retry_frame;
     bool const  live = gpu && gpu->frame_plan().available() &&
-                       (!renderer::frame_uses_path_transport(frame_) || gpu->path_samples() < renderer::path_sample_limit(frame_));
+                       (!renderer::frame_uses_path_transport(frame()) || gpu->path_samples() < renderer::path_sample_limit(frame()));
     bool const  scene_pending =
         !ready || changed || live || gpu->probes_pending() != 0U || gpu->shadows_pending() != 0U || gpu->ray_build_pending();
     overlay_dirty_ |= renderer_->retry_overlay;
     // Playback and publication can wake a settled view before they produce a new scene.
-    bool const live_updates = simulating() || preview_pending() || (preview_ && preview_->playing());
+    bool const live_updates = this->live() || preview_pending() || (preview_ && preview_->playing());
     // Stable scene work is ordered on the direct queue. Frame-local uploads,
     // descriptors and queries are owned by the command slot. Drain only the
     // old view before changing its resources or publishing a pending pose.
@@ -498,7 +569,10 @@ SceneViewport::Request SceneViewport::request(SIZE size, ViewportWork const& wor
                                               std::optional<scene::Bounds> selection, std::span<renderer::OverlayTriangle const> overlay) {
     Request result;
     result.target = renderer_;
-    result.frame = frame_;
+    result.frame = frame();
+    if (play_ && work.render) {
+        result.play = play_->latest();
+    }
     result.camera = camera;
     if (work.render || work.refresh_overlay) {
         result.selection = selection;
@@ -533,6 +607,12 @@ void SceneViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     }
     auto& gpu = *target->renderer;
     target->id = gpu.diagnostics_id();
+    if (play) {
+        auto const version = play->observation.version;
+        context.update_id = play->update;
+        context.camera_revision = version.motion;
+        context.publication = {version.epoch, context.view_id, version.sequence, play->publication_id};
+    }
     gpu.set_diagnostic_context(context);
     if (!work.render)
         return;
@@ -542,6 +622,10 @@ void SceneViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     // Select pages for the real viewport on the first publication. A zero
     // extent disables streaming and cooks a temporary full set of CPU LODs.
     gpu.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
+    if (play && !play->view->apply(gpu, play->observation, frame)) {
+        work.render = work.refresh_overlay = false;
+        return;
+    }
     if (target->pending_world) {
         auto candidate = *target->pending_world;
         candidate.set_camera(camera);

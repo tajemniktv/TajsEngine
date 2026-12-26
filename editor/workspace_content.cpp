@@ -87,7 +87,7 @@ AssetDropFeedback Workspace::asset_drop(ContentEntry const& entry, Point point, 
             }
         }
     }
-    bool const simulated = s.simulating && intent && intent->edit.action != AssetAction::Move;
+    bool const simulated = (s.simulating || !s.play.expired()) && intent && intent->edit.action != AssetAction::Move;
     if (simulated) {
         intent.reset();
     }
@@ -95,7 +95,7 @@ AssetDropFeedback Workspace::asset_drop(ContentEntry const& entry, Point point, 
                                          : targeted ? AssetDropResult::Rejected
                                                     : AssetDropResult::None,
                                .action = intent      ? intent->label
-                                         : simulated ? L"Stop Simulate to drop assets here."
+                                         : simulated ? L"Stop playback to drop assets here."
                                                      : L"No compatible asset target"};
     if (asset && phase == AssetDragPhase::Hover) {
         s.drag_card = State::DragCard{.point = point,

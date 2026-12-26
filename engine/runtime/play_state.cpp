@@ -122,7 +122,7 @@ std::string PlaySession::save_state(assets::AssetId root_scene) const {
 
 std::unique_ptr<PlaySession> PlaySession::restore_state(std::string_view bytes, assets::AssetId root_scene,
                                                         scene::SceneDocument const& root, assets::AssetDatabase const& database,
-                                                        scene::RenderExtraction extraction) {
+                                                        scene::RenderExtraction extraction, SessionMode mode) {
     using namespace document_json;
     try {
         auto const value = parse_json(bytes);
@@ -131,7 +131,7 @@ std::unique_ptr<PlaySession> PlaySession::restore_state(std::string_view bytes, 
         if (read_unsigned(value.at("play_state")) != 1 || read_id(value.at("scene")) != root_scene) {
             throw std::invalid_argument("Checkpoint version or root Scene does not match.");
         }
-        auto        session = std::make_unique<PlaySession>(root, database, extraction);
+        auto        session = std::make_unique<PlaySession>(root, database, extraction, mode);
         auto const& position = value.at("position");
         if (session->world_.camera_entity != read_unsigned(value.at("camera")) || !position.is_array() || position.size() != 3U) {
             throw std::invalid_argument("Saved camera is missing or invalid.");
@@ -174,12 +174,12 @@ std::unique_ptr<PlaySession> PlaySession::restore_state(std::string_view bytes, 
     }
 }
 PlayPreview::PlayPreview(assets::AssetId id, std::shared_ptr<scene::SceneDocument const> root,
-                         std::shared_ptr<assets::AssetDatabase const> database, scene::RenderExtraction extraction)
+                         std::shared_ptr<assets::AssetDatabase const> database, scene::RenderExtraction extraction, SessionMode mode)
     : id_(id), root_(std::move(root)), database_(std::move(database)) {
     if (!id_ || !root_ || !database_) {
         throw std::invalid_argument("Play needs a Scene ID, root draft and asset catalog.");
     }
-    owned_ = std::make_unique<PlaySession>(*root_, *database_, extraction);
+    owned_ = std::make_unique<PlaySession>(*root_, *database_, extraction, mode);
 }
 
 void PlayPreview::save() {
@@ -193,7 +193,7 @@ bool PlayPreview::restore() {
     if (!saved()) {
         return false;
     }
-    owned_ = PlaySession::restore_state(checkpoint_, id_, *root_, *database_, session().extraction());
+    owned_ = PlaySession::restore_state(checkpoint_, id_, *root_, *database_, session().extraction(), session().mode());
     return true;
 }
 } // namespace tajs::runtime

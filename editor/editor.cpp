@@ -175,11 +175,11 @@ public:
     test::ViewportProbe const* viewport_probe_ = nullptr;
 #endif
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const validation, bool const ambient_occlusion,
-           EditorMode mode, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress const& startup)
+           EditorMode mode, std::function<void()> launch_gallery, StartupProgress const& startup)
         : shader_assets_(assets), validation_(validation), mode_(mode),
           gpu_(std::make_unique<EditorGraphics>(assets, validation, mode == EditorMode::Scripted, startup)), windows_(gpu_->device),
           no_ao_override_(!ambient_occlusion), remember_projects_(mode == EditorMode::Interactive),
-          launch_gallery_(std::move(launch_gallery)), play_window_(std::move(play_window)) {
+          launch_gallery_(std::move(launch_gallery)) {
         TAJS_PROFILE_SCOPE_CATEGORY("Editor initialization", diagnostics::Category::Startup);
         if (startup) {
             startup(StartupStage::OpeningProject);
@@ -279,6 +279,7 @@ private:
             update_id_ = diagnostics::next_id();
             UpdateMeasurement update_measurement(update_id_, project_.generation());
             diagnostics::instant("Editor input poll", diagnostics::Category::Editor);
+            bool const playing = poll_play();
             if (!recording_.poll()) {
                 raw_delta_seconds_ = std::chrono::duration<double>(tick - previous_tick).count();
                 previous_tick = tick;
@@ -299,7 +300,7 @@ private:
                 measure_host(main_window(), elapsed);
                 update_measurement.finish();
                 TAJS_PROFILE_WAIT("Editor recording worker wait");
-                timer.wait_until(Clock::now() + std::chrono::milliseconds(200), recording_.completion_event());
+                timer.wait_until(Clock::now() + std::chrono::milliseconds(playing ? 8 : 200), recording_.completion_event());
                 continue;
             }
             retained_views_.clear();
@@ -402,6 +403,9 @@ private:
             }
             tick_capture(tick);
             FrameWake wake;
+            if (playing) {
+                wake.deadline = tick + std::chrono::milliseconds(8);
+            }
             record_secondary_frames(elapsed, animation_elapsed, wake);
             auto focus = foreground_viewport();
             auto work = input.extent.client.cx > 0 && input.extent.client.cy > 0
@@ -1064,6 +1068,8 @@ private:
             if (refresh ||
                 (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
                            event->action == Action::OpenFile || history_command(event->action) || event->action == Action::ProjectHistory ||
+                           event->action == Action::PlayScene || event->action == Action::PlaySceneWalking ||
+                           event->action == Action::PlaySceneWithoutPlayer || event->action == Action::ToggleSimulation ||
                            event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
                 if (host || refresh) {
                     main_window().workspace.commit_pending_input();
@@ -1124,6 +1130,11 @@ private:
     }
 
     void begin_transition(HostId host) {
+        for (auto& [id, current] : scene_runtimes_) {
+            if (auto const& play = current.viewport.play()) {
+                play->release_input();
+            }
+        }
         actions_.pause(host);
         if (host != main_document_host) {
             main_window().window.set_enabled(false);
@@ -1164,6 +1175,11 @@ private:
 
     void dispatch_intent(AssetEvent const& event, HostId host) {
         if (accepts_source(event.view, host)) {
+            if (scene_runtime().viewport.playing() && event.action != AssetAction::BrowseOpen &&
+                event.action != AssetAction::FindReferences) {
+                context_workspace().set_status(L"Play World is read-only. Stop Play or edit in another viewport.");
+                return;
+            }
             dispatch_native_asset(event);
         }
     }
@@ -1291,6 +1307,11 @@ private:
             sync_scene_host(host.host);
         }
         bool moving = false;
+        if (scene_runtime().viewport.playing()) {
+            host.window.suspend_scene_input();
+            host.update_dirty();
+            return {extent, false};
+        }
         if (actions_.transition() || !host.workspace.viewport_input_allowed()) {
             host.window.suspend_scene_input();
             if (active_level_id()) {
@@ -1309,7 +1330,7 @@ private:
                 if (moving)
                     gpu_->diagnostics.view()->follow_scene(views_.active(host.host));
                 auto& viewport = scene_runtime().viewport;
-                if (moving && viewport.available() && viewport.world().cell_source) {
+                if (moving && viewport.available() && (viewport.simulating() || viewport.world().cell_source)) {
                     viewport.set_camera(scene_view(), scene_view().camera, false);
                 }
             }
@@ -1336,9 +1357,14 @@ private:
                 return view ? windows_.secondary(view->host) : nullptr;
             }
             if (auto const id = assets::parse_asset_id(name)) {
-                auto const  kind = project_.session().is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset;
-                auto const* view = views_.find(DocumentKey{kind, id});
-                return view ? windows_.secondary(view->host) : nullptr;
+                auto const kind = project_.session().is_scene(id) ? DocumentKind::Scene : DocumentKind::Asset;
+                // The original Scene can remain in main while a second viewport
+                // edits the same document. Host selection must find the tool.
+                for (auto const& view : views_.ordered()) {
+                    if (view.host != main_document_host && view.document == DocumentKey{kind, id} && views_.active(view.host) == view.id) {
+                        return windows_.secondary(view.host);
+                    }
+                }
             }
             return nullptr;
         };
@@ -1378,10 +1404,25 @@ private:
                 : 0U;
         auto const& editor_camera = scene_view().camera;
         auto const& display_camera = viewport.display_camera(scene_view());
+        auto const& play = viewport.play();
+        auto const  live = play ? play->latest() : nullptr;
         auto const& viewport_frame = scene_runtime().completed_frame;
         auto&       tree = main_window().workspace.semantic_tree();
         state.diagnostics = {
             {"viewport_simulating", viewport.simulating()},
+            {"viewport_playing", viewport.playing()},
+            {"play_epoch", live ? live->observation.version.epoch : 0},
+            {"play_ticks", live ? live->observation.version.tick : 0},
+            {"play_presented", live && live->view->presented()},
+            {"play_has_player", play && play->has_player()},
+            {"play_observing", live && live->observing},
+            {"play_hud", live && !live->heading.empty()},
+            {"play_checkpoint", live && live->checkpoint},
+            {"play_clip", live && !live->animation.empty() ? live->animation.front().clip : 0U},
+            {"play_player_x", live ? std::bit_cast<std::uint32_t>(live->observation.listener.position.x) : 0U},
+            {"play_player_z", live ? std::bit_cast<std::uint32_t>(live->observation.listener.position.z) : 0U},
+            {"viewport_camera_x", std::bit_cast<std::uint32_t>(display_camera.position.x)},
+            {"viewport_camera_z", std::bit_cast<std::uint32_t>(display_camera.position.z)},
             {"viewport_cached_poses", viewport.cached_pose_updates()},
             {"viewport_sections", viewport.world().sections.size()},
             {"viewport_animation_layout", viewport.world().animation_layout != nullptr},
@@ -1441,7 +1482,8 @@ private:
             return queue_file_import(main_window(), std::move(sources), point);
         };
         auto const camera_step = [this](float forward, float right, float up, float yaw, float pitch) {
-            if (!active_level_id() || !scene_runtime().viewport.available() || actions_.transition()) {
+            if (!active_level_id() || scene_runtime().viewport.playing() || !scene_runtime().viewport.available() ||
+                actions_.transition()) {
                 return false;
             }
             auto camera = scene_view().camera;
@@ -1463,7 +1505,7 @@ private:
             return host && host->role != WindowRole::Main && PostMessageW(host->window.handle(), WM_CLOSE, 0, 0) != FALSE;
         };
         auto const pause_animations = [&] {
-            if (viewport.simulating()) {
+            if (viewport.live()) {
                 return;
             }
             for (auto const& player : playback) {
@@ -1629,6 +1671,9 @@ private:
         if (!viewport.available()) {
             return {};
         }
+        if (viewport.playing()) {
+            return viewport.request(size, work, viewport.display_camera(scene_view()), {}, {});
+        }
         if (work.render || work.refresh_overlay) {
             XMFLOAT2 const extent{static_cast<float>(size.cx), static_cast<float>(size.cy)};
             auto&          overlay = runtime.overlay;
@@ -1735,6 +1780,10 @@ private:
                     return;
                 host.ready_event = event;
             }
+            auto admission = work.render && level.play ? level.play->view->admit(level.play->observation.version) : std::nullopt;
+            if (work.render && level.play && !admission) {
+                return;
+            }
             auto* commands = gpu_->device.try_begin_frame();
             if (!commands)
                 return;
@@ -1750,6 +1799,9 @@ private:
                 if (work.render && gpu_->gpa->requested(view))
                     sampled = gpu_->gpa->begin(view, gpu_->device.recording_snapshot().recording_id, gpu_->device.native(), *commands);
                 try {
+                    if (work.render && level.play) {
+                        diagnostics::instant("Play render", diagnostics::Category::Render);
+                    }
                     level.record(work);
                 } catch (graphics::GpuResourceOutOfMemory const& error) {
                     // A required attachment may first be allocated here, after
@@ -1790,6 +1842,9 @@ private:
                 gpu_->thumbnails.append(gpu_->device, *commands, *draw, tokens, images);
                 host.present(gpu_->device, gpu_->compositor, *draw, *commands, extent, images, vsync, work.render, start,
                              generation ? &*generation : nullptr);
+                if (admission) {
+                    level.play->submitted(host.scene_image_id, admission->commit());
+                }
                 if (preview) {
                     preview->recording_submitted();
                 }
@@ -1969,6 +2024,11 @@ private:
         return {preferences_path_.parent_path(), native_project()->descriptor().id};
     }
 
+    Camera const& editing_camera(DocumentView const& view) const {
+        auto const runtime = scene_runtimes_.find(view.id);
+        return runtime != scene_runtimes_.end() ? runtime->second.viewport.editing_camera(*view.scene_state) : view.scene_state->camera;
+    }
+
     void save_viewport_cameras(ViewportCameraStore const& store) const {
         for (auto const& view : views_.ordered()) {
             if (!view.scene_state || !view.scene_state->framed)
@@ -1976,7 +2036,7 @@ private:
             // Prefer the main viewport if a detached duplicate is still open.
             auto const* primary = views_.find(view.document, main_document_host);
             if ((primary ? primary : views_.find(view.document)) == &view)
-                store.save(view.document.id, view.scene_state->camera);
+                store.save(view.document.id, editing_camera(view));
         }
     }
 
@@ -1987,7 +2047,7 @@ private:
         }
         auto const host = view->host;
         if (view->scene_state && view->scene_state->framed && !views_.has_other_view(view->document, id))
-            camera_store().save(view->document.id, view->scene_state->camera);
+            camera_store().save(view->document.id, editing_camera(*view));
         views_.close(id);
         document_previews_.erase(id);
         scene_runtimes_.erase(id);
@@ -2068,7 +2128,7 @@ private:
 
     void tick_scene_preview(WindowExtent const& extent, float elapsed) {
         if (extent.client.cx <= 0 || extent.client.cy <= 0 || extent.viewport.cx <= 0 || extent.viewport.cy <= 0 || !active_level_id() ||
-            scene_runtime().gesture || scene_runtime().terrain_gesture) {
+            scene_runtime().viewport.playing() || scene_runtime().gesture || scene_runtime().terrain_gesture) {
             return;
         }
         auto& viewport = scene_runtime().viewport;
@@ -2431,7 +2491,14 @@ private:
     }
 
     bool queue_file_import(EditorWindow& host, std::vector<std::filesystem::path> paths, ui::Point point) {
-        bool const viewport = host.workspace.viewport_interactive(point);
+        bool const      viewport = host.workspace.viewport_interactive(point);
+        HostScope const scope(context_host_, host.host);
+        if (auto const& play = scene_runtime().viewport.play()) {
+            if (viewport) {
+                play->sound(paths.size() == 1 ? std::move(paths.front()) : std::filesystem::path{});
+            }
+            return viewport;
+        }
         if (viewport) {
             std::erase_if(paths, [](auto const& path) { return !assets::is_model_source(path); });
         }
@@ -2441,9 +2508,8 @@ private:
         if (!viewport && !host.workspace.content_interactive(point)) {
             return false;
         }
-        HostScope const scope(context_host_, host.host);
-        auto const      level = active_level_id();
-        ImportRequest   request{.destination = host.workspace.import_destination()};
+        auto const    level = active_level_id();
+        ImportRequest request{.destination = host.workspace.import_destination()};
         request.select_sources(std::move(paths));
         if (viewport && level && !scene_view().source_edit) {
             bool       surface = false;
@@ -4440,7 +4506,8 @@ private:
     }
 
     void sync_host(Workspace& workspace, HostId host, bool const detached) {
-        HostScope const          scope(context_host_, host);
+        HostScope const scope(context_host_, host);
+        workspace.set_play(scene_runtime().viewport.play());
         std::vector<DocumentTab> tabs;
         auto const               active = views_.active(host);
         for (auto const& view : views_.ordered()) {
@@ -4580,7 +4647,7 @@ private:
                     }
                     // A sibling Edit view can commit while this session runs its launch snapshot.
                     // Stop requests a fresh publication of the latest working Scene.
-                    if (runtime.viewport.simulating()) {
+                    if (runtime.viewport.live()) {
                         continue;
                     }
                     runtime.walking.reset();
@@ -4796,6 +4863,9 @@ private:
     }
 
     void sync_outliner() {
+        if (scene_runtime().viewport.playing()) {
+            return;
+        }
         auto& workspace = context_workspace();
         if (auto const* view = views_.find(views_.active(context_host_)); view && view->scene_state) {
             auto const& projection = graph_projection(*view);
@@ -4825,6 +4895,9 @@ private:
     int selection_index() const { return selection_index({scene_view().document->primary()}); }
 
     void sync_inspector() {
+        if (scene_runtime().viewport.playing()) {
+            return;
+        }
         int const index = selection_index();
         sync_outline(index);
         context_workspace().set_inspector(level_document(), index);
@@ -5008,6 +5081,9 @@ private:
     }
 
     void set_camera_preview(scene::EntityId entity) {
+        if (scene_runtime().viewport.live()) {
+            throw std::invalid_argument("Stop playback before previewing a Camera.");
+        }
         if (!active_level_id() || entity == scene_view().preview_camera) {
             return;
         }
@@ -5299,7 +5375,11 @@ private:
             if (tool->closing || !tool->panel || *tool->panel >= DockPanel::Content || panel_source(*tool) != source) {
                 continue;
             }
-            auto&       workspace = tool->workspace;
+            auto& workspace = tool->workspace;
+            workspace.set_play(scene_runtime().viewport.play());
+            if (scene_runtime().viewport.playing()) {
+                continue;
+            }
             auto const* view = views_.find(views_.active(source));
             auto const  target = source_edit_target(view);
             workspace.set_source_edit_name(target ? document_name(*target) : L"");
@@ -5414,44 +5494,86 @@ private:
         sync_view();
     }
 
-    void play_scene(bool walking) {
-        recording_.drain();
+    void play_scene(Action action) {
+        auto& current = scene_runtime();
+        if (current.viewport.playing()) {
+            stop_play(current);
+            return;
+        }
+        finish_open_gestures();
         auto const& authoring = project_.session();
         auto const* root = authoring.find_scene(active_level_id());
         if (!root || !root->document) {
             throw std::runtime_error("Play needs an open Scene.");
         }
-        // Start from the authored root, including unsaved edits. A view projection can
-        // already contain expanded links, hidden entities or a source-edit context.
+        // Launch from the authored root. Source-edit projections, local hides and editor cameras are view state.
+        bool const           walking = action == Action::PlaySceneWalking;
+        bool const           player = walking || (action == Action::PlayScene && root->document->active_camera);
+        auto const           mode = player ? runtime::SessionMode::PlayWithPlayer : runtime::SessionMode::PlayWithoutPlayer;
         runtime::PlayPreview preview(root->id, root->document, authoring.database(),
-                                     tajs::renderer::render_extraction(authoring.settings().values));
+                                     renderer::render_extraction(authoring.settings().values), mode);
         if (walking) {
             preview.session().enable_collision_walk();
         }
-        if (!focused_view_.expired()) {
-            recording_.submit([this] { apply_viewport_focus({}); });
-            recording_.drain();
-            recording_.poll();
+        auto const observer = root->document->active_camera ? preview.session().world().camera : scene_view().camera;
+        current.viewport.start_play(std::move(preview), observer);
+        current.orbit.reset();
+        current.completed_frame.reset();
+        ++current.cadence_epoch;
+        context_window().suspend_scene_input();
+        context_workspace().set_status(L"Play World is read-only. Open another viewport to edit the Scene.");
+        sync_active_document();
+    }
+
+    void stop_play(SceneRuntime& current, std::wstring status = L"Play stopped.") {
+        current.viewport.stop_play();
+        current.completed_frame.reset();
+        ++current.cadence_epoch;
+        context_window().suspend_scene_input();
+        context_workspace().set_status(std::move(status));
+        sync_active_document();
+    }
+
+    bool poll_play() {
+        bool running = false;
+        for (auto& [id, current] : scene_runtimes_) {
+            if (!current.viewport.playing()) {
+                continue;
+            }
+            auto const* view = views_.find(id);
+            if (!view) {
+                continue;
+            }
+            HostScope const scope(context_host_, view->host);
+            auto&           host = host_window(view->host);
+            bool const      active = views_.active(view->host) == id;
+            diagnostics::instant("Play input poll", diagnostics::Category::Editor);
+            std::wstring stop;
+            try {
+                if (current.viewport.poll_play(active ? host.window.viewport_size() : SIZE{}, host.window.dpi_scale())) {
+                    auto const& frame = *current.viewport.play()->latest();
+                    if (frame.close) {
+                        stop = L"Play stopped.";
+                    } else if (active && frame.reset_capture) {
+                        host.workspace.cancel_input();
+                        host.window.set_ui_capture(false);
+                    }
+                }
+            } catch (std::exception const& error) {
+                stop = L"Play stopped. " + wide(error.what());
+            }
+            if (!stop.empty()) {
+                stop_play(current, std::move(stop));
+            } else {
+                running = true;
+            }
         }
-        auto& owner = context_window();
-        owner.suspend_scene_input();
-        begin_transition(context_host_);
-        owner.set_enabled(false);
-        try {
-            play_window_(preview, gpu_->resources, owner);
-        } catch (...) {
-            end_transition();
-            owner.show();
-            throw;
-        }
-        end_transition();
-        owner.show();
-        context_workspace().set_status(L"Play stopped.");
+        return running;
     }
 
     void dispatch(Event const& event) {
-        if (actions_.transition() ||
-            (!history_command(event.action) && !context_workspace().command_available(event.action, event.entity != 0))) {
+        if (actions_.transition() || ((!history_command(event.action) || scene_runtime().viewport.playing()) &&
+                                      !context_workspace().command_available(event.action, event.entity != 0))) {
             return;
         }
         if (event.action != Action::Save && event.action != Action::CancelCapture) {
@@ -5506,6 +5628,9 @@ private:
             case Action::ToggleSimulation: {
                 if (!active_level_id())
                     throw std::invalid_argument("Open a Scene to simulate.");
+                finish_open_gestures();
+                scene_runtime().walking.reset();
+                scene_runtime().orbit.reset();
                 auto& viewport = scene_runtime().viewport;
                 viewport.toggle_simulation(level_document(), *project_.session().database(), scene_view(),
                                            renderer::render_extraction(project_.session().settings().values));
@@ -5517,7 +5642,8 @@ private:
             }
             case Action::PlayScene:
             case Action::PlaySceneWalking:
-                play_scene(event.action == Action::PlaySceneWalking);
+            case Action::PlaySceneWithoutPlayer:
+                play_scene(event.action);
                 break;
             case Action::AddMenu:
                 context_workspace().show_add_menu();
@@ -6406,7 +6532,6 @@ private:
     bool                                       no_ao_override_ = false;
     bool                                       remember_projects_ = true;
     std::function<void()>                      launch_gallery_;
-    PlayWindow                                 play_window_;
 
     bool                                                                         thumbnails_changed_ = false;
     std::unordered_map<assets::AssetId, AssetPreviewStatus, assets::AssetIdHash> thumbnail_status_;
@@ -6421,12 +6546,12 @@ private:
 } // namespace
 
 void run(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const validation, bool const ambient_occlusion,
-         std::filesystem::path const& ui_script, std::function<void()> launch_gallery, PlayWindow play_window, StartupProgress startup) {
+         std::filesystem::path const& ui_script, std::function<void()> launch_gallery, StartupProgress startup) {
     if (startup) {
         startup(StartupStage::GraphicsDevice);
     }
     Editor(assets, scene, validation, ambient_occlusion, ui_script.empty() ? EditorMode::Interactive : EditorMode::Scripted,
-           std::move(launch_gallery), std::move(play_window), startup)
+           std::move(launch_gallery), startup)
         .run(ui_script, startup);
 }
 } // namespace tajs::editor
@@ -6434,13 +6559,13 @@ void run(std::filesystem::path const& assets, std::filesystem::path const& scene
 #ifdef TAJS_WITH_NATIVE_TESTS
 void tajs::test::run_viewport_editor(std::filesystem::path const& shaders, std::filesystem::path const& project,
                                      ViewportProbe const& probe) {
-    editor::Editor host(shaders, project, false, false, editor::EditorMode::Transient, {}, {}, {});
+    editor::Editor host(shaders, project, false, false, editor::EditorMode::Transient, {}, {});
     host.viewport_probe_ = &probe;
     host.run({}, {});
 }
 
 void tajs::test::run_recovery_editor(std::filesystem::path const& shaders, std::filesystem::path const& project, RecoveryProbe& probe) {
-    editor::Editor host(shaders, project, false, true, editor::EditorMode::Transient, {}, {}, {});
+    editor::Editor host(shaders, project, false, true, editor::EditorMode::Transient, {}, {});
     host.recovery_probe_ = &probe;
     host.run({}, {});
 }

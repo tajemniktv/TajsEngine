@@ -390,6 +390,10 @@ void Workspace::State::select_row(OutlinerRow const& row, ui::SelectionChange op
 }
 
 void Workspace::State::build_outliner(Item& root, Box b) {
+    if (auto run = play.lock()) {
+        build_play_outliner(root, b, *run);
+        return;
+    }
     auto& dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
     auto& heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
                           active_tab() && active_tab()->scene_state ? active_tab()->title : L"Hierarchy", text, true);
@@ -1001,6 +1005,10 @@ void Workspace::update_drag(scene::EntityRecord const& object, bool const dirty)
 }
 
 void Workspace::State::build_details(Item& root, Box b) {
+    if (!play.expired()) {
+        build_play_details(root, b);
+        return;
+    }
     auto const* tab = active_tab();
     if (tab && tab->asset_state && !tab->scene_state) {
         build_asset_inspector(root, b, *tab);

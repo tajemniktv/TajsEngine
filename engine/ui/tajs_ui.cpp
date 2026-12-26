@@ -554,6 +554,27 @@ void DrawList::clear() {
     clips_.clear();
 }
 
+void DrawList::append(DrawList const& source, Rect destination) {
+    if (!finite_rect(destination)) {
+        return;
+    }
+    auto const viewport = intersect(clip(), destination);
+    if (&source == this || viewport.empty()) {
+        return;
+    }
+    for (auto const& input : source.commands()) {
+        auto item = input;
+        item.bounds.x += destination.x;
+        item.bounds.y += destination.y;
+        item.clip.x += destination.x;
+        item.clip.y += destination.y;
+        item.clip = intersect(viewport, item.clip);
+        if (finite_rect(item.bounds) && !intersect(item.bounds, item.clip).empty()) {
+            commands_.push_back(std::move(item));
+        }
+    }
+}
+
 Rect DrawList::clip() const { return clips_.empty() ? unbounded : clips_.back(); }
 
 void DrawList::push_clip(Rect bounds) { clips_.push_back(finite_rect(bounds) ? intersect(clip(), bounds) : Rect{}); }

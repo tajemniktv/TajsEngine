@@ -10,11 +10,11 @@ import shutil
 import tempfile
 import time
 
-from play_session import exercise, play_window, run, user32
+from play_session import embedded_host, run, user32
 
 
 def busy(process):
-    hwnd = play_window(process, "TajsEngine - Play  |  F1  Controls")
+    hwnd = embedded_host(process)
     for i in range(160):
         # Show controls, save, restore while rendering, then resume camera input.
         if i in (38, 50, 80, 96):
@@ -23,7 +23,9 @@ def busy(process):
             assert user32.PostMessageW(hwnd, 0x101, key, 0)
         assert user32.PostMessageW(hwnd, 0x100 if i % 2 == 0 else 0x101, ord("W"), 0)
         time.sleep(.025)
-    exercise(hwnd, close=True)
+    assert user32.SetWindowPos(hwnd, 0, 0, 0, 840, 520, 0x0016)
+    time.sleep(.6)
+    assert user32.PostMessageW(hwnd, 0x100, 0x1B, 0)  # Stop Play, leave the editor running.
 
 
 def workflow(editor, fixture, root):
@@ -34,7 +36,7 @@ def workflow(editor, fixture, root):
     descriptor["startup_scene"] = json.loads(fixture_io.read(winter))["id"]
     fixture_io.set_descriptor(project, descriptor)
     script = root / "play.tsv"
-    script.write_text("key\tF5\tctrl\n", encoding="utf-8")
+    script.write_text("key\tF5\tctrl\nwait-state\tplay_ticks\tgt\t0\nwait-state\tviewport_playing\teq\t0\n", encoding="utf-8")
     capture = root / "session"
     run([editor, "--open", project, "--diagnostics-session", capture, "--ui-script", script],
         dict(os.environ, LOCALAPPDATA=str(root / "profile")), busy)
@@ -102,10 +104,14 @@ def verify_capture(capture):
         if skipped:
             assert row["detail"], "A skipped observation needs a reason"
         last_epoch, last_sequence = epoch, sequence
+    # Play belongs to the editor project. Its renderer has an independent
+    # lifetime, identified by the publications that actually reached the GPU.
+    retired = {row["frame_id"]: row for row in rows("Publication.Retired") if row["related_id"] in published}
     with (capture / "frames.csv").open(newline="", encoding="utf-8") as file:
-        scenes = [row for row in csv.DictReader(file) if row["kind"] == "scene" and row["project_generation"] == "0"]
-    frames = {row["id"]: row for row in scenes}
-    retired = {row["frame_id"]: row for row in rows("Publication.Retired")}
+        frames = {row["id"]: row for row in csv.DictReader(file) if row["kind"] == "scene"}
+    renderers = {frames[key]["renderer_id"] for key in retired}
+    assert renderers, "No retired Play publications"
+    scenes = [row for row in frames.values() if row["renderer_id"] in renderers]
     reported = {row["frame_id"] for row in submissions}
     assert len(reported) == len(submissions), "Each submission needs its own recorded frame"
     submitted = {row["id"] for row in scenes if int(row["submission_id"])}

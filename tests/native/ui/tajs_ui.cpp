@@ -59,6 +59,16 @@ void draw_list() {
     expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
     expect(commands[2].radius == 9 && commands[2].stroke == stroke && commands[2].color.a == 0,
            "a stroke remains visible and independently colored over a transparent fill");
+
+    // An embedded HUD must keep its own clip inside both the viewport and
+    // the containing window clip. The immutable source may be reused later.
+    DrawList host;
+    host.push_clip({170, 100, 80, 40});
+    host.append(list, {100, 40, 90, 90});
+    auto embedded = host.commands();
+    expect(embedded.size() == 2 && embedded[0].bounds == Rect{120, 80, 100, 100} && embedded[0].clip == Rect{170, 100, 20, 30} &&
+               embedded[1].text == L"Surface" && commands[0].bounds == Rect{20, 40, 100, 100},
+           "nested drawing translates geometry, preserves order and clips overhangs");
 }
 
 void draw_list_rejects_invalid_geometry() {
@@ -72,6 +82,9 @@ void draw_list_rejects_invalid_geometry() {
     list.rectangle({nan, 10, 20, 20}, white);
     list.rectangle({maximum, 10, maximum, 20}, white);
     list.image(bounds, 42, {0, 0, infinity, 1});
+    DrawList valid;
+    valid.rectangle(bounds, white);
+    list.append(valid, {0, 0, nan, 100});
     auto invalid_style = std::make_shared<ResolvedTextStyle>(*resolve_text_style(TextRole::Body));
     invalid_style->effective_em_dip = infinity;
     list.text(bounds, L"Invalid size", invalid_style, white);

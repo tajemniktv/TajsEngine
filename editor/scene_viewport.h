@@ -5,6 +5,7 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/animation.h"
 #include "engine/runtime/play_session.h"
+#include "application/play_runtime.h"
 
 #include <atomic>
 
@@ -45,13 +46,25 @@ public:
                     renderer::Output output, unsigned light_slot = 0);
     void tick_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                       std::uint64_t update, float elapsed);
-    void toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
+    void toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                            scene::RenderExtraction extraction);
     [[nodiscard]] bool simulating() const { return simulation_ != nullptr; }
+    [[nodiscard]] bool playing() const { return play_ != nullptr; }
+    [[nodiscard]] bool live() const { return playing() || simulating(); }
+    [[nodiscard]] scene::Camera const& editing_camera(SceneDocumentViewState const& view) const {
+        return simulation_ ? saved_camera_ : view.camera;
+    }
+    [[nodiscard]] std::shared_ptr<application::PlayRuntime> const& play() const { return play_; }
+    void start_play(runtime::PlayPreview preview, scene::Camera const& observer);
+    bool poll_play(SIZE extent, float dpi);
+    void stop_play();
     [[nodiscard]] std::uint64_t cached_pose_updates() const {
         return simulation_ ? simulation_->cached_pose_updates() : cached_pose_updates_;
     }
     [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const {
+        if (play_) {
+            return play_->latest() ? play_->latest()->animation : std::vector<scene::AnimationPlayback>{};
+        }
         if (simulation_) {
             return simulation_->animation_playback();
         }
@@ -63,7 +76,9 @@ public:
                                                           std::unordered_set<scene::EntityId> const& hidden);
 
     void invalidate_publication() {
-        simulation_.reset();
+        if (live()) {
+            return;
+        }
         translating_ = 0;
         publication_pending_ = true;
     }
@@ -73,9 +88,12 @@ public:
     void publication_failed() { failed_ = true; }
     [[nodiscard]] bool failed() const { return failed_; }
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
-    [[nodiscard]] renderer::FrameOptions const& frame() const { return frame_; }
+    [[nodiscard]] renderer::FrameOptions const& frame() const { return play_ ? play_->options() : frame_; }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return simulation_ ? simulation_->world() : world_; }
     [[nodiscard]] scene::Camera const& display_camera(SceneDocumentViewState const& view) const {
+        if (play_ && play_->latest()) {
+            return play_->latest()->observation.camera;
+        }
         return world().camera_entity ? world().camera : view.camera;
     }
     [[nodiscard]] std::span<std::uint8_t const> hidden() const { return hidden_; }
@@ -104,13 +122,14 @@ public:
         bool                                       retry_overlay = false;
     };
     struct Request {
-        std::shared_ptr<RenderView>               target;
-        std::optional<renderer::InteractiveWorld> world;
-        renderer::FrameOptions                    frame;
-        scene::Camera                             camera;
-        std::optional<scene::Bounds>              selection;
-        std::vector<renderer::OverlayTriangle>    overlay;
-        bool                                      reset = false, moved = false, retry = false;
+        std::shared_ptr<RenderView>                   target;
+        std::shared_ptr<application::PlayFrame const> play;
+        std::optional<renderer::InteractiveWorld>     world;
+        renderer::FrameOptions                        frame;
+        scene::Camera                                 camera;
+        std::optional<scene::Bounds>                  selection;
+        std::vector<renderer::OverlayTriangle>        overlay;
+        bool                                          reset = false, moved = false, retry = false;
         void prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context);
         void record(ViewportWork const& work) const;
         [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent);
@@ -130,8 +149,8 @@ public:
 private:
     [[nodiscard]] bool needs_new_view(renderer::FrameOptions const& frame) const;
     void publish(std::vector<std::uint8_t> hidden, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
-                 std::shared_ptr<RenderView> replacement = {}, bool retain_simulation = false);
-    [[nodiscard]] bool preview_pending() const { return !simulation_ && preview_ && extracted_ != preview_->revision(); }
+                 std::shared_ptr<RenderView> replacement = {});
+    [[nodiscard]] bool preview_pending() const { return !live() && preview_ && extracted_ != preview_->revision(); }
     scene::RenderWorldSnapshot extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                                   SceneDocumentViewState const& view, std::unordered_set<scene::EntityId> const& hidden);
 
@@ -148,6 +167,10 @@ private:
     std::shared_ptr<EditorWorld>                preview_;
     EditorWorld::Revision                       extracted_;
     std::unique_ptr<runtime::PlaySession>       simulation_;
+    scene::Camera                               saved_camera_, saved_bookmark_;
+    scene::EntityId                             saved_preview_ = 0;
+    std::shared_ptr<application::PlayRuntime>   play_;
+    runtime::PlayVersion                        play_version_;
     std::chrono::nanoseconds                    simulation_elapsed_{};
     std::shared_ptr<scene::AnimationExtraction> animation_cache_;
     std::uint64_t                               cached_pose_updates_ = 0;

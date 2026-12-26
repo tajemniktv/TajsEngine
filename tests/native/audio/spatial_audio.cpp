@@ -192,6 +192,10 @@ TEST(AudioSpatial, PublishedListenerFollowsCameraWithoutASecondSceneExtraction) 
     auto const source = DirectX::XMFLOAT3{2, 0, 1};
     EXPECT_FLOAT_EQ(application::audition_source(before, source).relative.x, 2.F);
     EXPECT_FLOAT_EQ(application::audition_source(after, source).relative.x, -2.F);
+    play.set_observer_camera(scene::Camera{.position = {-100, 0, 0}});
+    auto const observer = play.publish();
+    EXPECT_FLOAT_EQ(observer.camera.position.x, -100.F);
+    EXPECT_FLOAT_EQ(application::audition_source(observer, source).relative.x, -2.F);
 }
 
 TEST(AudioSpatial, CameraOwnsListenerAndOnlyInterveningOpaqueBoundsOcclude) {

@@ -15,7 +15,7 @@ advance time and where to send the result.
 ```text
                       Application
               /            |            \
-     Editor workspace   Play window   Commands and capture
+     Editor workspace   TajsPlayer    Commands and capture
               \            |            /
                     Engine services
 ```
@@ -648,11 +648,11 @@ dormant overrides cannot attach to a new entity.
 | Project session | Drafts, baselines, undo and redo across documents |
 | Play session | One disposable ECS World, input state, camera and simulation time |
 | Open Scene document | Selected entities and the Editor World's preview clocks |
-| Document view | Camera, local visibility, tool state, debug output and any isolated Simulate session |
+| Document view | Camera, local visibility, tool state, debug output and any isolated Simulate or Play session |
 | Render view | Image targets and temporal history |
 | Native window | Host surface, input routing and presentation |
 
-Two views of one Scene share edits, Undo, entity selection and preview time.
+Two Edit views of one Scene share edits, Undo, entity selection and preview time.
 The [Editor World](../editor/editor_world.cpp) advances once per editor update.
 Each [viewport](../editor/scene_viewport.cpp) tracks the last pose, sky and
 particle revisions it consumed. It can catch up after being minimized or
@@ -662,9 +662,11 @@ The viewport tool menu opens **Scene previews** to pause sky and wind or
 particles, freeze all previews or reset them. Animation Player Details
 provides clip playback, scrubbing and **Authored pose**. Edit Source
 evaluates its projection without placement overrides.
-Preview state stays out of project history. Simulate captures the view's
-visibility when it starts. Stop returns to the latest Scene draft, including
-edits made in another viewport.
+Preview state stays out of project history. **Simulate** captures the view's
+visibility and runs the same animation and physics as Play with no player
+or gameplay controls. It keeps editor navigation and inspection available.
+Stopping either mode restores the editing camera and returns to the latest
+Scene draft, including edits made in another viewport.
 Docking moves the view to another host and preserves its state. Closing the
 last tab releases the view while the session retains its draft. Save All
 includes closed documents. Project replacement and exit protect unsaved work.
@@ -1044,17 +1046,19 @@ does not cover textures, physics allocations, renderer caches or total GPU memor
 
 ### Play and simulation
 
-Play-in-Editor runs in the editor process. The editor passes the active authored
-root, draft catalog and draft project settings to an engine
-[PlaySession](../engine/runtime/play_session.h). A viewport's hidden entities,
-camera preview and source-edit projection stay in the editor. The editor pauses
-all workspace windows while the [Play window](../application/play_window.cpp)
-borrows its graphics device. Play retains its opening asset revision. Reimport
+**Play Scene** replaces the active viewport's image with a fresh Play World.
+The editor passes the authored root, draft catalog and draft project settings
+to an engine [PlaySession](../engine/runtime/play_session.h). The viewport's
+local hides, camera preview, source-edit projection and overlays stay in Edit.
+The [Play Outliner and Inspector](../editor/workspace_play.cpp) use their own
+selection and show read-only data from this World. Other document views stay
+editable. Play retains its opening asset revision. Reimport
 can publish a new image under the same ID while a preview, render snapshot
 or Play session still holds the old image. Each reader releases its own
 reference. Clearing derived data leaves the project's source bulk intact.
 
-Play uses separate simulation and recording workers. The window owner
+[PlayRuntime](../application/play_runtime.cpp) owns a simulation worker for each
+run. Embedded Play uses the existing editor recording worker. The window owner
 forwards ordered input batches, coalescing adjacent pointer motion and
 resetting held controls on overflow at 512 events. The simulation owner
 applies HUD commands and checkpoints and advances fixed ticks. A
@@ -1076,14 +1080,26 @@ A minimized window can still simulate. The UI schedules
 updates, so an OS modal loop can interrupt dispatch. `Play.TimeClamped`
 reports time excluded by the live host's 100 ms catch-up limit.
 
+An active Scene Camera starts a free-flight player. **F8** detaches a free
+observer at the player's pose. Arrows, Page Up/Down and right-drag move the
+observer while WASD, Q/E and middle-drag continue to steer the player.
+Switching back restores the current player view. With no active Camera,
+ordinary editor Play starts with just an observer at the editing pose.
+**Play Scene without a player** also works with an active Camera, starting
+the observer there. Playerless runs create no gameplay controller, HUD or
+checkpoint menu.
+Observer motion requests visual cells only. Collision streaming stays with
+the player. Requesting additional simulation around the observer is pending.
+
 The shared [Play HUD](../application/play_hud.h) owns its TajsUI tree and
 language selection. Opening it clears held movement and pointer input.
 Lighting controls edit independent lights in the live World. The Environment owns celestial lighting.
 The host composites the panel over the display image after rendering, so
 metering and path accumulation never see the interface.
 
-The [audio preview](../application/play_audio.cpp) uses the Play camera as
-the only listener. File drop imports a bounded mono PCM16 buffer. The host
+The [audio preview](../application/play_audio.cpp) follows the player while
+observing. A playerless session listens at the observer. File drop imports a
+bounded mono PCM16 buffer. The host
 transforms the source into listener space. A section's opaque, shadow-casting
 bounding box strictly between listener and source reduces gain to one quarter.
 This coarse test can over-occlude openings. The stereo mixer uses equal-power
@@ -1101,7 +1117,8 @@ and [audio graph](https://learn.microsoft.com/en-us/windows/win32/xaudio2/xaudio
 
 The [development host](../application/player_main.cpp) checks the saved startup
 Scene without editor services. It creates its own graphics device and uses the
-same PlaySession and Play window. Keep simulation and input semantics in the
+same PlayRuntime in a [standalone window](../application/play_window.cpp).
+Keep simulation and input semantics in the
 engine so a game exported from the editor can use them too. Export will need to
 package the game's content and runtime dependencies. The development host
 currently requires a project path.
@@ -1145,7 +1162,7 @@ click its timeline to preview a key. Time and value edits update the native
 set for all its users. The panel supports translation, scale, quaternion
 rotation and up to four morph weights. Cubic tangents remain intact.
 
-Press **N** in Play to crossfade active multi-clip players over 250 ms.
+With a gameplay controller, press **N** in Play to crossfade active multi-clip players over 250 ms.
 Both clip clocks advance on fixed ticks. Local translation, scale and morph
 weights blend linearly, rotations use spherical interpolation, and visibility,
 camera, light and material tracks switch at the midpoint. Seeking or replacing
@@ -1188,7 +1205,7 @@ invalidate view history. Geometry, cell residency and lighting changes require
 publishing a new render snapshot.
 
 [LevelSimulation](../engine/runtime/level_simulation.h) runs on the calling thread.
-Elapsed time feeds a fixed-step accumulator. The Play window limits each elapsed
+Elapsed time feeds a fixed-step accumulator. PlayRuntime limits each elapsed
 interval to 100 ms so a stall during window management cannot launch the camera
 across the Scene.
 
@@ -1260,10 +1277,10 @@ diameter. Shear and unequal sphere diameters fall back to enclosing world
 boxes. Triangle colliders use transformed source geometry independently of
 render detail and visibility.
 
-**Play Scene** starts in free flight. **Play Scene with Collision Walk**
+**Play Scene with Collision Walk** explicitly creates a player and
 starts a capsule at the Scene camera with an eye height of 1.62 m. WASD
 moves horizontally while gravity and contacts control height. Both modes
-use the right mouse button to look.
+use the right mouse button to look when driving the player camera.
 
 Navigation settings author a world-space bake volume and explicit exclusion
 volumes. The editor previews walkable samples from an immutable Scene snapshot.
@@ -2832,7 +2849,7 @@ Visible composable views keep rendering after temporal and probe convergence.
 TajsPT integrates every pixel at the configured render resolution in one
 scene recording per update. It traces 1–32 whole samples per pixel, limited
 by the remaining accumulation target. Depth is independent (1–64 bounces).
-The editor and Play window submit this work with the rest of the frame.
+The editor and standalone player submit this work with the rest of the frame.
 Large workloads can stall interaction. No timing controller reduces work.
 Across frames the view retains accumulated radiance until invalidated.
 

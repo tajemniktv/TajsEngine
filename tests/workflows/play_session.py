@@ -9,7 +9,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "validation"))
-from native_editor import user32, wait_for, windows, window_text
+from native_editor import automation_snapshot, user32, wait_for, windows, window_text
 from outdoor_clock import load_json, node_value, perform, test_state
 
 
@@ -41,7 +41,7 @@ def exercise(hwnd, *, close=False):
 
 
 def run(command, environment, interact=None):
-    # Editor script diagnostics can fill a pipe while we wait for the modal window.
+    # Editor script diagnostics can fill a pipe while we exercise the viewport.
     with tempfile.TemporaryFile() as log, subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
         try:
             if interact:
@@ -66,24 +66,34 @@ def pose(output):
     return int(match[1]), tuple(map(float, match[2].split(","))), float(match[3]), float(match[4])
 
 
-def two_sessions(process):
-    for close in (False, True):
-        title = "TajsEngine - Play  |  F1  Controls"
-        hwnd = play_window(process, title)
-        owner = user32.GetWindow(hwnd, 4)  # GW_OWNER
-        assert owner and not user32.IsWindowEnabled(owner)
-        if not close:
-            assert user32.PostMessageW(hwnd, 0x100, 0x70, 0)  # F1
-            panel = "TajsEngine - Play  |  Play controls"
-            assert play_window(process, panel) == hwnd
-            assert user32.PostMessageW(hwnd, 0x100, 0x74, 0)  # F5
-            assert play_window(process, panel + "  |  State saved") == hwnd
-            assert user32.PostMessageW(hwnd, 0x100, 0x78, 0)  # F9
-            assert play_window(process, panel + "  |  State restored") == hwnd
-            assert user32.PostMessageW(hwnd, 0x100, 0x1B, 0)  # Escape dismisses the HUD first.
-            assert play_window(process, title) == hwnd
-        exercise(hwnd, close=close)
-        wait_for(lambda: not user32.IsWindow(hwnd), "Play window to close")
+def embedded_host(process, widget="play.stop", label="Stop"):
+    """Play must be in the enabled editor, with its normal workspace still present."""
+    def find():
+        if process.poll() is not None:
+            raise RuntimeError(f"Exited before {widget} became {label}")
+        for hwnd in windows(process.pid, "TajsEngineEditor"):
+            if not user32.IsWindowEnabled(hwnd):
+                continue
+            rows = {item["id"]: item for item in automation_snapshot(hwnd, process.pid, r"^play\.|^document\.tab\.")}
+            if rows.get(widget, {}).get("name") == label:
+                assert any(key.startswith("document.tab.") for key in rows), rows
+                assert not any(window_text(other).startswith("TajsEngine - Play") for other in windows(process.pid, "TajsEngineEditor"))
+                return hwnd
+        return None
+
+    return wait_for(find, f"embedded {widget}", timeout=60)
+
+
+def move_both(process, done):
+    hwnd = embedded_host(process, "play.observer", "Return")
+    # Keep both keys down together while the simulation and render workers run.
+    # The script checks actual movement independently of the observer switch.
+    for key in (ord("W"), 0x27):  # VK_RIGHT
+        assert user32.PostMessageW(hwnd, 0x100, key, 0)
+    time.sleep(.8)
+    for key in (ord("W"), 0x27):
+        assert user32.PostMessageW(hwnd, 0x101, key, 0)
+    done.touch()
 
 
 def main(editor, player, fixture):
@@ -99,27 +109,105 @@ def main(editor, player, fixture):
         project = root / "Project" / "Play.tproject"
         run([editor, "--project", project, "--init-project", "Play"], environment)
         scene = project.parent / "Content" / "Scenes" / "Main.tscene"
-        camera = load_json(scene)["payload"]["settings"]["active_camera"]
+        document = load_json(scene)
+        data = document["payload"]
+        camera = data["settings"]["active_camera"]
+        lamp = next(e for e in data["graph"]["entities"] if "light" in e["components"])
+        light = lamp["id"]
+        intensity = f"Intensity   {lamp['components']['light']['intensity']:.5g}"
+        moved = root / "moved.done"
         saved = {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
         state = ("editor_camera_x", "editor_camera_y", "editor_camera_z", "editor_camera_yaw", "editor_camera_pitch")
         script = root / "play.tsv"
+        edit = [
+            test_state("viewport_playing", "eq", 0, True),
+            node_value("details.field.0", "Draft camera"),
+            f"assert\toutliner.visibility.{light}\tlabel\tShow {lamp['name']}",
+            *[test_state(key, "eq", f"$before_{key}") for key in state],
+        ]
+        play = [
+            test_state("play_ticks", "gt", 0, True),
+            test_state("viewport_playing", "eq", 1),
+            test_state("play_presented", "eq", 1),
+            test_state("play_has_player", "eq", 1),
+            test_state("play_checkpoint", "eq", 0),
+            test_state("play_observing", "eq", 0),
+            test_state("viewport_camera_x", "ne", "$before_editor_camera_x"),
+            "assert-missing\tdetails.field.0",
+            "assert\tplay.inspector.title\tlabel\tPlay World · Read-only",
+        ]
+        observer_only = [
+            test_state("play_ticks", "gt", 0, True),
+            test_state("play_has_player", "eq", 0), test_state("play_observing", "eq", 1),
+            "assert-missing\tplay.observer", "assert-missing\tplay.controls",
+            "key\tF1\t\tunhandled", test_state("play_hud", "eq", 0),
+            test_state("play_checkpoint", "eq", 0),
+        ]
         script.write_text("\n".join([
             "camera-step\t1\t2\t3\t0.1\t-0.1",
             *[f"remember\tbefore_{key}\t{key}" for key in state],
-            perform(f"outliner.entity.{camera}"),
-            perform("details.field.0", "set-value", "Draft camera"),
-            "key\tF5\tctrl",
-            node_value("details.field.0", "Draft camera"),
-            *[test_state(key, "eq", f"$before_{key}") for key in state],
-            perform("command.665"),
-            node_value("details.field.0", "Draft camera"),
-            *[test_state(key, "eq", f"$before_{key}") for key in state],
+            perform(f"outliner.visibility.{light}"), perform(f"outliner.entity.{camera}"),
+            "edit-activate\tdetails.field.0\tDraft camera\tcommand.665", *play,
+            "remember\tfirst\tplay_epoch",
+            "remember\tplayer_z\tplay_player_z", "remember\tobserver_x\tviewport_camera_x",
+            "key\tF8", test_state("play_observing", "eq", 1, True),
+            test_state("play_player_z", "ne", "$player_z", True),
+            test_state("viewport_camera_x", "ne", "$observer_x", True),
+            f"wait-file\t{moved}", "wait\t100", "remember\tmoved_player\tplay_player_z",
+            test_state("viewport_camera_z", "eq", "$player_z"),
+            perform("play.observer"), test_state("play_observing", "eq", 0, True),
+            test_state("viewport_camera_z", "eq", "$moved_player"),
+            perform(f"play.entity.{camera}"), "wait-for\tplay.inspector.name\tlabel\tDraft camera",
+            "key\tZ\tctrl", "key\tDelete", "assert-missing\tdetails.field.0",
+            perform(f"play.entity.{light}"), f"wait-for\tplay.inspector.intensity\tlabel\t{intensity}",
+            "key\tF1", test_state("play_hud", "eq", 1, True),
+            "key\tF5", test_state("play_checkpoint", "eq", 1, True),
+            "key\tSpace", "wait-for\tplay.inspector.intensity\tlabel\tIntensity   0",
+            "key\tF9", test_state("play_epoch", "ne", "$first", True),
+            f"wait-for\tplay.inspector.intensity\tlabel\t{intensity}",
+            "remember\trestored\tplay_epoch",
+            "key\tEscape", test_state("play_hud", "eq", 0, True), test_state("viewport_playing", "eq", 1),
+            "key\tEscape", *edit,
+            "key\tF5\tctrl", *play,
+            test_state("play_epoch", "ne", "$first"), test_state("play_epoch", "ne", "$restored"),
+            test_state("play_player_z", "eq", "$player_z"),
+            perform(f"play.entity.{light}"), f"wait-for\tplay.inspector.intensity\tlabel\t{intensity}",
+            # A sibling Edit view can change the source draft. Its rename must
+            # not replace the running World, affect inspection, or disappear on Stop.
+            "remember\trunning\tplay_epoch", perform("status.save"),
+            "assert\tcommand.109.menu\tenabled\tfalse", perform("command.658.menu"),
+            f"host\t{document['id']}", perform(f"outliner.entity.{camera}"),
+            perform("details.field.0", "set-value", "Sibling camera"),
+            "wait-for\tdetails.field.0\tvalue\tSibling camera", "close-host",
+            test_state("play_epoch", "eq", "$running"),
+            perform(f"play.entity.{camera}"), "wait-for\tplay.inspector.name\tlabel\tDraft camera",
+            perform("play.stop"), test_state("viewport_playing", "eq", 0, True),
+            node_value("details.field.0", "Sibling camera"),
+            perform("status.save"), perform("command.109.menu"), *edit,
             perform("status.save"), perform("command.109.menu"),
             node_value("details.field.0", "Camera"),
             perform("status.save"), perform("command.110.menu"),
             node_value("details.field.0", "Draft camera"),
+            # A Camera is also useful to observe from without any gameplay.
+            perform("status.save"), "key\tEnd", perform("command.672.menu"), *observer_only,
+            test_state("viewport_camera_z", "eq", "$player_z"),
+            perform(f"play.entity.{camera}"), "wait-for\tplay.inspector.name\tlabel\tDraft camera",
+            perform("play.stop"), *edit,
+            # Removing the last Camera leaves no implicit player. Simulate still
+            # advances in its own mode and neither session writes the draft.
+            perform(f"outliner.entity.{camera}", "focus"), "key\tDelete",
+            f"assert-missing\toutliner.entity.{camera}",
+            "key\tF5\tctrl", *observer_only,
+            f"assert-missing\tplay.entity.{camera}", perform("play.stop"),
+            test_state("viewport_playing", "eq", 0, True),
+            perform("viewport.simulate"), test_state("viewport_simulating", "eq", 1, True),
+            test_state("viewport_playing", "eq", 0),
+            perform("viewport.simulate"), test_state("viewport_simulating", "eq", 0, True),
+            perform("status.save"), perform("command.109.menu"),
+            perform(f"outliner.entity.{camera}"), node_value("details.field.0", "Draft camera"),
         ]) + "\n", encoding="utf-8")
-        result = run([editor, "--open", project, "--ui-script", script], environment, two_sessions)
+        result = run([editor, "--open", project, "--ui-script", script], environment,
+                     lambda p: move_both(p, moved))
         assert '{"op":"complete"' in result, result[-4000:]
         assert saved == {path: path.read_bytes() for path in project.parent.rglob("*") if path.is_file()}
 

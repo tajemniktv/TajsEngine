@@ -66,6 +66,7 @@ struct DrawCommand {
 class DrawList {
 public:
     void clear();
+    void append(DrawList const& source, Rect destination);
     void push_clip(Rect bounds);
     void pop_clip();
     void rectangle(Rect bounds, Color color, float radius = 0, Color stroke = {.r = 0, .g = 0, .b = 0, .a = 0});

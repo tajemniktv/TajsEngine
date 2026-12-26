@@ -30,6 +30,7 @@ constexpr std::array commands{
     EditorCommand{.action = PlayScene, .id = "play-scene", .label = L"Play Scene", .shortcut = KeyChord{.key = VK_F5, .control = true}},
     EditorCommand{.action = ToggleSimulation, .id = "toggle-simulation", .label = L"Simulate", .scope = ShortcutScope::Viewport},
     EditorCommand{.action = PlaySceneWalking, .id = "play-scene-walking", .label = L"Play Scene with Collision Walk"},
+    EditorCommand{.action = PlaySceneWithoutPlayer, .id = "play-scene-without-player", .label = L"Play Scene without a player"},
     EditorCommand{
         .action = SearchOutliner, .id = "search-outliner", .label = L"Find objects", .shortcut = KeyChord{.key = 'F', .control = true}},
     EditorCommand{

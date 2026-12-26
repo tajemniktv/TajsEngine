@@ -13,13 +13,17 @@ namespace {
 constexpr float eye_height_m = physics::CharacterSettings{}.height_m * .9F;
 }
 
-PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderExtraction extraction)
+PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase const& database, scene::RenderExtraction extraction,
+                         SessionMode mode)
     : database_(database), extraction_(extraction),
       particle_extraction_(extraction.compact_particles ? scene::ParticleExtraction::Compact : scene::ParticleExtraction::Sections),
+      mode_(mode),
       simulation_(scene::instantiate_scene(root, database_), {},
                   {.fixed = {[this](scene::SceneDocument&, FixedTick const& tick) {
-                       step_camera(tick.step);
-                       if (controls_.consume_next_clip()) {
+                       if (controls_) {
+                           step_camera(tick.step);
+                       }
+                       if (controls_ && controls_->consume_next_clip()) {
                            for (auto const& player : animation_.playback()) {
                                if (player.clip_count > 1 && !player.transition && scene::entity_layer_active(level(), player.entity)) {
                                    auto const next = static_cast<std::uint32_t>((player.clip + 1U) % player.clip_count);
@@ -40,6 +44,9 @@ PlaySession::PlaySession(scene::SceneDocument const& root, assets::AssetDatabase
       world_(scene::extract_render_world(level(), database_, &animation_, nullptr, {.clipping = settings().camera_clipping()}, {}, {},
                                          particle_extraction_, &animation_cache_)),
       published_clock_(scene::scene_environment(level()).sky_clock) {
+    if (mode == SessionMode::PlayWithPlayer) {
+        controls_.emplace();
+    }
     if (extraction.terrain_cell_proxies) {
         world_.terrain_cell_proxies = true;
         scene::stream_render_cells(world_, world_.camera.position);
@@ -82,8 +89,9 @@ PlayPublication PlaySession::publish() {
         publication_.scene_data = std::make_shared<scene::RenderWorldSnapshot const>(world_);
     if (changed_world || prior.scene != scene_revision_ || prior.motion != camera_revision_ || prior.tick != completed_fixed_ticks()) {
         publication_.version = {epoch, changed_world ? 1 : prior.sequence + 1, completed_fixed_ticks(), scene_revision_, camera_revision_};
-        publication_.camera = world_.camera;
-        publication_.camera_entity = world_.camera_entity;
+        publication_.camera = observer_.value_or(world_.camera);
+        publication_.listener = has_player() ? world_.camera : publication_.camera;
+        publication_.camera_entity = observer_ ? 0 : world_.camera_entity;
     }
     return publication_;
 }
@@ -128,12 +136,26 @@ void PlaySession::set_preview_camera(scene::Camera const& camera) {
     if (previous.x != camera.position.x || previous.y != camera.position.y || previous.z != camera.position.z) {
         if (auto* physics = simulation_.physics_world())
             physics->update_streaming(camera.position);
-        if (scene::stream_render_cells(world_, camera.position))
+        if (!observer_ && scene::stream_render_cells(world_, camera.position))
             ++scene_revision_;
     }
 }
 
+void PlaySession::set_observer_camera(std::optional<scene::Camera> camera) {
+    if (camera) {
+        scene::validate_camera_clip(*camera);
+    }
+    if (scene::stream_render_cells(world_, camera ? camera->position : world_.camera.position)) {
+        ++scene_revision_;
+    }
+    observer_ = std::move(camera);
+    ++camera_revision_;
+}
+
 void PlaySession::enable_collision_walk() {
+    if (!has_player()) {
+        throw std::logic_error("Collision Walk requires a player.");
+    }
     if (!walking_character_) {
         auto feet = world_.camera.position;
         feet.y -= eye_height_m;
@@ -148,12 +170,12 @@ void PlaySession::step_camera(std::chrono::nanoseconds elapsed) {
         auto const yaw = camera.yaw;
         auto const pitch = camera.pitch;
         world->update_streaming(world->character_position(*walking_character_));
-        world->set_character_velocity(*walking_character_, controls_.walk(camera));
+        world->set_character_velocity(*walking_character_, controls_->walk(camera));
         if (yaw != camera.yaw || pitch != camera.pitch) {
             ++camera_revision_;
         }
         walking_advanced_ = true;
-    } else if (controls_.step(camera, elapsed)) {
+    } else if (controls_->step(camera, elapsed)) {
         if (world) {
             world->update_streaming(camera.position);
         }
@@ -205,7 +227,7 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
         next.camera = camera;
         next.camera_entity = world_.camera_entity;
         next.terrain_cell_proxies = world_.terrain_cell_proxies;
-        scene::stream_render_cells(next, next.camera.position);
+        scene::stream_render_cells(next, observer_ ? observer_->position : next.camera.position);
         world_ = std::move(next);
         simulation_changed_ = false;
         ++scene_revision_;
@@ -219,7 +241,7 @@ void PlaySession::advance(std::chrono::nanoseconds elapsed) {
     }
     auto const& position = world_.camera.position;
     bool const  moved = position.x != previous_position.x || position.y != previous_position.y || position.z != previous_position.z;
-    if ((moved && scene::stream_render_cells(world_, position)) || sky_changed) {
+    if ((moved && !observer_ && scene::stream_render_cells(world_, position)) || sky_changed) {
         ++scene_revision_;
     }
 }

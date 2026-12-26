@@ -72,6 +72,7 @@ enum class Action : unsigned {
     UndoProject,
     RedoProject,
     ProjectHistory,
+    PlaySceneWithoutPlayer,
 };
 
 constexpr bool history_command(Action action) {

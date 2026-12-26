@@ -56,6 +56,10 @@ TEST(RuntimePlaySession, SlowReaderCrossesCellsWithoutAdvancingItsPredecessorDur
         auto const              id = scene::place_asset(level, database, database.create(cell == west ? "West" : "East", std::move(prop)));
         scene::reparent(level, id, cell);
     }
+    auto const wall = level.insert({.name = "West collider",
+                                    .position = {1, 2, 1},
+                                    .components = {.collider = scene::ColliderComponent{.dimensions_m = {1, 1, 1}, .mesh = {}}}});
+    scene::reparent(level, wall, west);
     auto const  cloth = scene::create_entity(level, database, scene::EntityTemplate::ClothPanel, {0, 5, 0});
     PlaySession play(level, database);
     auto        camera = play.world().camera;
@@ -121,6 +125,23 @@ TEST(RuntimePlaySession, SlowReaderCrossesCellsWithoutAdvancingItsPredecessorDur
     EXPECT_TRUE(fast.prepare(fresh.version, active));
     EXPECT_FALSE(fast.prepare(first.version, active));
     EXPECT_EQ(fast.submit(fresh.version, active), 0U);
+
+    // Both cells cannot fit. A remote observer must load the east visuals
+    // without unloading the west collider underneath the player.
+    auto const& collision = restart.enable_physics();
+    ASSERT_TRUE(collision.cast_segment({1, 3, 1}, {1, 1, 1}));
+    camera.position.x = width;
+    restart.set_observer_camera(camera);
+    restart.advance(20ms);
+    auto const observed = restart.publish();
+    EXPECT_FLOAT_EQ(observed.camera.position.x, width);
+    EXPECT_FLOAT_EQ(observed.listener.position.x, 0.F);
+    auto const remote = observed.snapshot();
+    EXPECT_TRUE(std::ranges::contains(remote.excluded_cells, west));
+    EXPECT_FALSE(std::ranges::contains(remote.excluded_cells, east));
+    EXPECT_TRUE(collision.cast_segment({1, 3, 1}, {1, 1, 1}));
+    restart.set_observer_camera(std::nullopt);
+    EXPECT_TRUE(std::ranges::contains(restart.publish().snapshot().excluded_cells, east));
 }
 
 TEST(RuntimePlaySession, CameraOnlyPublicationDetachesFromAuthoredCameraWithoutChangingThePriorView) {
@@ -342,6 +363,10 @@ TEST(RuntimePlaySession, CollisionWalkUsesFixedPhysicsAndDiscardsCharacterOnStop
         EXPECT_EQ(play.camera_revision(), revision);
         play.advance(1ms);
         EXPECT_NEAR(play.world().camera.position.z, .08F, .01F);
+        // A detached view must not teleport the walking player or its listener.
+        auto observer = play.world().camera;
+        observer.position = {200, 100, -200};
+        play.set_observer_camera(observer);
         for (int i = 0; i < 10; ++i) {
             play.advance(100ms);
         }
@@ -349,6 +374,12 @@ TEST(RuntimePlaySession, CollisionWalkUsesFixedPhysicsAndDiscardsCharacterOnStop
         EXPECT_EQ(play.scene_revision(), scene_revision);
         EXPECT_NEAR(play.world().camera.position.z, 1.69F, .08F);
         EXPECT_NEAR(play.world().camera.position.y, 1.62F, .08F);
+        auto const detached = play.publish();
+        EXPECT_FLOAT_EQ(detached.camera.position.z, -200.F);
+        EXPECT_NEAR(detached.listener.position.z, 1.69F, .08F);
+        play.set_observer_camera(std::nullopt);
+        EXPECT_NEAR(play.publish().camera.position.z, 1.69F, .08F);
+        EXPECT_FLOAT_EQ(detached.snapshot().camera.position.z, -200.F);
         auto const events = world.take_character_trigger_events();
         ASSERT_EQ(events.size(), 2U);
         EXPECT_EQ(events.front().trigger, trigger);
@@ -487,6 +518,23 @@ TEST(RuntimePlaySession, MovesFallbackCameraOnFixedTickWithoutRepublishingScene)
     EXPECT_GT(play.world().camera.position.z, 0.F);
     EXPECT_GT(play.camera_revision(), camera_revision);
     EXPECT_EQ(play.scene_revision(), revision);
+
+    // The same input must never create a gameplay controller in a camera-less
+    // session or in Simulate. Simulation still advances and observers can move.
+    for (auto mode : {SessionMode::PlayWithoutPlayer, SessionMode::Simulate}) {
+        PlaySession passive(scene::SceneDocument{}, assets::AssetDatabase{}, {}, mode);
+        EXPECT_FALSE(passive.has_player());
+        EXPECT_THROW(passive.enable_collision_walk(), std::logic_error);
+        passive.input({.type = core::InputType::KeyDown, .key = 'W'});
+        passive.advance(20ms);
+        EXPECT_EQ(passive.completed_fixed_ticks(), 1U);
+        EXPECT_FLOAT_EQ(passive.world().camera.position.z, 0.F);
+        EXPECT_EQ(passive.level().size(), 0U);
+        passive.set_observer_camera(scene::Camera{.position = {2, 4, 8}});
+        EXPECT_FLOAT_EQ(passive.publish().camera.position.z, 8.F);
+        EXPECT_FLOAT_EQ(passive.publish().listener.position.z, 8.F);
+        EXPECT_FLOAT_EQ(passive.world().camera.position.z, 0.F);
+    }
 }
 } // namespace
 } // namespace tajs::runtime

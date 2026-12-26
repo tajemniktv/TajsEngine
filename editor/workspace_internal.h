@@ -22,6 +22,10 @@
 #include <string_view>
 #include <unordered_map>
 
+namespace tajs::application {
+struct PlayFrame;
+}
+
 namespace tajs::editor {
 struct Workspace::PreferencesView {
     struct CachePreferencesForm {
@@ -291,6 +295,12 @@ struct Workspace::State {
     void build_detached_header(Item& root);
     void build_outliner(Item& root, Box b);
     void build_details(Item& root, Box b);
+    void build_play_view(Item& root, Box bounds);
+    void build_play_outliner(Item& root, Box bounds, application::PlayRuntime& run);
+    void build_play_details(Item& root, Box bounds);
+    void poll_play();
+    bool play_key(ui::InputEvent const& event);
+    ui::InputReply play_pointer(ui::InputEvent event, Box bounds);
     void animation_timeline(Item& list, float& y, float width, float row, scene::EntityId entity, assets::AssetRecord const& record,
                             std::size_t clip_index);
     void build_content(Item& root, Box b);
@@ -396,6 +406,10 @@ struct Workspace::State {
     std::wstring                                          pipeline_status;
     bool                                                  capture_pending = false;
     bool                                                  simulating = false;
+    std::weak_ptr<application::PlayRuntime>               play;
+    std::shared_ptr<application::PlayFrame const>         play_frame;
+    std::chrono::steady_clock::time_point                 play_readout{};
+    float                                                 play_scroll = 0;
     bool                                                  pipeline_failed = false;
     bool                                                  pipeline_validation = false;
     platform::SystemLoad                                  system_load;
