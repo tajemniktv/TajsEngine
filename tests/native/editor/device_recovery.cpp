@@ -64,6 +64,12 @@ void verify_recovery(RecoveryCase scenario) {
             scene::create_entity(draft, database, scene::EntityTemplate::Group, {});
             session.commit({.scene = id, .document = std::move(draft)});
             if (queue_saves) {
+                // A command accepted during import preparation is already
+                // frozen before a background save has actually started.
+                auto const original = session.find_scene(id)->path;
+                commands.queue_save();
+                EXPECT_THROW(commands.rename_scene(), std::runtime_error);
+                EXPECT_EQ(session.find_scene(id)->path, original);
                 // Keep the first writer pending through device removal.
                 // The second window queues an Undo and then changes the
                 // draft again. All three versions must reach disk in order.

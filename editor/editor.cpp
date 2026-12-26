@@ -321,24 +321,26 @@ private:
             if (main_presented_) {
 #ifdef TAJS_WITH_NATIVE_TESTS
                 if (recovery_probe_ && main_rendered_) {
-                    test::RecoveryProbe::Commands const commands{.begin_save =
-                                                                     [this] {
-                                                                         append_save(std::nullopt);
-                                                                         begin_next_save();
-                                                                     },
-                                                                 .dispatch_detached =
-                                                                     [this](Action action) {
-                                                                         if (windows_.secondary().empty())
-                                                                             open_scene_viewport(views_.active(main_window().host));
-                                                                         if (windows_.secondary().empty())
-                                                                             throw std::runtime_error("No detached Scene viewport");
-                                                                         HostScope const scope(context_host_,
-                                                                                               windows_.secondary().front()->host);
-                                                                         dispatch({.action = action, .view = views_.active(context_host_)});
-                                                                     }};
+                    test::RecoveryProbe::Commands commands;
+                    commands.queue_save = [this] { queue_save(std::nullopt); };
+                    commands.rename_scene = [this] {
+                        edit_level_file({.action = AssetAction::RelocateScene, .asset = active_level_id(), .value = L"Renamed"});
+                    };
+                    commands.begin_save = [this] { begin_next_save(); };
+                    commands.dispatch_detached = [this](Action action) {
+                        if (windows_.secondary().empty()) {
+                            open_scene_viewport(views_.active(main_window().host));
+                        }
+                        if (windows_.secondary().empty()) {
+                            throw std::runtime_error("No detached Scene viewport");
+                        }
+                        HostScope const scope(context_host_, windows_.secondary().front()->host);
+                        dispatch({.action = action, .view = views_.active(context_host_)});
+                    };
                     if (!recovery_probe_->presented(project_.session(), gpu_->device.diagnostics_queue_id(),
-                                                    scene_runtime().viewport.diagnostics_id(), commands))
+                                                    scene_runtime().viewport.diagnostics_id(), commands)) {
                         break;
+                    }
                     main_window().dirty = true;
                     refresh_scene_render();
                 }
@@ -2198,10 +2200,18 @@ private:
         set_asset_catalog({}, true);
     }
 
-    void open_native(std::filesystem::path const& path) {
-        if (saving_.valid()) {
-            throw std::runtime_error("Finish the current save before changing project files.");
+    // An import can still be preparing when the first Save is queued.
+    // Its frozen baseline already depends on the registered project paths.
+    bool saves_pending() const { return saving_.valid() || !save_queue_.empty(); }
+
+    void require_no_pending_saves() const {
+        if (saves_pending()) {
+            throw std::runtime_error("Finish the queued saves before changing project files.");
         }
+    }
+
+    void open_native(std::filesystem::path const& path) {
+        require_no_pending_saves();
         finish_open_gestures();
         auto const previous_store = camera_store();
         auto const opened = project_.open(path);
@@ -2251,7 +2261,7 @@ private:
         if (!native_project()) {
             return save_project(key.kind == DocumentKind::Scene ? key.id : assets::AssetId{});
         }
-        if (saving_.valid() || writer_.valid()) {
+        if (saves_pending() || writer_.valid()) {
             queue_save(key);
             return false;
         }
@@ -2264,9 +2274,7 @@ private:
     }
 
     bool save_as(ViewId id) {
-        if (saving_.valid()) {
-            throw std::runtime_error("Finish the current save before changing project files.");
-        }
+        require_no_pending_saves();
         auto const* view = views_.find(id);
         if (!view || view->document.kind != DocumentKind::Scene) {
             return false;
@@ -2290,7 +2298,7 @@ private:
     bool save_project(assets::AssetId startup = {}) {
         finish_open_gestures();
         if (native_project()) {
-            if (saving_.valid() || writer_.valid()) {
+            if (saves_pending() || writer_.valid()) {
                 queue_save(std::nullopt);
                 return false;
             }
@@ -2348,7 +2356,7 @@ private:
     }
 
     void finish_before_project_change(Continuation proceed) {
-        if (saving_.valid()) {
+        if (saves_pending()) {
             after_save_ = std::move(proceed);
             cancel_batch_ = true;
             context_workspace().set_status(L"Finishing the current save…");
@@ -2658,7 +2666,7 @@ private:
     // baseline in order without calling any UI or render publication code.
     bool save_recovery_drafts() {
         after_save_ = {};
-        while (saving_.valid() || !save_queue_.empty()) {
+        while (saves_pending()) {
             try {
                 if (!saving_.valid())
                     begin_next_save();
@@ -4038,9 +4046,7 @@ private:
     }
 
     void edit_level_file(AssetEvent const& event) {
-        if (saving_.valid()) {
-            throw std::runtime_error("Finish the current save before changing project files.");
-        }
+        require_no_pending_saves();
         if (!native_project()) {
             throw std::invalid_argument("Open a project to organize Scenes.");
         }
@@ -4121,7 +4127,7 @@ private:
 
     void remap_content_paths(std::filesystem::path const& source, std::filesystem::path const& destination) {
         main_window().workspace.remap_content_paths(source, destination);
-        for (auto& tool : windows_.secondary()) {
+        for (auto const& tool : windows_.secondary()) {
             if (!tool->closing) {
                 tool->workspace.remap_content_paths(source, destination);
             }
@@ -4129,9 +4135,7 @@ private:
     }
 
     void edit_content_file(AssetEvent const& event) {
-        if (saving_.valid()) {
-            throw std::runtime_error("Finish the current save before changing project files.");
-        }
+        require_no_pending_saves();
         using scene::ContentFileAction;
         using enum scene::ContentFileOutcome;
         if (event.action == AssetAction::BrowseRefresh) {
@@ -4895,7 +4899,7 @@ private:
             context_workspace().set_status(L"History changed. Review the action again.");
             return;
         }
-        if (proposal.writes_project && (saving_.valid() || !save_queue_.empty())) {
+        if (proposal.writes_project && saves_pending()) {
             context_workspace().set_status(L"Finish the queued saves before changing project paths.");
             return;
         }

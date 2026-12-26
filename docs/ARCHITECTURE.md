@@ -802,7 +802,10 @@ can still delay shutdown.
    the saved and working paths together, preserving independent content
    edits and their saved baselines. Moves check for conflicts before
    publication, including replacement files and changes in the affected
-   documents. An active save must finish before changing project paths.
+   documents. Queued and active saves must finish before changing project
+   paths. When a draft has already moved with a folder, a first Save As at
+   another location records that move separately. Saving at its current
+   path keeps the earlier action and its original paths intact.
 5. The first project save publishes the existing session. Reopening the files
    as a fresh session here would discard undo history and break view identity.
 

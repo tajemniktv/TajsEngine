@@ -18,6 +18,8 @@ namespace tajs::test {
 // Drive a real editor session without a modal desktop prompt or a process restart.
 struct RecoveryProbe {
     struct Commands {
+        std::function<void()>               queue_save;
+        std::function<void()>               rename_scene;
         std::function<void()>               begin_save;
         std::function<void(editor::Action)> dispatch_detached;
     };

@@ -178,6 +178,11 @@ private:
         std::uint64_t action;
         std::size_t   parent;
     };
+    struct FirstSceneSave {
+        std::optional<Transaction> move;
+        // Pointers to retained edits live only until this save publishes or fails.
+        std::vector<std::pair<std::filesystem::path*, std::filesystem::path>> folders;
+    };
 
     [[nodiscard]] NativeProject& require_project();
     [[nodiscard]] bool asset_dirty(assets::AssetId id) const;
@@ -189,6 +194,9 @@ private:
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
     SessionChange apply_relocation(Transaction& transaction, bool forward, bool initial);
+    [[nodiscard]] assets::AssetRecord const* pending_deletion(Transaction const& transaction) const;
+    [[nodiscard]] FirstSceneSave stage_first_scene_save(DocumentKey key, SessionScene const& view, std::filesystem::path const& target,
+                                                        AssetCatalog& draft);
     [[nodiscard]] HistoryPreview describe(Transaction const& transaction, std::size_t document_limit = std::dynamic_extent) const;
     std::deque<Transaction>::const_reverse_iterator find_restore(HistoryDirection direction, std::optional<DocumentKey> target,
                                                                  HistoryPreview* preview = nullptr,

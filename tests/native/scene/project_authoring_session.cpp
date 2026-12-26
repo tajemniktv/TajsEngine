@@ -1226,6 +1226,61 @@ TEST(SceneProjectAuthoringSession, UndoProjectOrganizationAfterSave) {
     EXPECT_FALSE(reopened.can_undo());
 }
 
+TEST(SceneProjectAuthoringSession, FirstSceneSaveKeepsFolderAndPayloadHistory) {
+    test::TestDirectory scratch;
+    for (bool const elsewhere : {false, true}) {
+        SCOPED_TRACE(elsewhere);
+        Fixture                 fixture(scratch.path());
+        ProjectAuthoringSession session;
+        session.reset(std::make_unique<NativeProject>(fixture.project));
+        auto const folder = session.project()->startup_scene().parent_path();
+        auto const target = folder.parent_path() / L"Campus";
+        auto const original = folder / L"Annex.tscene";
+        auto const moved = target / original.filename();
+        auto const saved = elsewhere ? folder.parent_path() / L"Lighting/Day.tscene" : moved;
+        auto const id = session.add_scene(create_default_scene(), "Annex", original);
+        auto const before = session.find_scene(id)->document->record_at(0).name;
+        rename_camera(session, id, "After edit");
+        session.relocate_content(folder, target);
+        auto const move = session.preview_restore(HistoryDirection::Undo).action;
+        if (elsewhere) {
+            // A new destination cannot silently destroy a pending Redo.
+            ASSERT_TRUE(session.restore(HistoryDirection::Undo, level(id)).relocation);
+            EXPECT_THROW(session.save_scene_as(id, saved), std::invalid_argument);
+            EXPECT_EQ(session.preview_restore(HistoryDirection::Redo).action, move);
+            EXPECT_EQ(session.find_scene(id)->path, original);
+            EXPECT_TRUE(session.dirty(level(id)));
+            EXPECT_EQ(session.project()->asset_store().find(id), nullptr);
+            ASSERT_TRUE(session.restore(HistoryDirection::Redo, level(id)).relocation);
+        }
+        ASSERT_EQ(session.save_scene_as(id, saved), id);
+        EXPECT_FALSE(session.dirty());
+        if (elsewhere) {
+            // Moving out of the folder is a distinct change of location.
+            ASSERT_TRUE(session.restore(HistoryDirection::Undo, level(id)).relocation);
+            EXPECT_EQ(session.find_scene(id)->path, moved);
+        }
+        EXPECT_EQ(session.preview_restore(HistoryDirection::Undo).action, move);
+        ASSERT_TRUE(session.restore(HistoryDirection::Undo, level(id)).relocation);
+        EXPECT_EQ(session.find_scene(id)->path, original);
+        session.restore(HistoryDirection::Undo, level(id));
+        EXPECT_EQ(session.find_scene(id)->document->record_at(0).name, before);
+        // Saving the old camera must not send the Scene back to Campus.
+        EXPECT_EQ(session.database()->find(id)->folder, session.project()->asset_store().asset_folder(folder));
+        session.save_all();
+        EXPECT_EQ(NativeProject(fixture.project).read_scene(original).id, id);
+        session.restore(HistoryDirection::Redo, level(id));
+        session.restore(HistoryDirection::Redo, level(id));
+        if (elsewhere) {
+            session.restore(HistoryDirection::Redo, level(id));
+        }
+        session.save_all();
+        auto const reopened = NativeProject(fixture.project).read_scene(saved);
+        EXPECT_EQ(reopened.id, id);
+        EXPECT_EQ(reopened.get<assets::SceneAsset>()->graph.record_at(0).name, "After edit");
+    }
+}
+
 TEST(SceneProjectAuthoringSession, MoveDirtyFolderRejectsOccupiedUndoAndKeepsEarlierEdits) {
     test::TestDirectory     scratch;
     Fixture                 fixture(scratch.path());
@@ -1324,6 +1379,18 @@ TEST(SceneProjectAuthoringSession, RestoreFolderAndLaterDraftInDependencyOrder) 
     ProjectAuthoringSession reopened;
     reopened.reset(std::make_unique<NativeProject>(fixture.project));
     EXPECT_EQ(reopened.open_scene(scene), annex);
+
+    // Undo now removes the draft but the saved Annex still occupies Campus.
+    // The preview should identify the blocker before the writer is requested.
+    session.restore(HistoryDirection::Undo, level(annex));
+    auto const blocked = session.preview_restore(HistoryDirection::Undo, first);
+    EXPECT_TRUE(blocked.conflict.contains("Annex"));
+    EXPECT_FALSE(session.can_restore(HistoryDirection::Undo, first));
+    EXPECT_FALSE(session.restore(HistoryDirection::Undo, first).catalog_changed);
+    EXPECT_EQ(NativeProject(fixture.project).read_scene(scene).id, annex);
+    session.save_all();
+    ASSERT_TRUE(session.restore(HistoryDirection::Undo, first).catalog_changed);
+    EXPECT_EQ(NativeProject(fixture.project).startup_scene().parent_path(), folder);
 }
 
 TEST(SceneProjectAuthoringSession, SourceRenameTracksIdentityAcrossUndoAndRedo) {
