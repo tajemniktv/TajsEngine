@@ -1,4 +1,5 @@
 #pragma once
+#include <concepts>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -29,34 +30,37 @@ struct HostTasks {
 [[nodiscard]] bool try_schedule(Priority priority, std::move_only_function<void() noexcept> work);
 void parallel_invoke(unsigned count, std::function<void()> const& work);
 
-template <class F> auto async(Priority priority, F work) {
-    using Result = std::invoke_result_t<F>;
+namespace detail {
+void schedule_or_throw(Priority priority, std::move_only_function<void() noexcept> work);
+}
+
+// Invoke once as an lvalue. Results must remain valid without the callable.
+// Readiness releases the executing callable even on failure. Dropping the
+// future neither joins nor cancels. Drain any borrowed state before teardown.
+template <class F>
+    requires std::invocable<F&> && (!std::is_reference_v<std::invoke_result_t<F&>>)
+[[nodiscard]] auto async(Priority priority, F work) {
+    using Result = std::invoke_result_t<F&>;
     std::promise<Result> promise;
     auto                 result = promise.get_future();
     std::optional<F>     callable(std::move(work));
     // Destroy captured inputs before waking anyone waiting on the future.
-    if (!try_schedule(priority, [promise = std::move(promise), callable = std::move(callable)]() mutable noexcept {
-            try {
-                if constexpr (std::is_void_v<Result>) {
-                    (*callable)();
-                    callable.reset();
-                    promise.set_value();
-                } else if constexpr (std::is_lvalue_reference_v<Result>) {
-                    Result value = (*callable)();
-                    callable.reset();
-                    promise.set_value(value);
-                } else {
-                    Result value = (*callable)();
-                    callable.reset();
-                    promise.set_value(std::move(value));
-                }
-            } catch (...) {
+    detail::schedule_or_throw(priority, [promise = std::move(promise), callable = std::move(callable)]() mutable noexcept {
+        try {
+            if constexpr (std::is_void_v<Result>) {
+                std::invoke(*callable);
                 callable.reset();
-                promise.set_exception(std::current_exception());
+                promise.set_value();
+            } else {
+                Result value = std::invoke(*callable);
+                callable.reset();
+                promise.set_value(std::move(value));
             }
-        })) {
-        throw std::runtime_error("Engine task queue full");
-    }
+        } catch (...) {
+            callable.reset();
+            promise.set_exception(std::current_exception());
+        }
+    });
     return result;
 }
 }

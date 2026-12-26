@@ -150,24 +150,75 @@ TEST(CoreFrameWorker, NestedFileJobsPublishAfterJoinAndForwardFailure) {
     }
 }
 
-TEST(CoreFrameWorker, AsyncReleasesCapturesBeforeSignalingFuture) {
-    using namespace tajs::core;
-    for (int trial = 0; trial < 32; ++trial) {
-        auto       input = std::make_shared<int>(trial);
-        auto const observed = std::weak_ptr(input);
-        auto       value = async(Priority::Interactive, [captured = std::move(input)] { return *captured + 1; });
-        EXPECT_EQ(value.get(), trial + 1);
-        EXPECT_TRUE(observed.expired());
+namespace {
+template <class T>
+concept AsyncResult = requires(T (*work)()) { tajs::core::async(tajs::core::Priority::Interactive, work); };
+static_assert(AsyncResult<void> && AsyncResult<int> && AsyncResult<std::unique_ptr<int>>);
+static_assert(!AsyncResult<int&> && !AsyncResult<int const&> && !AsyncResult<int&&>);
 
-        auto       failing_input = std::make_shared<int>(trial);
-        auto const failing_observed = std::weak_ptr(failing_input);
-        auto       failing = async(Priority::Background, [captured = std::move(failing_input)]() -> int {
-            if (*captured >= 0)
-                throw std::runtime_error("boom");
-            return 0;
-        });
-        EXPECT_THROW(failing.get(), std::runtime_error);
-        EXPECT_TRUE(failing_observed.expired());
+struct CaptureGate {
+    std::promise<void>       entered;
+    std::shared_future<void> release;
+    ~CaptureGate() {
+        entered.set_value();
+        if (tajs::core::on_task_worker())
+            release.wait();
+    }
+};
+
+template <class Work> auto check_release(Work work) {
+    std::promise<void> release;
+    auto               gate = std::make_unique<CaptureGate>();
+    gate->release = release.get_future().share();
+    auto entered = gate->entered.get_future();
+    auto result = tajs::core::async(tajs::core::Priority::Interactive, [gate = std::move(gate), work] { return work(); });
+    // The executing capture is still alive inside its destructor.
+    EXPECT_EQ(entered.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(result.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+    release.set_value();
+    return result;
+}
+}
+
+TEST(CoreFrameWorker, AsyncReleasesCapturesBeforeSignalingFuture) {
+    struct Qualified {
+        double operator()() & { return 3.75; }
+        int operator()() && { return 9; }
+    };
+    auto qualified = tajs::core::async(tajs::core::Priority::Interactive, Qualified{});
+    static_assert(std::same_as<decltype(qualified), std::future<double>>);
+    EXPECT_DOUBLE_EQ(qualified.get(), 3.75);
+    EXPECT_EQ(check_release([] { return 42; }).get(), 42);
+    auto value = check_release([] { return std::make_unique<int>(17); }).get();
+    ASSERT_NE(value, nullptr);
+    EXPECT_EQ(*value, 17);
+    EXPECT_NO_THROW(check_release([] {}).get());
+    auto failure = check_release([]() -> int { throw std::logic_error("boom"); });
+    EXPECT_THROW(failure.get(), std::logic_error);
+}
+
+TEST(CoreFrameWorker, ShutdownDrainsAbandonedWorkAndRejectsLateSubmissions) {
+    if (tajs::test::execute_in_fresh_process())
+        return;
+    using namespace tajs::core;
+    std::promise<void> release;
+    std::atomic_bool   finished{};
+    auto               abandoned = async(Priority::Background, [gate = release.get_future(), &finished] {
+        gate.wait();
+        finished = true;
+    });
+    abandoned = {};
+    EXPECT_FALSE(finished.load());
+    release.set_value();
+    drain_tasks();
+    EXPECT_TRUE(finished.load());
+    EXPECT_EQ(task_stats().outstanding, 0U);
+    EXPECT_FALSE(try_schedule(Priority::Simulation, []() noexcept {}));
+    try {
+        static_cast<void>(async(Priority::Interactive, [] {}));
+        FAIL() << "Accepted work after shutdown";
+    } catch (std::runtime_error const& error) {
+        EXPECT_STREQ(error.what(), "Engine task scheduler stopped");
     }
 }
 
@@ -181,6 +232,16 @@ TEST(CoreFrameWorker, SaturationRejectsBackgroundWithoutBlockingSimulationAdmiss
         if (!try_schedule(Priority::Background, [gate]() noexcept { gate.wait(); }))
             break;
     }
+    auto input = std::make_shared<int>(17);
+    auto observed = std::weak_ptr(input);
+    auto ran = std::make_shared<std::atomic_bool>(false);
+    try {
+        static_cast<void>(async(Priority::Background, [input = std::move(input), ran] { *ran = true; }));
+        ADD_FAILURE() << "Accepted work on a saturated queue";
+    } catch (std::runtime_error const& error) {
+        EXPECT_STREQ(error.what(), "Engine task queue full");
+    }
+    EXPECT_TRUE(observed.expired());
     auto urgent = async(Priority::Simulation, [] { return current_priority(); });
     auto interactive = async(Priority::Interactive, [] { return current_priority(); });
     auto simulation_status = urgent.wait_for(std::chrono::seconds(2));
@@ -200,6 +261,7 @@ TEST(CoreFrameWorker, SaturationRejectsBackgroundWithoutBlockingSimulationAdmiss
     while (task_stats().outstanding && std::chrono::steady_clock::now() < until)
         std::this_thread::yield();
     EXPECT_EQ(task_stats().outstanding, 0U);
+    EXPECT_FALSE(ran->load());
 }
 
 // DESIGN.md, Progress under pressure. Release one interactive job at a

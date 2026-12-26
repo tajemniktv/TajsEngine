@@ -61,8 +61,13 @@ budget. When no helper is available the worker runs the range itself.
 External owners participate and join claimed invocations. Queued helpers
 that arrive after completion cannot access borrowed data.
 
-Use owned inputs and poll futures on the owner. Future destruction does not
-join. Explicitly drain operations borrowing owner state before destruction.
+Use owned inputs and poll futures on the owner. `core::async` invokes the
+callable as an lvalue and accepts only values or void. Returned data must
+remain valid after the callable is destroyed, including any views or pointers.
+The executing callable is destroyed before readiness on success and failure.
+This guarantee does not extend to separate packaged tasks or scheduler
+bookkeeping. Dropping the future neither cancels nor joins the task.
+Explicitly drain operations borrowing owner state before destruction.
 A worker can join nested ranges through `parallel_invoke`, which participates
 in execution. Avoid blocking a worker on another root future. Producers own
 cancellation tokens, byte limits and the decision to retry a rejected request.

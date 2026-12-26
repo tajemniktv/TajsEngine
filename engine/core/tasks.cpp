@@ -109,13 +109,14 @@ class Scheduler {
     }
 
 public:
-    bool submit(Priority priority, std::move_only_function<void() noexcept> work) {
+    enum class Admission { Accepted, Full, Stopped };
+    Admission submit(Priority priority, std::move_only_function<void() noexcept> work) {
         constexpr std::array limits{4096U, 512U, 384U};
         {
             std::scoped_lock lock(mutex_);
             if (stopping_ || outstanding_ >= limits[index(priority)]) {
                 ++rejected_;
-                return false;
+                return stopping_ ? Admission::Stopped : Admission::Full;
             }
             if (!dispatcher_.joinable())
                 dispatcher_ = std::jthread([this] { run(); });
@@ -137,7 +138,7 @@ public:
             ++outstanding_;
         }
         wake_.notify_one();
-        return true;
+        return Admission::Accepted;
     }
     unsigned reserve(unsigned count) {
         std::scoped_lock lock(mutex_);
@@ -194,7 +195,13 @@ Priority current_priority() noexcept { return executing; }
 TaskStats task_stats() noexcept { return scheduler().stats(); }
 
 bool try_schedule(Priority priority, std::move_only_function<void() noexcept> work) {
-    return scheduler().submit(priority, std::move(work));
+    return scheduler().submit(priority, std::move(work)) == Scheduler::Admission::Accepted;
+}
+
+void detail::schedule_or_throw(Priority priority, std::move_only_function<void() noexcept> work) {
+    auto const admission = scheduler().submit(priority, std::move(work));
+    if (admission != Scheduler::Admission::Accepted)
+        throw std::runtime_error(admission == Scheduler::Admission::Stopped ? "Engine task scheduler stopped" : "Engine task queue full");
 }
 
 void parallel_invoke(unsigned count, std::function<void()> const& work) {

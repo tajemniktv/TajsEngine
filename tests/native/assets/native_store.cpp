@@ -533,13 +533,14 @@ TEST(AssetsNativeTransactions, RangeLifetimeAndCompaction) {
         std::vector<std::uint8_t> decoded(data.size());
         ASSERT_TRUE(stream->read(reinterpret_cast<char*>(decoded.data()), decoded.size()));
         EXPECT_EQ(decoded, data);
-        auto future = reader.range_async(hash, 65531, 65547);
-        EXPECT_EQ(future.get(), std::vector<std::uint8_t>(data.begin() + 65531, data.begin() + 131078));
         EXPECT_THROW(reader.range(hash, UINT64_MAX, 1), std::out_of_range);
         EXPECT_THROW(reader.range(hash, data.size() - 1, 2), std::out_of_range);
         EXPECT_EQ(reader.read(hash), data);
         expect_failure([&] { storage::compact_catalog(file); }, "Cannot acquire project storage lease");
     }
+    // No original reader remains to mask a worker retaining the storage lease.
+    auto future = storage::ObjectReader(file).range_async(hash, 65531, 65547);
+    EXPECT_EQ(future.get(), std::vector<std::uint8_t>(data.begin() + 65531, data.begin() + 131078));
     storage::compact_catalog(file);
     storage::ObjectReader reader(file);
     EXPECT_THROW(reader.read(hash), std::runtime_error);
