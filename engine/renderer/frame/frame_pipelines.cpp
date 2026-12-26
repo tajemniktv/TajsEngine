@@ -317,7 +317,7 @@ FramePipelineWorker::~FramePipelineWorker() {
         worker_.wait();
 }
 
-void FramePipelineWorker::enqueue(std::stop_token cancel, std::move_only_function<void()> task) {
+void FramePipelineWorker::enqueue(std::stop_token cancel, std::move_only_function<void() noexcept> task) {
     std::scoped_lock lock(mutex_);
     std::erase_if(queue_, [](Job const& job) { return job.cancel.stop_requested(); });
     queue_.push_back({std::move(cancel), std::move(task)});

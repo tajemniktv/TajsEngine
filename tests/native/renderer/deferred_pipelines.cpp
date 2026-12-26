@@ -26,6 +26,29 @@ renderer::PipelinePreparation wait_for_pipeline(renderer::Renderer& view, scene:
 }
 } // namespace
 
+TEST(RendererDeferredPipelinesCpu, DestructionDiscardsQueuedWorkAndJoinsActiveWork) {
+    auto               worker = std::make_unique<renderer::FramePipelineWorker>();
+    std::promise<void> entered, release;
+    auto               active = entered.get_future();
+    worker->enqueue({}, [gate = release.get_future(), entered = std::move(entered)]() mutable noexcept {
+        entered.set_value();
+        gate.wait();
+    });
+    ASSERT_EQ(active.wait_for(5s), std::future_status::ready);
+    std::promise<void> queued;
+    auto               discarded = queued.get_future();
+    worker->enqueue({}, [signal = std::move(queued)]() mutable noexcept { signal.set_value(); });
+    auto shutdown = std::async(std::launch::async, [owner = std::move(worker)]() mutable { owner.reset(); });
+    // Broken promise proves the queue was cleared while the active job still held the worker.
+    auto const status = discarded.wait_for(5s);
+    auto const joining = shutdown.wait_for(0s);
+    release.set_value();
+    shutdown.get();
+    ASSERT_EQ(status, std::future_status::ready);
+    EXPECT_THROW(discarded.get(), std::future_error);
+    EXPECT_EQ(joining, std::future_status::timeout);
+}
+
 TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     test::TestDirectory const directory;
     auto const                shaders = test::shader_assets();
@@ -47,7 +70,7 @@ TEST(RendererDeferredPipelinesGpu, SwitchCancelAndRetry) {
     std::promise<void> release;
     // Keep pipeline work queued through the Pending assertions. On failure,
     // destroying the promise wakes the worker before its owning locals unwind.
-    worker->enqueue({}, [blocked = release.get_future()] { blocked.wait(); });
+    worker->enqueue({}, [blocked = release.get_future()]() noexcept { blocked.wait(); });
     renderer::FrameOptions const material{.output = renderer::Output::BaseColor, .gpu_frustum_culling = false};
     renderer::FrameOptions const lighting{.gpu_frustum_culling = false, .gpu_shadow_culling = false};
     EXPECT_EQ(original->poll_pipelines(camera, material).state, PipelineState::Pending);

@@ -223,7 +223,7 @@ TEST(RendererPrimitiveTopologyGpu, ReusePreparedViewsAndAddTopologiesOnDemand) {
 
     // Block new jobs so readiness proves reuse, independent of driver speed.
     std::promise<void> release;
-    worker->enqueue({}, [blocked = release.get_future()] { blocked.wait(); });
+    worker->enqueue({}, [blocked = release.get_future()]() noexcept { blocked.wait(); });
     renderer::Renderer play(device, shaders, resources);
     play.resize(width, height);
     test::publish(play, world, true);

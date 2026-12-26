@@ -33,12 +33,12 @@ class FramePipelineWorker {
 public:
     FramePipelineWorker();
     ~FramePipelineWorker();
-    void enqueue(std::stop_token cancel, std::move_only_function<void()> task);
+    void enqueue(std::stop_token cancel, std::move_only_function<void() noexcept> task);
 
 private:
     struct Job {
-        std::stop_token                 cancel;
-        std::move_only_function<void()> run;
+        std::stop_token                          cancel;
+        std::move_only_function<void() noexcept> run;
     };
     void run();
 
@@ -76,7 +76,8 @@ public:
                 auto                          token = cancel_.get_token();
                 std::packaged_task<Product()> task([build = std::move(build), token]() mutable { return build(token); });
                 pending_ = task.get_future();
-                worker->enqueue(token, std::move(task));
+                // The packaged task reports build failures through pending_.
+                worker->enqueue(token, [task = std::move(task)]() mutable noexcept { task(); });
             }
             if (!wait && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 return {State::Pending, operation};
