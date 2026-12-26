@@ -381,6 +381,8 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return level && pipeline_failed;
         case Action::CancelCapture:
             return capture_pending;
+        case Action::CompareRenderers:
+            return level && !simulating && play.expired();
         case Action::PlayScene:
         case Action::PlaySceneWalking:
         case Action::PlaySceneWithoutPlayer:
@@ -503,6 +505,7 @@ void Workspace::State::send(Event event) {
         case Action::OpenFile:
         case Action::ImportAssets:
         case Action::ProjectHistory:
+        case Action::CompareRenderers:
         case Action::UndoProject:
         case Action::RedoProject:
         case Action::Undo:
@@ -1273,8 +1276,8 @@ void Workspace::State::build_viewport(Item& root) {
 
     auto const bottom_row = v.bottom() - inset - band - (pipeline_status.empty() ? 0.F : band + gap);
     auto&      bottom = group("viewport.footer", {footer_left, bottom_row, controls_width, band}, L"Viewport actions");
-    icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CaptureMenu, Icon::Camera, L"Capture PNG",
-                L"Save a snapshot or export a converged PNG");
+    icon_button(bottom, {.x = 3.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::CaptureMenu, Icon::Camera, L"Capture",
+                L"Save a snapshot, export a converged PNG or compare renderers");
     icon_button(bottom, {.x = 36.0F, .y = 3.0F, .width = 33.0F, .height = 29.0F}, Action::FrameSelection, Icon::Frame, L"Frame selection",
                 L"Frame selection", selection >= 0);
     if (play_width > 0.F) {
@@ -2575,7 +2578,7 @@ void Workspace::restore_layout(WorkspacePreferences preferences) {
 }
 WorkspacePreferences const& Workspace::layout_preferences() const { return state_->layout; }
 
-void Workspace::show_capture_menu(bool exporting) {
+void Workspace::show_capture_menu(bool exporting, bool comparing, bool has_result) {
     auto&       s = *state_;
     auto const* anchor = s.tree.find(action_id(Action::CaptureMenu));
     if (!anchor) {
@@ -2589,6 +2592,17 @@ void Workspace::show_capture_menu(bool exporting) {
          .label = command_menu_label(Action::CaptureConverged, s.keybindings),
          .choose = [&s] { s.send({.action = Action::CaptureConverged}); },
          .enabled = !exporting},
+        {.id = "viewport.capture.compare",
+         .label = comparing ? L"Comparing…" : command_menu_label(Action::CompareRenderers, s.keybindings),
+         .choose = [&s] { s.send({.action = Action::CompareRenderers}); },
+         .enabled = !comparing && s.command_available(Action::CompareRenderers)},
+        {.id = "viewport.capture.open",
+         .label = L"Open last comparison",
+         .choose = [&s] { s.send({.action = Action::OpenComparison}); },
+         .enabled = has_result},
+        {.id = "viewport.capture.folder",
+         .label = L"Show experiments folder",
+         .choose = [&s] { s.send({.action = Action::OpenExperiments}); }},
     };
     if (exporting) {
         items.push_back({.id = "viewport.capture.cancel", .label = L"Cancel Converged Export", .choose = [&s] {

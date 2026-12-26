@@ -23,7 +23,7 @@
 #include <utility>
 
 namespace tajs::capture {
-static scene::Camera frame_bounds(scene::RenderWorldSnapshot const& world) {
+scene::Camera frame_bounds(scene::RenderWorldSnapshot const& world) {
     using namespace scene;
     using namespace DirectX;
     auto const minimum = XMLoadFloat3(&world.bounds.min);
@@ -342,17 +342,24 @@ RouteSample draw_route_frame(graphics::Device& device, Renderer& renderer, scene
             .geometry_intervals = completed->geometry_intervals};
 }
 
-FrameReport capture_frame(graphics::Device& device, Renderer& renderer, const scene::Camera& camera, scene::EntityId camera_entity,
-                          FrameOptions frame, const std::filesystem::path& stem, const CaptureOptions& options) {
+} // namespace
+
+FrameReport capture_frame(graphics::Device& device, renderer::Renderer& renderer, const scene::Camera& camera,
+                          scene::EntityId camera_entity, renderer::FrameOptions frame, const std::filesystem::path& stem,
+                          const CaptureOptions& options) {
+    using namespace renderer;
+    unsigned                   draws = 0;
     const bool                 reference = frame_uses_path_transport(frame);
     auto const                 requested_rate = frame.reference_samples_per_frame;
     std::optional<RouteSample> sample;
     if (!options.camera_route.empty()) {
         sample = draw_route_frame(device, renderer, camera, frame);
+        ++draws;
     } else {
         CaptureRefinement refinement(frame);
         do {
             renderer.draw(camera, refinement.options());
+            ++draws;
             if (options.viewport_outputs && !renderer.frame_plan().available())
                 break;
         } while (!refinement.complete(renderer));
@@ -370,6 +377,7 @@ FrameReport capture_frame(graphics::Device& device, Renderer& renderer, const sc
         .route_sample = sample,
         .pages = renderer.mesh_lods().paging,
         .material_mips = renderer.material_mips(),
+        .completed_draws = draws,
     };
     if (auto const completed = renderer.latest_completed_frame();
         completed && completed->frame_id == renderer.last_recorded_frame_id() && completed->status == diagnostics::Status::Valid) {
@@ -427,9 +435,8 @@ FrameReport capture_frame(graphics::Device& device, Renderer& renderer, const sc
     }
     return report;
 }
-} // namespace
-
 CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress) {
+    using namespace renderer;
     if (options.input.empty() || options.capture_directory.empty() || options.width == 0 || options.height == 0) {
         throw std::invalid_argument("Capture requires an input, a directory, and nonzero dimensions.");
     }

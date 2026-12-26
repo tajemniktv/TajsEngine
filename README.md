@@ -90,8 +90,11 @@ in **Shadows**. Rays use software traversal on the GPU. Hardware ray tracing
 is unavailable. Change primary visibility separately in **Geometry**.
 Use **Path Reference** to set its own sampling limits and seed. Diagnostics shows the
 active providers, geometry still building, and any meshes using a binary fallback.
-The [capture recipe](docs/DEVELOPMENT.md#capture-and-compare) renders Cornell
-without opening the editor.
+
+Choose **Capture → Compare renderers** in an Edit viewport. Try raster and
+software rays on the same unsaved Scene, then use **Open last comparison** to
+inspect a pixel on both images. You can [replay the comparison](docs/DEVELOPMENT.md#compare-renderers)
+after the Scene changes, even without the original project.
 
 ## Play a Scene
 

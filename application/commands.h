@@ -20,6 +20,7 @@ int run_gltf_render_probe(int argc, wchar_t** argv);
 int run_ecs_benchmark(int argc, wchar_t** argv);
 std::optional<int> run_project_query(Options const& options, int argc);
 bool run_project_command(Options const& options);
+void run_experiment_command(Options const& options);
 std::filesystem::path executable_path();
 std::filesystem::path runtime_assets();
 } // namespace tajs::application

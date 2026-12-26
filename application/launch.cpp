@@ -85,7 +85,7 @@ int run_application(int const argc, wchar_t** argv) {
 
         assets::initialize_derived_data_preferences();
         scripted = !options.ui_script.empty();
-        if (run_project_command(options))
+        if (options.experiment == Options::ExperimentMode::None && run_project_command(options))
             return 0;
         if (capture.capture_directory.empty() && !capture.gpu_frustum_culling) {
             throw std::runtime_error("--no-gpu-culling is for offscreen captures. Use Project settings in the editor.");
@@ -141,6 +141,8 @@ int run_application(int const argc, wchar_t** argv) {
                 [&capture] { launch_ui_gallery(capture.validation); },
                 startup ? editor::StartupProgress{[&startup](editor::StartupStage stage) { startup->update(stage); }}
                         : editor::StartupProgress{});
+        } else if (options.experiment != Options::ExperimentMode::None) {
+            run_experiment_command(options);
         } else {
             auto const report = tajs::capture::capture_batch(capture, assets, &std::wcout);
             if (!capture.report_path.empty()) {

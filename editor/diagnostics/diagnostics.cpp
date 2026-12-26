@@ -4,6 +4,7 @@
 #include "editor/diagnostics/retained_history.h"
 
 #include "tajs_build_identity.h"
+#include "engine/graphics/diagnostics/adapter_identity.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/core/document_json.h"
 #include "editor/scene_tools.h"
@@ -70,29 +71,6 @@ std::vector<DiagnosticsCapture> capture_catalog(std::filesystem::path const& roo
     append(root.parent_path() / "failures", true);
     std::ranges::sort(captures, std::greater{}, &DiagnosticsCapture::name);
     return captures;
-}
-
-std::map<std::string, std::string, std::less<>> native_adapter_identity(LUID luid) {
-    Microsoft::WRL::ComPtr<IDXGIFactory4>           factory;
-    Microsoft::WRL::ComPtr<IDXGIAdapter1>           adapter;
-    std::map<std::string, std::string, std::less<>> result;
-    result["device"] = std::format("{:08x}:{:08x}", static_cast<unsigned>(luid.HighPart), luid.LowPart);
-    result["driver"] = "unavailable";
-    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) {
-        return result;
-    }
-    DXGI_ADAPTER_DESC1 description{};
-    if (SUCCEEDED(adapter->GetDesc1(&description))) {
-        result["device"] = std::format("{};vendor={:04x};device={:04x};subsystem={:08x};revision={}", utf8(description.Description),
-                                       description.VendorId, description.DeviceId, description.SubSysId, description.Revision);
-    }
-    LARGE_INTEGER version{};
-    if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version))) {
-        auto const value = static_cast<std::uint64_t>(version.QuadPart);
-        result["driver"] =
-            std::format("{}.{}.{}.{}", (value >> 48U) & 0xffffU, (value >> 32U) & 0xffffU, (value >> 16U) & 0xffffU, value & 0xffffU);
-    }
-    return result;
 }
 
 std::string camera_text(scene::Camera const& camera) {
@@ -197,7 +175,7 @@ void finalize_render_manifest(diagnostics::CaptureManifest& manifest, diagnostic
     manifest.metadata["completed_workload"] = "Exact captured Scene tuples and window; one population, all immutable packets retained";
     manifest.metadata["completed_history_capacity"] = "512";
     auto const identity =
-        native_adapter_identity(LUID{.LowPart = last->adapter_luid_low, .HighPart = static_cast<LONG>(last->adapter_luid_high)});
+        graphics::adapter_identity(LUID{.LowPart = last->adapter_luid_low, .HighPart = static_cast<LONG>(last->adapter_luid_high)});
     for (auto const& [key, value] : identity)
         manifest.metadata[key] = value;
 }
@@ -252,7 +230,7 @@ EditorDiagnostics::EditorDiagnostics(graphics::Device& device, std::filesystem::
     view_->follow_viewport = true;
     view_->command = [this](DiagnosticsAction requested) { action(requested); };
     auto const adapter = device.native().GetAdapterLuid();
-    auto const identity = native_adapter_identity(adapter);
+    auto const identity = graphics::adapter_identity(adapter);
     view_->shader_stats = load_shader_stats(shaders_, identity.at("device"));
     view_->device = {{"Adapter LUID", std::format("{:08x}:{:08x}", static_cast<unsigned>(adapter.HighPart), adapter.LowPart)},
                      {"Native device", identity.at("device")},
@@ -573,7 +551,7 @@ diagnostics::CaptureManifest EditorDiagnostics::manifest() const {
     }
     result.metadata["project_generation"] = std::to_string(generation_);
     result.metadata["adapter_luid"] = view_->device.front().second;
-    auto const identity = native_adapter_identity(device_.native().GetAdapterLuid());
+    auto const identity = graphics::adapter_identity(device_.native().GetAdapterLuid());
     result.metadata["device"] = identity.at("device");
     result.metadata["driver"] = identity.at("driver");
     result.workload["scene"] = project_.empty() ? "unsaved" : path_text(project_);

@@ -1,6 +1,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/core/log.h"
 #include "engine/core/diagnostics/diagnostics.h"
+#include "engine/graphics/diagnostics/adapter_identity.h"
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/diagnostics/resource_events.h"
 #include "engine/graphics/resources/resource.h"
@@ -212,6 +213,31 @@ Device::Device(ValidationMode const validation) {
         core::log_format(core::LogLevel::Info, "d3d12", "Adapter vendor 0x{:04X}, device 0x{:04X}, {} MiB dedicated video memory",
                          description.VendorId, description.DeviceId, description.DedicatedVideoMemory / mib);
     }
+}
+
+std::map<std::string, std::string, std::less<>> adapter_identity(LUID luid) {
+    Microsoft::WRL::ComPtr<IDXGIFactory4>           factory;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1>           adapter;
+    std::map<std::string, std::string, std::less<>> result;
+    result["device"] = std::format("{:08x}:{:08x}", static_cast<unsigned>(luid.HighPart), luid.LowPart);
+    result["driver"] = "unavailable";
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) {
+        return result;
+    }
+    DXGI_ADAPTER_DESC1 description{};
+    char               name[sizeof(description.Description) * 2]{};
+    if (SUCCEEDED(adapter->GetDesc1(&description)) &&
+        WideCharToMultiByte(CP_UTF8, 0, description.Description, -1, name, sizeof(name), nullptr, nullptr) > 0) {
+        result["device"] = std::format("{};vendor={:04x};device={:04x};subsystem={:08x};revision={}", name, description.VendorId,
+                                       description.DeviceId, description.SubSysId, description.Revision);
+    }
+    LARGE_INTEGER version{};
+    if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version))) {
+        auto const value = static_cast<std::uint64_t>(version.QuadPart);
+        result["driver"] =
+            std::format("{}.{}.{}.{}", (value >> 48U) & 0xffffU, (value >> 32U) & 0xffffU, (value >> 16U) & 0xffffU, value & 0xffffU);
+    }
+    return result;
 }
 
 Device::~Device() {

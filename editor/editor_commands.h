@@ -73,6 +73,9 @@ enum class Action : unsigned {
     RedoProject,
     ProjectHistory,
     PlaySceneWithoutPlayer,
+    CompareRenderers,
+    OpenComparison,
+    OpenExperiments,
 };
 
 constexpr bool history_command(Action action) {

@@ -17,6 +17,10 @@
 #include <string_view>
 #include <vector>
 
+namespace tajs::renderer {
+class Renderer;
+}
+
 namespace tajs::capture {
 
 struct CaptureOptions {
@@ -95,6 +99,7 @@ struct FrameReport {
     renderer::MaterialMipStats                    material_mips{};
     renderer::RayAtlasUpdateStats                 ray_atlas_update{};
     renderer::RayAtlasUpdateStats                 ray_pose_atlas_update{};
+    unsigned                                      completed_draws = 0;
 };
 
 struct SceneReport {
@@ -119,6 +124,11 @@ struct CaptureReport {
 };
 
 [[nodiscard]] std::vector<renderer::FrameOptions> capture_frames(CaptureOptions const& options, scene::RenderSettings const& settings);
+// The caller publishes the World once for the complete set and owns the
+// renderer through convergence, readback and the last use of its resources.
+FrameReport capture_frame(graphics::Device& device, renderer::Renderer& renderer, scene::Camera const& camera,
+                          scene::EntityId camera_entity, renderer::FrameOptions frame, std::filesystem::path const& stem,
+                          CaptureOptions const& options);
 CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress = nullptr);
 void write_capture_report(std::ostream& out, const CaptureReport& report);
 

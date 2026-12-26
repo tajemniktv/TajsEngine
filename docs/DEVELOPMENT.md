@@ -497,6 +497,62 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 
 ## Capture and compare
 
+### Compare renderers
+
+In an Edit viewport choose **Capture → Compare renderers**. The dialog
+freezes the current Scene, including unsaved edits and preview time.
+Choose primary visibility and shadows independently for A and B. Lighting,
+linear depth and surface IDs are always included. Add base color, normals,
+UV0, emission or the current light slot's shadow visibility. **Capture both**
+starts a background job. You can keep editing while it runs.
+
+Choose **Capture → Open last comparison** when the job finishes. Switch
+between side by side, wipe and difference. The report opens on the largest
+numeric difference or the first different ID. For arbitrary pixels in a
+local report, choose **Load raw files** and select the pair named below
+the images. You can select all the run's PFM and U64 files at once. The
+viewer verifies the bytes before displaying samples. Click either image
+and use the arrow keys to step between pixels.
+
+**Capture → Show experiments folder** opens the local bundles beside
+`settings.ini`. Keep the whole bundle. It may contain unsaved content and
+source archives. Its `experiment.json` describes the frozen inputs under
+`inputs/`. The initial Run is in `first/`. Open any Run's `index.html`
+for the viewer, `run.json` for actual providers, fallbacks and timings, and
+`A-capture.json` or `B-capture.json` for the detailed renderer report.
+
+For a saved Scene or the startup Scene of a project, use the same path
+headlessly. This example uses the staged Development fixture.
+
+```powershell
+$bundle = Join-Path '.codex/temp' ([guid]::NewGuid().ToString())
+$scene = '.\cmake-build-clang-development\tests\rendering\Content\Levels\Cornell.tscene'
+& $exe --experiment --open $scene --size 640x360 --capture-dir $bundle `
+    --primary-visibility raster --compare-primary-visibility software_ray `
+    --technique hard --compare-technique hard --output normals --output uv0
+& $exe --replay-experiment $bundle --capture-dir (Join-Path $bundle 'second')
+```
+
+Replace `$bundle` in the replay command with an editor bundle to reproduce
+its working state. Choose a new destination for every Run. Add `--validate`
+to request graphics validation. Review `condition_changes` for a changed
+executable, shaders, device, driver or validation state. A missing original
+Run is reported. Missing or altered frozen inputs stop replay.
+
+With no variant flags, A uses the Scene's settings and B switches primary
+visibility. Setting only `--compare-technique` keeps the same primary
+visibility. Shadow choices are `hard`, `filtered`, `soft`, `ray` and `off`.
+Repeat `--output` once per diagnostic. Use `--debug-light SLOT` with
+`--output shadow-visibility`. To change the initial framing use
+`--capture-camera ID` or `--capture-camera bounds`.
+
+The [matched capture rules](ARCHITECTURE.md#matched-edit-captures) fix the
+sampling, geometry and histories. Wall time includes readbacks and encoding.
+GPU time describes the final draw only. For performance claims use the
+[benchmark procedure](#publish-a-matched-comparison).
+
+### Capture fixtures
+
 Use the checked-in [rendering fixtures](../tests/fixtures/rendering/)
 so local Lab edits cannot change the input. With `$exe` from
 [Choose a build](#choose-a-build), run the [fixture checks](../tools/validation/rendering_fixtures.py)

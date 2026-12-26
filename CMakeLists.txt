@@ -48,7 +48,11 @@ add_subdirectory(engine)
 add_library(tajs_capture STATIC
     tools/capture/capture.cpp
     tools/capture/capture_report.cpp
+    tools/capture/experiment.cpp
+    tools/capture/experiment_inputs.cpp
+    tools/capture/experiment_comparison.cpp
 )
+target_include_directories(tajs_capture SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 add_library(Tajs::Capture ALIAS tajs_capture)
 tajs_configure_build_identity(tajs_capture)
 target_compile_definitions(tajs_capture PRIVATE TAJS_BUILD_CONFIGURATION="$<CONFIG>")
@@ -74,6 +78,7 @@ add_executable(TajsEngine
     application/project_launcher.cpp
     application/ui_gallery.cpp
     application/options.cpp
+    application/experiment.cpp
     application/project_commands.cpp
     application/diagnostics.cpp
     application/session_tool.cpp
@@ -108,6 +113,7 @@ add_executable(TajsEngine
     editor/geometry_lab.cpp
     editor/ui_gallery_window.cpp
     editor/workspace.cpp
+    editor/workspace_experiment.cpp
     editor/workspace_animation.cpp
     editor/workspace_assets.cpp
     editor/workspace_content.cpp
@@ -173,6 +179,7 @@ configure_file(thirdparty/cgltf/LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/c
 configure_file(thirdparty/nlohmann/LICENSE.MIT "${CMAKE_CURRENT_BINARY_DIR}/generated/nlohmann-json.LICENSE.txt" COPYONLY)
 configure_file(thirdparty/ufbx/LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/ufbx.LICENSE.txt" COPYONLY)
 set(viewer_assets
+    "${PROJECT_SOURCE_DIR}/tools/capture/experiment.html"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/nlohmann-json.LICENSE.txt"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/ufbx.LICENSE.txt"

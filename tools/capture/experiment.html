@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matched captures · TajsEngine</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2370cef5' d='M1 3h10v18H1z'/%3E%3Cpath fill='%23deb2ff' d='M13 3h10v18H13z'/%3E%3C/svg%3E">
+<style>
+:root {color-scheme:dark;--base:#141922;--bar:#212936;--edge:#354150;--type:#edf3fa;--muted:#a9b5c5;--a:#70cef5;--b:#deb2ff;--warning:#ffcd76}
+* {box-sizing:border-box}
+body {margin:0;background:var(--base);color:var(--type);font:15px/1.45 "Segoe UI Variable","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+header,.toolbar,.labels,.metrics,.reader,.links,.modes,.strip {display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header {min-height:54px;padding:12px 3vw;background:var(--bar);border-bottom:1px solid var(--edge)}
+header svg {width:27px;height:27px;flex:none}
+header strong {font-size:17px}
+#scene {border-left:1px solid #576678;padding-left:17px;overflow-wrap:anywhere}
+#extent {margin-left:auto;color:var(--muted)}
+main {width:min(94vw,1900px);margin:0 auto}
+.toolbar {margin:22px 0 16px;justify-content:space-between}
+button,select,.file {font:inherit;color:inherit;background:var(--bar);padding:6px 13px;border:1px solid #495669;border-radius:4px;cursor:pointer}
+select {min-width:180px;font-weight:600;font-size:16px;margin-left:8px}
+button:hover,.file:hover,select:hover {background:#354256}
+:focus-visible {outline:2px solid var(--a);outline-offset:3px}
+a {color:var(--a);text-underline-offset:3px}
+.modes {gap:0}
+.modes button {border-radius:0;margin-right:-1px}
+.modes button:first-child {border-radius:5px 0 0 5px}
+.modes button:last-child {border-radius:0 5px 5px 0}
+button[aria-pressed=true] {background:#d6e8fa;color:#192838;border-color:#d6e8fa}
+button:disabled {color:var(--muted);cursor:default}
+#notice,#missing {color:var(--warning);margin:.6em 0;white-space:pre-line}
+#missing {padding:2em 0}
+.labels {gap:14px;margin:12px 0 8px;align-items:flex-start}
+.labels>div {flex:1;min-width:200px}
+.labels small {margin-left:10px;font-size:13px;color:var(--muted)}
+.labels b,.reader b {margin-right:8px}
+.a {color:var(--a)} .b {color:var(--b)}
+#stage {background:#0b0f15;display:flex;justify-content:center;align-items:center;gap:14px;position:relative}
+#stage[hidden],[hidden] {display:none!important}
+.frame {position:relative;min-width:0;cursor:crosshair;outline:1px solid #414c5b;touch-action:pan-y}
+.frame img {display:block;width:100%;height:auto;user-select:none;image-rendering:pixelated}
+.frame i {position:absolute;left:var(--x);top:var(--y);height:13px;width:13px;transform:translate(-50%,-50%);box-shadow:0 0 0 1px #000,inset 0 0 0 1px #000;border:1px solid white;pointer-events:none}
+#stage:not(.probe) .frame i {visibility:hidden}
+#stage.pair .frame {width:min(calc(50% - 7px),var(--max))}
+#stage:not(.pair) .frame {width:min(100%,var(--max))}
+.wipe #right {position:absolute;clip-path:inset(0 0 0 var(--split));border:0}
+#bar {position:absolute;left:var(--split);background:white;top:0;bottom:0;width:2px;box-shadow:0 0 0 1px #10141fa0;pointer-events:none}
+.strip {margin:10px 0 0;justify-content:center}
+#slider {width:min(580px,70vw);accent-color:var(--a)}
+#legend:before {content:"";height:8px;width:112px;background:linear-gradient(to right,#000,#b62e5b,#ff793f,#ffda45)}
+.metrics {gap:12px 36px;margin:18px 0;border-bottom:1px solid var(--edge);padding-bottom:18px}
+.metrics div {display:grid;gap:2px}
+.metrics dt {color:var(--muted);font-size:13px}
+dd {margin:0;overflow-wrap:anywhere}
+.metrics dd {font-size:19px;font-weight:600}
+.reader {font-size:14px;margin:12px 0 14px;gap:10px 18px}
+@media (max-width:660px){.reader>span{width:100%}.reader #xy{margin-left:auto}}
+#xy {min-width:74px}
+.reader output {font:14px "Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere}
+.reader span {max-width:100%}
+.reader .delta {color:var(--muted)}
+#pick {margin-left:auto}
+#hint {margin:0 0 16px;color:var(--muted);font-size:13px}
+details {margin:18px 0 26px;background:var(--bar);padding:12px 18px;border-radius:5px}
+summary {cursor:pointer;font-weight:600}
+details dl {display:grid;grid-template-columns:125px minmax(0,1fr);gap:8px 18px}
+details dt {color:var(--muted)}
+.links {font-size:14px}
+@media (max-width:760px){
+    main {width:92vw}
+    .toolbar {gap:10px;margin-top:16px}
+    #stage.pair {flex-direction:column}
+    #stage.pair .frame {width:min(100%,var(--max))}
+    .labels {gap:5px;font-size:14px}
+    .labels>div {flex:auto;min-width:100%}
+    .metrics {gap:14px 20px}
+    .metrics dd {font-size:16px}
+    .reader {gap:8px}
+    #pick {margin-left:0}
+    details dl {grid-template-columns:1fr;gap:4px}
+    details dd {margin-bottom:6px}
+}
+</style>
+</head>
+<body>
+<header>
+<svg viewBox="0 0 30 30" aria-hidden="true"><path fill="#70cef5" d="M1 3h12v24H1z"/><path fill="#deb2ff" d="M17 3h12v24H17z"/><path d="M3 19l4-7 6 8M17 20l5-9 5 10" fill="none" stroke="#212936" stroke-width="2.5"/></svg>
+<strong>TajsEngine</strong><span id="scene">Matched captures</span><span id="extent"></span>
+</header>
+<main>
+<div class="toolbar">
+<label>Output <select id="output"></select></label>
+<div class="modes" aria-label="Comparison mode" role="group">
+<button data-mode="pair" aria-pressed="true">Side by side</button>
+<button data-mode="wipe" aria-pressed="false">Wipe</button>
+<button data-mode="diff" aria-pressed="false">Difference</button>
+</div>
+</div>
+<div id="notice" role="status"></div>
+<div class="labels"><div><b class="a">A</b><span id="labelA"></span><small id="timeA"></small></div><div><b class="b">B</b><span id="labelB"></span><small id="timeB"></small></div></div>
+<div id="stage" class="pair" tabindex="0" aria-label="Matched images. Click or use arrow keys to inspect a pixel.">
+<div class="frame" id="left"><img alt="Variant A" draggable="false"><i></i><div id="bar" hidden></div></div>
+<div class="frame" id="right"><img alt="Variant B" draggable="false"><i></i></div>
+</div>
+<div id="missing" hidden></div>
+<div class="strip" id="wipe" hidden><label for="slider">Wipe</label><input id="slider" type="range" min="0" max="100" value="50"></div>
+<div class="strip" id="legend" hidden></div>
+<dl id="metrics" class="metrics"></dl>
+<div class="reader" id="reader">
+<button id="peak">Largest difference</button><output id="xy"></output>
+<span><b class="a">A</b><output id="sampleA"></output></span>
+<span><b class="b">B</b><output id="sampleB"></output></span>
+<span class="delta" id="delta"></span>
+<button id="pick">Load raw files…</button><input id="files" type="file" accept=".pfm,.u64" multiple hidden>
+</div>
+<p id="hint"></p>
+<div class="links" id="links"></div>
+<details>
+<summary>Providers and timing for this output</summary>
+<dl id="work"></dl>
+</details>
+<details>
+<summary>Run conditions</summary>
+<dl id="conditions"></dl>
+<div class="links"><a href="run.json">Run record</a><a href="A-capture.json">A capture report</a><a href="B-capture.json">B capture report</a></div>
+</details>
+</main>
+<script src="run.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const stage=$('stage'), output=$('output'), m=run.variants, files=new Map();
+const modes=document.querySelectorAll('[data-mode]');
+const names={'lighting':'Final lighting','surface-id':'Surface ID','linear-depth':'Linear depth','normals':'Normals','uv0':'UV0','emission':'Emission','base-color':'Base color','shadow-visibility':'Shadow visibility'};
+const methods={raster:'Raster',software_ray:'Software rays',hard:'Hard shadows',filtered:'Filtered shadows',soft:'Contact-hardening shadows',ray:'Ray-traced shadows',off:'Shadows off'};
+const reasons={unavailable:'Output unavailable',incompatible_surfaces:'The two outputs cover different surfaces.',no_common_hits:'No matching foreground hits.',no_surface_identity:'Surface identity is unavailable.'};
+const fmt=v=>typeof v==='number'?v.toLocaleString('en-US',{maximumSignificantDigits:6}):v;
+const unpack=v=>Array.isArray(v)?v.map(n=>Number(n.toPrecision(9))).join('   '):v==='0'?'No hit':v;
+const get=side=>m[side].observations[output.value];
+const compare=()=>run.comparisons[output.value];
+const headline=(kind,text)=>{
+    const el=document.createElement(kind);
+    el.textContent=text;
+    return el;
+};
+function describe(target,label,value) {
+    const row=document.createElement('div');
+    row.append(headline('dt',label),headline('dd',value));
+    target.append(row);
+}
+let mode='pair',x=0,y=0,request=0,raw=null;
+$('scene').textContent=run.scene_name+' / Matched captures';
+$('extent').textContent=run.width+' × '+run.height;
+stage.style.setProperty('--max',(run.width/run.height*64)+'vh');
+stage.style.setProperty('--split','50%');
+for(const key of Object.keys(m.A.observations)) output.add(new Option(names[key]||key,key));
+const setup=run.definition;
+const camera=setup.camera;
+for(const [label,val] of [
+    ['Started',run.started_utc],['Scene',run.scene],['Inputs',run.input_identity],
+    ['State',run.working_state?'Working Scene':'Saved Scene'],
+    ['Camera',unpack(camera.position_m)+' m · '+(camera.orthographic?'Orthographic':fmt(camera.vertical_fov_degrees)+'° vertical FOV')],
+    ['Evaluation',setup.hidden.length+' hidden · '+setup.clips.length+' animation players · '+fmt(setup.particle_time_ns/1e9)+' s particles'+(setup.sky_clock?' · '+fmt(setup.sky_clock.hours)+' h sky':'')],
+    ['Adapter',run.conditions.adapter],['Driver',run.conditions.driver],
+    ['Build',run.conditions.configuration+' '+(run.conditions.commit||'')+(run.conditions.dirty?' with local changes':'')],
+    ['Sampling',run.sampling],['Detail',run.detail],['Timing',run.timing],
+    ['Reference','None. Differences describe the two observations.']
+]){
+    $('conditions').append(headline('dt',label),headline('dd',val));
+}
+function setMode(next) {
+    mode=next;
+    const c=compare(),diff=mode==='diff';
+    stage.className=mode;
+    $('right').hidden=diff;
+    $('wipe').hidden=$('bar').hidden=mode!=='wipe';
+    $('legend').hidden=!diff;
+    $('legend').textContent=output.value==='surface-id'?'Gold marks differing IDs.':'0 to '+fmt(c.peak)+' · square-root scale'+(c.scope==='All pixels'?'':' · gray excludes unmatched or missing hits');
+    const left=$('left').querySelector('img');
+    left.alt=diff?'Absolute difference':'Variant A';
+    left.src=diff?c.heatmap:get('A').image;
+    $('right').querySelector('img').src=get('B').image;
+    for(const button of modes)button.setAttribute('aria-pressed',mode===button.dataset.mode);
+}
+function mark(px,py) {
+    x=Math.min(run.width-1,Math.max(0,px));
+    y=Math.min(run.height-1,Math.max(0,py));
+    stage.style.setProperty('--x',((x+.5)/run.width*100)+'%');
+    stage.style.setProperty('--y',((y+.5)/run.height*100)+'%');
+    stage.classList.add('probe');
+    $('xy').textContent='('+x+', '+y+')';
+    const point=compare().probe;
+    const pair=[];
+    for(const side of ['A','B']){
+        let value=point&&x===point.x&&y===point.y?point[side]:'Load samples';
+        if(raw){
+            if(output.value==='surface-id'){
+                value=raw[side].getBigUint64((y*run.width+x)*8,true).toString();
+            }else{
+                const index=((run.height-1-y)*run.width+x)*12;
+                value=Array.from({length:compare().channels},(_,i)=>raw[side].getFloat32(index+i*4,true));
+            }
+        }
+        $('sample'+side).textContent=unpack(value);
+        pair.push(value);
+    }
+    const [a,b]=pair;
+    $('delta').textContent=a==='Load samples'?'':Array.isArray(a)?
+        'B − A   '+unpack(a.map((v,i)=>b[i]-v)):a===b?'Same ID':'Different IDs';
+}
+function peak(){
+    const p=compare().probe;
+    if(p) mark(p.x,p.y);
+}
+async function loadSamples(){
+    const token=++request;
+    raw=null;
+    const local=location.protocol==='file:';
+    const needed=['A','B'].map(side=>get(side).raw);
+    if(local&&needed.some(file=>!files.has(file))){
+        $('pick').hidden=false;
+        $('hint').textContent='For any pixel, select '+needed.join(' and ')+' from this run. You can load all outputs together.';
+        return;
+    }
+    try{
+        const values={};
+        for(const side of ['A','B']){
+            const row=get(side),name=row.raw;
+            const source=local?files.get(name):await fetch(name);
+            const bytes=await source.arrayBuffer();
+            if(token!==request)return;
+            const hex=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+            if(hex!==row.sha256)throw Error('Different input for '+name+'. Select the original pair.');
+            const size=run.width*run.height*(name.endsWith('.u64')?8:12);
+            values[side]=new DataView(bytes,bytes.byteLength-size);
+        }
+        if(token!==request)return;
+        raw=values;
+        $('pick').hidden=true;
+        $('hint').textContent='Click an image to inspect a pixel. Use arrow keys to move one pixel.';
+        mark(x,y);
+    }catch(error){
+        if(token===request){
+            $('hint').textContent='Cannot read these samples. '+error.message;
+            $('pick').hidden=!local;
+        }
+    }
+}
+function selectOutput(){
+    const c=compare(), valid=c.status==='compared';
+    const notices=[];
+    request++;raw=null;
+    if(run.condition_changes.length)notices.push('Replay conditions changed or could not be verified — '+run.condition_changes.join(', '));
+    $('links').replaceChildren();
+    $('work').replaceChildren();
+    for(const side of ['A','B']){
+        const row=get(side),cfg=m[side];
+        const actual=[methods[row.primary],methods[row.shadows]];
+        const producers=Object.values(row.providers).map(v=>v?.effective).filter(Boolean);
+        $('work').append(headline('dt',side+' providers'),headline('dd',producers.join(' · ').replaceAll('_',' ')));
+        const draws=row.draws+(row.draws===1?' draw':' draws');
+        const samples=row.primary_samples_per_pixel+(row.primary_samples_per_pixel===1?' primary sample':' primary samples');
+        $('work').append(headline('dt',side+' capture'),headline('dd',fmt(row.capture_ms)+' ms · '+draws+' · '+samples+' per pixel on the final draw'));
+        $('label'+side).textContent=actual.join(' / ');
+        $('time'+side).textContent=row.final_gpu_ms==null?'GPU timing unavailable':fmt(row.final_gpu_ms)+' ms GPU';
+        if(row.primary!==cfg.primary||row.shadows!==cfg.shadows){
+            notices.push(side+' requested '+methods[cfg.primary]+' / '+methods[cfg.shadows]+'.');
+        }
+        if(row.fallbacks.length)notices.push(side+' fallback — '+row.fallbacks.join(', ').replaceAll('_',' '));
+        if(row.denied_resources.length)notices.push(side+' denied — '+row.denied_resources.join(', ').replaceAll('_',' '));
+        if(!row.available){
+            notices.push(side+' unavailable — '+(row.reason||'No producer').replaceAll('_',' '));
+        }else{
+            for(const [label,file] of [['image',row.image],['raw data',row.raw]]){
+                const a=headline('a',side+' '+label);
+                a.href=file;
+                $('links').append(a);
+            }
+        }
+    }
+    $('notice').textContent=notices.join('\n');
+    $('missing').hidden=valid;
+    $('missing').textContent=reasons[c.status]||'';
+    stage.hidden=$('metrics').hidden=$('reader').hidden=$('hint').hidden=!valid;
+    for(const button of modes)button.disabled=!valid;
+    if(!valid){
+        $('wipe').hidden=$('legend').hidden=true;
+        return;
+    }
+    const ids=output.value==='surface-id';
+    const metrics=$('metrics');
+    metrics.replaceChildren();
+    describe(metrics,c.scope,fmt(c.samples));
+    describe(metrics,ids?'Different IDs':'Changed pixels',fmt(c.changed));
+    if(ids){
+        describe(metrics,'Hit / miss',fmt(c.coverage_changes));
+        describe(metrics,'Different entities',fmt(c.different_entities));
+    }else{
+        describe(metrics,'Largest |A − B|',fmt(c.peak));
+        describe(metrics,'RMS of peak channel',fmt(c.rms));
+    }
+    describe(metrics,'Quantity',c.units);
+    $('peak').textContent=c.changed?(ids?'First difference':'Largest difference'):'First sample';
+    setMode(mode);
+    peak();
+    loadSamples();
+}
+for(const button of modes)button.onclick=()=>setMode(button.dataset.mode);
+$('slider').oninput=e=>stage.style.setProperty('--split',e.target.value+'%');
+$('peak').onclick=peak;
+$('pick').onclick=()=>$('files').click();
+$('files').onchange=e=>{
+    for(const file of e.target.files)files.set(file.name,file);
+    e.target.value='';
+    loadSamples();
+};
+stage.onclick=e=>{
+    const f=e.target.closest('.frame');
+    if(!f)return;
+    const rect=f.getBoundingClientRect();
+    mark(Math.floor((e.clientX-rect.x)*run.width/rect.width),Math.floor((e.clientY-rect.y)*run.height/rect.height));
+    stage.focus({preventScroll:true});
+};
+stage.onkeydown=e=>{
+    const step={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+    if(!step)return;
+    e.preventDefault();
+    mark(x+step[0],y+step[1]);
+};
+output.onchange=selectOutput;
+selectOutput();
+</script>
+</body>
+</html>

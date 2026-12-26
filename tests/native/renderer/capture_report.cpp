@@ -6,6 +6,10 @@
 #include "engine/core/document_json.h"
 #include "engine/renderer/frame/settings_report.h"
 #include "tools/capture/capture.h"
+#include "tools/capture/experiment_storage.h"
+#include "engine/assets/engine_content.h"
+#include "engine/scene/authoring.h"
+#include "engine/platform/hdr_image.h"
 #include "engine/platform/image.h"
 #include "engine/platform/png.h"
 #include "tests/support/lab_fixture.h"
@@ -144,6 +148,146 @@ TEST(RendererCaptureReport, CachedProductsKeepTheirProducerWithoutConsumingInput
     EXPECT_EQ(radiance.at("source"), "cache");
     EXPECT_EQ(radiance.at("consumers").at(0), "preview");
     EXPECT_EQ(radiance.at("selected"), true);
+}
+
+TEST(RendererCaptureReport, ExperimentSelectorsDoNotSilentlyReplaceFrozenInputs) {
+    using namespace tajs;
+    std::vector<std::wstring> const base{L"TajsEngine", L"--experiment", L"--open",   L"Main.tscene", L"--capture-dir", L"new",
+                                         L"--size",     L"64x32",        L"--output", L"normals",     L"--output",      L"uv0"};
+    auto const                      accepted = parse_capture(base);
+    EXPECT_EQ(accepted.input, std::filesystem::absolute("Main.tscene"));
+    EXPECT_EQ(accepted.width, 64U);
+    EXPECT_EQ(accepted.height, 32U);
+    for (auto const* option : {L"--open", L"--capture-dir", L"--size", L"--output", L"--camera-route"}) {
+        auto twice = base;
+        twice.emplace_back(option);
+        twice.emplace_back(std::wstring_view(option) == L"--size" ? L"32x64" : L"uv0");
+        EXPECT_THROW(parse_capture(twice), std::invalid_argument);
+    }
+    EXPECT_THROW(parse_capture({L"TajsEngine", L"--replay-experiment", L"saved", L"--capture-dir", L"new", L"--size", L"10x20"}),
+                 std::invalid_argument);
+    EXPECT_THROW(parse_capture({L"TajsEngine", L"--replay-experiment", L"saved", L"--capture-dir", L"new", L"--capture-dir", L"other"}),
+                 std::invalid_argument);
+}
+
+TEST(RendererCaptureReport, PreservedRunRetainsWorkingPoseVisibilityAndLens) {
+    using namespace tajs;
+    using namespace std::chrono_literals;
+    test::TestDirectory       temp;
+    auto const                root = temp.path() / "preserved";
+    assets::AssetDatabase     database;
+    assets::AnimationSetAsset slide;
+    slide.nodes.push_back({.name = "Box"});
+    slide.clips.push_back({.name = "Slide",
+                           .key = "slide",
+                           .duration_seconds = 2,
+                           .tracks = {{.property = "translation", .components = 3, .times = {0, 2}, .values = {0, 0, 0, 4, 0, 0}}}});
+    auto const           animation = database.create("Animation", slide);
+    scene::SceneDocument document;
+    auto const           player = document.insert(
+        {.name = "Player", .components = {.animation_player = scene::AnimationPlayerComponent{.source = animation, .time_seconds = .25F}}});
+    auto const box = document.insert(
+        {.name = "Box",
+         .parent = player,
+         .components = {.static_mesh = scene::StaticMeshComponent{.mesh = assets::engine_primitive_id(assets::PrimitiveKind::Box)},
+                        .animation_node = scene::AnimationNodeComponent{.index = 0}}});
+    auto const sky = scene::create_entity(document, database, scene::EntityTemplate::Environment, {});
+    document.patch<scene::Environment>(sky, [](auto& value) { value.sky_clock = scene::SkyClock{.hours = 12.F}; });
+    auto const          hidden = scene::create_entity(document, database, scene::EntityTemplate::Sphere, {});
+    auto const          unrelated = database.create("Unused", assets::SceneAsset{});
+    capture::Experiment draft;
+    draft.scene = database.create("Review", assets::SceneAsset{document});
+    draft.working_state = true;
+    draft.hidden = {hidden};
+    draft.width = 32;
+    draft.height = 24;
+    draft.particle_time = 1250ms;
+    draft.clips = {{.entity = player, .source = animation, .time_seconds = 1.75, .playing = true}};
+    draft.sky = scene::SkyClock{.hours = 15.5F};
+    draft.camera.position = {11, 12, 13};
+    draft.camera.roll = .125F;
+    draft.camera.vertical_fov_degrees = 53.F;
+    capture::preserve_experiment(draft, database, root);
+
+    // Replacing the source and its clip must not turn a replay into a new evaluation at authored time.
+    database.replace(draft.scene, assets::SceneAsset{});
+    slide.clips[0].tracks[0].values[3] = 100;
+    database.replace(animation, slide);
+    auto const retained = capture::load_experiment(root);
+    EXPECT_TRUE(retained.definition.working_state);
+    EXPECT_EQ(retained.definition.particle_time, 1250ms);
+    EXPECT_FALSE(retained.database.find(unrelated));
+    auto const world = retained.evaluate();
+    auto const visible = std::ranges::find(world.sections, box, &scene::EvaluatedStaticMeshSection::id);
+    ASSERT_NE(visible, world.sections.end());
+    EXPECT_FLOAT_EQ(visible->transform._41, 3.5F);
+    EXPECT_EQ(std::ranges::find(world.sections, hidden, &scene::EvaluatedStaticMeshSection::id), world.sections.end());
+    ASSERT_TRUE(world.environment.celestial);
+    EXPECT_FLOAT_EQ(world.environment.celestial->clock.hours, 15.5F);
+    EXPECT_FLOAT_EQ(world.camera.position.y, 12.F);
+    EXPECT_FLOAT_EQ(world.camera.roll, .125F);
+    EXPECT_FLOAT_EQ(world.camera.vertical_fov_degrees, 53.F);
+
+    auto manifest = capture::storage::read_json(root / "experiment.json");
+    manifest["definition"]["camera"]["roll_rad"] = 0.F;
+    capture::storage::write_json(root / "experiment.json", manifest);
+    EXPECT_THROW(capture::load_experiment(root), std::runtime_error);
+    auto const partial = temp.path() / "incomplete";
+    draft.diagnostics = {renderer::Output::Normals, renderer::Output::Normals};
+    EXPECT_THROW(capture::preserve_experiment(draft, database, partial), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(partial));
+}
+
+TEST(RendererCaptureReport, MatchedSamplesDistinguishCoverageFullWidthIdsAndCommonDepth) {
+    using namespace tajs;
+    using document_json::Json;
+    test::TestDirectory     temp;
+    auto const              root = temp.path();
+    constexpr std::uint64_t high = 1ULL << 53;
+    Json                    run = {{"width", 4}, {"height", 1}};
+    auto const              write = [&](std::string const& side, std::array<std::uint64_t, 4> ids, std::array<float, 4> depth) {
+        auto const id_file = side + ".u64";
+        auto const depth_file = side + ".pfm";
+        std::ofstream(root / id_file, std::ios::binary).write(reinterpret_cast<char const*>(ids.data()), sizeof(ids));
+        core::LinearImage image{4, 1, {}};
+        for (auto d : depth) {
+            image.pixels.insert(image.pixels.end(), {d, d, d, 1.F});
+        }
+        platform::write_pfm(root / depth_file, image);
+        auto& rows = run["variants"][side]["observations"];
+        for (auto key : {"surface-id", "linear-depth", "lighting"}) {
+            rows[key] = {{"available", true},
+                         {"raw", std::string_view(key) == "surface-id" ? id_file : depth_file},
+                         {"providers", {{"output", Json::object()}}}};
+        }
+    };
+    write("A", {high, 0, 7, 0}, {10, 20, 3, 5});
+    write("B", {high + 1, 42, 7, 0}, {11, 22, 3.25F, 1});
+    ASSERT_NO_THROW(capture::storage::compare_observations(root, run)) << run.dump();
+    auto const& ids = run.at("comparisons").at("surface-id");
+    EXPECT_EQ(ids.at("samples"), 4);
+    EXPECT_EQ(ids.at("different_entities"), 1);
+    EXPECT_EQ(ids.at("coverage_changes"), 1);
+    EXPECT_EQ(ids.at("probe").at("A"), "9007199254740992");
+    EXPECT_EQ(ids.at("probe").at("B"), "9007199254740993");
+    auto const& depth = run.at("comparisons").at("linear-depth");
+    EXPECT_EQ(depth.at("samples"), 1);
+    EXPECT_EQ(depth.at("probe").at("x"), 2);
+    EXPECT_EQ(depth.at("peak"), .25);
+    EXPECT_EQ(depth.at("rms"), .25);
+    EXPECT_EQ(run.at("comparisons").at("lighting").at("samples"), 4);
+    EXPECT_EQ(run.at("comparisons").at("lighting").at("peak"), 4);
+    auto& other = run.at("variants").at("B").at("observations");
+    other["surface-id"]["available"] = false;
+    other["lighting"]["providers"]["output"]["excluded_surfaces"] = "transparent";
+    ASSERT_NO_THROW(capture::storage::compare_observations(root, run)) << run.dump();
+    EXPECT_EQ(run.at("comparisons").at("surface-id").at("status"), "unavailable");
+    EXPECT_EQ(run.at("comparisons").at("linear-depth").at("status"), "no_surface_identity");
+    EXPECT_EQ(run.at("comparisons").at("lighting").at("status"), "incompatible_surfaces");
+    EXPECT_FALSE(run.at("comparisons").at("lighting").contains("rms"));
+    other["surface-id"]["available"] = true;
+    std::ofstream(root / "B.u64", std::ios::binary).put('x');
+    EXPECT_THROW(capture::storage::compare_observations(root, run), std::runtime_error);
 }
 
 TEST(RendererCaptureReport, ViewportBatchUsesOnlyEditorOutputsAndLeavesReferenceIndependent) {

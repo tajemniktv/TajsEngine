@@ -1,4 +1,6 @@
 #include "engine/core/tasks.h"
+#include "application/commands.h"
+#include "tools/capture/experiment.h"
 #include "editor/editor.h"
 #ifdef TAJS_WITH_NATIVE_TESTS
 #include "tests/support/editor_recovery.h"
@@ -233,6 +235,7 @@ public:
         std::optional<UiScript> script;
         if (!script_path.empty()) {
             script.emplace(script_path);
+            scripted_experiments_ = std::filesystem::absolute(script_path).parent_path() / "experiments";
             gpu_->compositor.enable_profiling();
         }
         UiScriptState script_state;
@@ -402,6 +405,7 @@ private:
                 continue;
             }
             tick_capture(tick);
+            tick_experiment();
             FrameWake wake;
             if (playing) {
                 wake.deadline = tick + std::chrono::milliseconds(8);
@@ -1065,12 +1069,12 @@ private:
             auto const* event = std::get_if<Event>(&command);
             auto const* asset = std::get_if<AssetEvent>(&command);
             bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
-            if (refresh ||
-                (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
-                           event->action == Action::OpenFile || history_command(event->action) || event->action == Action::ProjectHistory ||
-                           event->action == Action::PlayScene || event->action == Action::PlaySceneWalking ||
-                           event->action == Action::PlaySceneWithoutPlayer || event->action == Action::ToggleSimulation ||
-                           event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
+            if (refresh || (event && (event->action == Action::Save || event->action == Action::SaveAll || event->action == Action::Close ||
+                                      event->action == Action::OpenFile || history_command(event->action) ||
+                                      event->action == Action::ProjectHistory || event->action == Action::CompareRenderers ||
+                                      event->action == Action::PlayScene || event->action == Action::PlaySceneWalking ||
+                                      event->action == Action::PlaySceneWithoutPlayer || event->action == Action::ToggleSimulation ||
+                                      event->action == Action::DetachDocument || event->action == Action::RedockDocument))) {
                 if (host || refresh) {
                     main_window().workspace.commit_pending_input();
                 }
@@ -1409,6 +1413,8 @@ private:
         auto const& viewport_frame = scene_runtime().completed_frame;
         auto&       tree = main_window().workspace.semantic_tree();
         state.diagnostics = {
+            {"experiment_running", experiment_.valid()},
+            {"experiment_ready", comparison_available()},
             {"viewport_simulating", viewport.simulating()},
             {"viewport_playing", viewport.playing()},
             {"play_epoch", live ? live->observation.version.epoch : 0},
@@ -1624,7 +1630,7 @@ private:
             return false;
         if (!work.pending && !host.dirty)
             host.last_present = {};
-        bool const background = import_pending() || navigation_job_ || gpu_->thumbnails.pending() ||
+        bool const background = import_pending() || navigation_job_ || experiment_.valid() || gpu_->thumbnails.pending() ||
                                 work.pipelines.state == PipelinePreparation::State::Pending ||
                                 std::ranges::any_of(windows_.secondary(), [](auto const& window) { return window->closing.load(); });
         bool const animate = input.moving_camera || work.live_updates || std::ranges::any_of(windows_.secondary(), [](auto const& w) {
@@ -5125,6 +5131,135 @@ private:
         open_document({DocumentKind::Scene, id});
     }
 
+    std::filesystem::path experiment_directory() const {
+        return scripted_experiments_.empty() ? editor_preferences_path().parent_path() / "experiments" : scripted_experiments_;
+    }
+
+    bool comparison_available() const { return !last_experiment_.empty() && comparison_generation_ == project_.generation(); }
+
+    void start_experiment(capture::Experiment draft, scene::AssetCatalog catalog) {
+        if (experiment_.valid()) {
+            context_workspace().set_status(L"A comparison is already running.");
+            return;
+        }
+        auto const folder = experiment_directory() / std::format("{:%Y%m%d-%H%M%S}-{}",
+                                                                 std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()),
+                                                                 assets::asset_id_string(assets::new_asset_id()));
+        experiment_host_ = context_host_;
+        experiment_generation_ = project_.generation();
+        // The editor retains the working catalog until its inputs are on disk.
+        // Run the same headless command on a separate device so neither variant
+        // can consume the viewport's histories, settings or resource budgets.
+        experiment_ =
+            core::async(core::Priority::Background, [draft = std::move(draft), catalog = std::move(catalog), folder,
+                                                     executable = application::executable_path(), validation = validation_]() mutable {
+                capture::preserve_experiment(draft, *catalog, folder);
+                catalog.reset();
+                auto const                result = folder / "first";
+                std::vector<std::wstring> arguments{L"--replay-experiment", folder.wstring(), L"--capture-dir", result.wstring()};
+                if (validation) {
+                    arguments.emplace_back(L"--validate");
+                }
+                auto const process = platform::run_process(executable, arguments, executable.parent_path(), std::chrono::minutes(10));
+                if (process.timed_out) {
+                    throw std::runtime_error("Comparison timed out. The frozen inputs are available in the experiments folder.");
+                }
+                if (process.exit_code || !std::filesystem::is_regular_file(result / "index.html")) {
+                    throw std::runtime_error("Headless capture failed. " + process.output);
+                }
+                return result / "index.html";
+            });
+        context_workspace().set_status(L"Capturing both renderers…");
+    }
+
+    void tick_experiment() {
+        if (!experiment_.valid() || experiment_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return;
+        }
+        bool const current = experiment_generation_ == project_.generation();
+        try {
+            auto path = experiment_.get();
+            if (current) {
+                last_experiment_ = std::move(path);
+                comparison_generation_ = experiment_generation_;
+                host_workspace(experiment_host_).set_status(L"Comparison ready. Open it from Capture.");
+            }
+        } catch (std::exception const& error) {
+            core::log_format(core::LogLevel::Warning, "editor", "Comparison failed: {}", error.what());
+            if (current) {
+                host_workspace(experiment_host_).set_status(L"Comparison failed. " + wide(error.what()));
+            }
+        }
+    }
+
+    void compare_renderers() {
+        if (!active_level_id() || scene_runtime().viewport.live() || experiment_.valid()) {
+            context_workspace().set_status(L"Start one comparison at a time from an Edit viewport.");
+            return;
+        }
+        // A preview clock can advance while a previous pose is queued. Extract
+        // the displayed camera and all clocks from the same Editor World now.
+        refresh_scene_render();
+        auto const& viewport = scene_runtime().viewport;
+        auto const  size = context_window().viewport_size();
+        if (!viewport.available() || viewport.failed() || size.cx <= 0 || size.cy <= 0) {
+            context_workspace().set_status(L"Comparison needs a visible Scene viewport.");
+            return;
+        }
+        auto const&         view = scene_view();
+        auto const&         preview = *view.editor_world();
+        auto const&         frame = viewport.frame();
+        capture::Experiment draft;
+        draft.scene = active_level_id();
+        if (native_project()) {
+            draft.project = native_project()->descriptor().id;
+        }
+        draft.working_state = true;
+        draft.settings = project_.session().settings().values;
+        draft.settings.ao_enabled = frame.ambient_occlusion;
+        draft.camera = viewport.display_camera(view);
+        draft.camera_entity = viewport.world().camera_entity;
+        draft.hidden.assign(view.hidden.begin(), view.hidden.end());
+        std::ranges::sort(draft.hidden);
+        draft.clips = preview.playback();
+        if (preview.clock()) {
+            draft.sky = *preview.clock();
+        }
+        draft.particle_time = preview.particle_time();
+        draft.width = static_cast<unsigned>(size.cx);
+        draft.height = static_cast<unsigned>(size.cy);
+        using enum scene::PrimaryVisibility;
+        draft.variants[0] = {frame.primary_visibility, frame.technique};
+        draft.variants[1] = {frame.primary_visibility == Raster ? SoftwareRay : Raster, frame.technique};
+        draft.diagnostics = {Output::BaseColor, Output::Normals};
+        draft.light_slot = frame.debug_light;
+
+        auto        catalog = project_.session().database();
+        auto const& projection = graph_projection(*views_.find(views_.active(context_host_)));
+        if (projection.source_edit) {
+            auto mounted = *projection.level;
+            static_cast<scene::EntityWorld&>(mounted) = mounted_source(*projection.source, projection.source_edit->placement);
+            mounted.active_camera = projection.document.active_camera;
+            mounted.active_environment = projection.document.active_environment;
+            auto record = *catalog->find(draft.scene);
+            record.payload = std::make_shared<assets::AssetPayload const>(assets::SceneAsset{std::move(mounted)});
+            record.deferred_payload.reset();
+            catalog = std::make_shared<assets::AssetDatabase const>(catalog->with_changes({&record, 1}));
+        }
+        context_workspace().show_experiment(std::move(draft), [this, catalog = std::move(catalog), host = context_host_,
+                                                               generation = project_.generation()](capture::Experiment chosen) {
+            enqueue_dialog_action(
+                [&] {
+                    return [this, catalog, generation, chosen = std::move(chosen)]() mutable {
+                        if (generation == project_.generation()) {
+                            start_experiment(std::move(chosen), catalog);
+                        }
+                    };
+                },
+                false, host);
+        });
+    }
+
     void capture(bool converged) {
         if (!active_level_id()) {
             return;
@@ -5776,8 +5911,22 @@ private:
                 capture(event.action == Action::CaptureConverged);
                 break;
             case Action::CaptureMenu:
-                context_workspace().show_capture_menu(static_cast<bool>(viewport_capture_));
+                context_workspace().show_capture_menu(static_cast<bool>(viewport_capture_), experiment_.valid(), comparison_available());
                 break;
+            case Action::CompareRenderers:
+                compare_renderers();
+                break;
+            case Action::OpenComparison:
+                if (comparison_available()) {
+                    context_window().open_document(last_experiment_);
+                }
+                break;
+            case Action::OpenExperiments: {
+                auto const folder = experiment_directory();
+                std::filesystem::create_directories(folder);
+                context_window().open_document(folder);
+                break;
+            }
             case Action::CancelCapture:
                 if (viewport_capture_) {
                     finish_capture(viewport_capture_->host, L"Converged PNG export canceled.");
@@ -6465,12 +6614,18 @@ private:
         }
     }
 
-    std::filesystem::path            shader_assets_;
-    bool                             validation_;
-    EditorMode                       mode_;
-    std::unique_ptr<EditorGraphics>  gpu_;
-    EditorWindows                    windows_;
-    std::shared_ptr<ViewportCapture> viewport_capture_;
+    std::filesystem::path              shader_assets_;
+    bool                               validation_;
+    EditorMode                         mode_;
+    std::unique_ptr<EditorGraphics>    gpu_;
+    EditorWindows                      windows_;
+    std::shared_ptr<ViewportCapture>   viewport_capture_;
+    std::future<std::filesystem::path> experiment_;
+    std::uint64_t                      experiment_generation_ = 0;
+    std::uint64_t                      comparison_generation_ = 0;
+    HostId                             experiment_host_ = main_document_host;
+    std::filesystem::path              last_experiment_;
+    std::filesystem::path              scripted_experiments_;
     // Keep only the last Scene's capabilities after inactive view resources retire.
     std::optional<renderer::FrameAvailability>                        last_scene_availability_;
     std::uint64_t                                                     completion_cursor_ = 0;

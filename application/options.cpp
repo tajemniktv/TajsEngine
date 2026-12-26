@@ -2,6 +2,7 @@
 
 #include "editor/scene_tools.h"
 #include "engine/assets/material_properties.h"
+#include "tools/capture/experiment.h"
 
 #include <algorithm>
 #include <charconv>
@@ -114,9 +115,39 @@ Options parse_options(int argc, wchar_t** argv) {
     Options options;
     auto&   capture = options.capture;
     bool    repeated_selector = false;
-    for (int index = 1; index < argc; ++index) {
+    using Mode = Options::ExperimentMode;
+    int start = 1;
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--experiment") {
+        options.experiment = Mode::Preserve;
+        start = 2;
+    } else if (argc > 1 && std::wstring_view(argv[1]) == L"--replay-experiment") {
+        if (argc < 3 || !argv[2][0] || std::wstring_view(argv[2]).starts_with(L"--")) {
+            throw std::invalid_argument("Provide the preserved experiment directory after --replay-experiment.");
+        }
+        options.experiment = Mode::Replay;
+        capture.input = argv[2];
+        start = 3;
+    }
+    std::vector<std::wstring_view> experiment_flags;
+    for (int index = start; index < argc; ++index) {
         std::wstring_view const option(argv[index]);
         auto                    flag = option;
+        if (options.experiment != Mode::None && flag != L"--output") {
+            if (std::ranges::contains(experiment_flags, flag)) {
+                throw std::invalid_argument("Specify each experiment option once. Only --output accepts multiple diagnostics.");
+            }
+            experiment_flags.push_back(flag);
+        }
+        if (options.experiment != Mode::None && flag != L"--capture-dir" && flag != L"--validate") {
+            if (options.experiment == Mode::Replay) {
+                throw std::invalid_argument("Replay uses the preserved definition. Only --capture-dir and --validate are accepted.");
+            }
+            if (flag != L"--open" && flag != L"--size" && flag != L"--technique" && flag != L"--primary-visibility" &&
+                flag != L"--compare-primary-visibility" && flag != L"--compare-technique" && flag != L"--output" &&
+                flag != L"--debug-light" && flag != L"--capture-camera") {
+                throw std::invalid_argument("Unsupported experiment option. See TajsEngine --help.");
+            }
+        }
         if (option == L"--scene") {
             flag = L"--open";
         }
@@ -316,22 +347,26 @@ Options parse_options(int argc, wchar_t** argv) {
             capture.gpu_frustum_culling = false;
         } else if (flag == L"--reflections") {
             capture.screen_reflections = true;
-        } else if (flag == L"--primary-visibility") {
-            if (++index == argc || capture.primary_visibility)
-                throw std::invalid_argument("Specify --primary-visibility once with raster or software_ray.");
+        } else if (flag == L"--primary-visibility" || (options.experiment == Mode::Preserve && flag == L"--compare-primary-visibility")) {
+            auto& target = flag == L"--primary-visibility" ? capture.primary_visibility : options.compare_primary;
+            if (++index == argc || target) {
+                throw std::invalid_argument("Specify each primary visibility once with raster or software_ray.");
+            }
             std::wstring_view const value(argv[index]);
-            if (value == L"raster")
-                capture.primary_visibility = tajs::scene::PrimaryVisibility::Raster;
-            else if (value == L"software_ray")
-                capture.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
-            else
-                throw std::invalid_argument("Expected raster or software_ray after --primary-visibility.");
+            if (value == L"raster") {
+                target = tajs::scene::PrimaryVisibility::Raster;
+            } else if (value == L"software_ray") {
+                target = tajs::scene::PrimaryVisibility::SoftwareRay;
+            } else {
+                throw std::invalid_argument("Expected raster or software_ray for primary visibility.");
+            }
         } else if (flag == L"--composable-outputs") {
             capture.viewport_outputs = true;
         } else if (flag == L"--linear") {
             capture.linear_capture = true;
         } else if (flag == L"--path-samples" || flag == L"--path-bounces" || flag == L"--size" || flag == L"--output" ||
-                   flag == L"--technique" || flag == L"--debug-light" || flag == L"--indirect-view" || flag == L"--shadow-receiver") {
+                   flag == L"--technique" || (options.experiment == Mode::Preserve && flag == L"--compare-technique") ||
+                   flag == L"--debug-light" || flag == L"--indirect-view" || flag == L"--shadow-receiver") {
             if (++index == argc) {
                 throw std::runtime_error("Expected a value after a capture option.");
             }
@@ -370,15 +405,26 @@ Options parse_options(int argc, wchar_t** argv) {
                 if (output == outputs.end()) {
                     throw std::runtime_error("Unknown capture output. Use path-reference for raw path tracing.");
                 }
-                repeated_selector = repeated_selector || capture.output.has_value();
-                capture.output = static_cast<Output>(output - outputs.begin());
+                auto const selected = static_cast<Output>(output - outputs.begin());
+                if (options.experiment == Mode::Preserve) {
+                    if (!std::ranges::contains(capture::diagnostic_outputs, selected) ||
+                        std::ranges::contains(options.diagnostics, selected)) {
+                        throw std::invalid_argument(
+                            "Select each experiment diagnostic once. Lighting, depth and entity IDs are always included.");
+                    }
+                    options.diagnostics.push_back(selected);
+                } else {
+                    repeated_selector = repeated_selector || capture.output.has_value();
+                    capture.output = selected;
+                }
             } else {
                 auto const technique = std::ranges::find_if(techniques, [&](auto const& item) { return value == item.file_stem; });
                 if (technique == techniques.end()) {
                     throw std::runtime_error("Expected hard, filtered, soft, ray, or off after --technique.");
                 }
-                repeated_selector = repeated_selector || capture.technique.has_value();
-                capture.technique = static_cast<Technique>(technique - techniques.begin());
+                auto& target = flag == L"--technique" ? capture.technique : options.compare_shadows;
+                repeated_selector = repeated_selector || target.has_value();
+                target = static_cast<Technique>(technique - techniques.begin());
             }
         } else if (flag == L"--timings") {
             capture.timings = true;
@@ -390,6 +436,14 @@ Options parse_options(int argc, wchar_t** argv) {
             options.validate_project = true;
         } else {
             throw std::runtime_error("Unknown argument. Run TajsEngine --help.");
+        }
+    }
+    if (options.experiment != Mode::None) {
+        if (capture.input.empty() || capture.capture_directory.empty() || repeated_selector) {
+            throw std::invalid_argument("An experiment requires one input and a new --capture-dir.");
+        }
+        if (capture.debug_light && !std::ranges::contains(options.diagnostics, Output::ShadowVisibility)) {
+            throw std::invalid_argument("Select --output shadow-visibility before choosing a light slot.");
         }
     }
     if (auto const& receiver = capture.shadow_receiver) {
@@ -427,6 +481,9 @@ bool has_capture_options(capture::CaptureOptions const& capture) {
 }
 
 void write_usage() {
+    std::cout
+        << "TajsEngine --experiment --open SCENE_OR_PROJECT --capture-dir NEW_DIRECTORY [--size WIDTHxHEIGHT] [--capture-camera ID|bounds] [--primary-visibility raster|software_ray] [--compare-primary-visibility METHOD] [--technique METHOD] [--compare-technique METHOD] [--output base-color|normals|uv0|emission|shadow-visibility] [--debug-light SLOT] [--validate]\n"
+        << "TajsEngine --replay-experiment DIRECTORY --capture-dir NEW_DIRECTORY [--validate]\n";
     std::cout << "TajsEngine  (project launcher)\n";
     std::cout << "TajsEngine --editor [--open FILE] [--validate]\n";
     std::cout << "TajsEngine --ui-gallery [--ui-script FILE] [--validate]\n";

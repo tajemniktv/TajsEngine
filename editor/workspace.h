@@ -25,6 +25,10 @@ namespace tajs::application {
 class PlayRuntime;
 }
 
+namespace tajs::capture {
+struct Experiment;
+}
+
 namespace tajs::platform {
 class Window;
 }
@@ -193,7 +197,8 @@ public:
     void set_import_progress(std::wstring text, std::function<void()> cancel = {});
     void show_open_menu(std::function<scene::HistoryPreview(Action)> const& preview = {});
     void show_history(std::function<std::vector<scene::HistoryPreview>(Action)> const& history);
-    void show_capture_menu(bool exporting);
+    void show_capture_menu(bool exporting, bool comparing, bool has_result);
+    void show_experiment(capture::Experiment draft, std::function<void(capture::Experiment)> start);
     void show_content_actions();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");

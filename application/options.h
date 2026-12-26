@@ -8,6 +8,11 @@
 
 namespace tajs::application {
 struct Options {
+    enum class ExperimentMode { None, Preserve, Replay };
+    ExperimentMode                          experiment = ExperimentMode::None;
+    std::optional<scene::PrimaryVisibility> compare_primary;
+    std::optional<renderer::Technique>      compare_shadows;
+    std::vector<renderer::Output>           diagnostics;
     struct InstanceEdit {
         enum class Kind { Revert, Detach };
         Kind                  operation;

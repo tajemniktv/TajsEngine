@@ -15,6 +15,7 @@
 #include "engine/ui/controls/containers.h"
 #include "engine/ui/controls/review.h"
 #include "engine/ui/controls/popup_menu.h"
+#include "tools/capture/experiment.h"
 
 #include <array>
 #include <functional>
@@ -121,10 +122,16 @@ struct Workspace::State {
         Action                                               action = Action::UndoProject;
     };
 
+    struct ExperimentView {
+        capture::Experiment                      draft;
+        std::function<void(capture::Experiment)> start;
+    };
+
     struct Modal {
         Modal();
         std::optional<ReviewView>                         review;
         std::unique_ptr<HistoryView>                      history;
+        std::unique_ptr<ExperimentView>                   experiment;
         std::wstring                                      title;
         std::wstring                                      message;
         std::wstring                                      error;
@@ -257,6 +264,7 @@ struct Workspace::State {
     void build_modal(Item& root);
     void build_import_review(Item& root);
     void build_history(Item& root, Modal const& form);
+    void build_experiment(Item& root);
     void select_history(Action action);
     ui::ReviewBrowser review_browser;
     void build_import_options(Item& dialog, float width);

@@ -2966,6 +2966,41 @@ Interactive views can accumulate continuously. A frozen export uses
 after each completed frame. Path transport must reach the requested sample count.
 Other outputs may need temporal history or probes to settle.
 
+#### Matched Edit captures
+
+[Compare renderers](../editor/workspace_experiment.cpp) freezes an Edit
+viewport when the dialog opens. The [editor](../editor/editor.cpp) retains
+the working catalog, camera and lens, local hides, clip positions, sky clock,
+particle time, resolution and render intent. In source context the comparison
+uses the same mounted Scene as the editor. An edit or Undo made during capture
+cannot replace that snapshot. Play and Simulate Worlds are outside this workflow.
+
+The [preserver](../tools/capture/experiment_inputs.cpp) encodes the reachable
+native assets and their bulk objects, including required import archives.
+Engine Content is an explicit dependency checked by identity and digest.
+It reopens the staged inputs before publishing the directory. A separate
+headless process uses [the same run path](../tools/capture/experiment.cpp)
+as a command-line replay. Both variants read one evaluated World. They use
+separate histories, Composable lighting, native pixel centers, full source
+meshes and mip chains. The camera determines the terrain cut. Each diagnostic
+is a separate draw. A publication change, missing cell or unavailable full
+detail prevents publication of a matched set.
+
+[Comparison](../tools/capture/experiment_comparison.cpp) counts coverage and
+64-bit entity ID disagreements separately. Lighting compares scene-linear RGB
+over the entire image. Linear depth in meters and surface diagnostics compare
+only common foreground IDs. A matching entity can still cover different
+primitives. Numeric differences use the largest absolute channel difference
+at each pixel. RMS averages its square over the included pixels before taking
+the square root. Incompatible surface populations, missing producers and
+empty intersections have explicit statuses. Neither variant supplies an
+independent correctness reference.
+
+This is a local quick comparison. It does not create an authored Experiment
+asset, a benchmark or a persistent Lab layout. See
+[Compare renderers](DEVELOPMENT.md#compare-renderers) for the controls,
+artifact layout and replay command.
+
 Use meters for world distances and seconds for physical rates. Mesh scale is
 dimensionless. Directional illuminance uses lux, point and spot intensity use
 candela, and surface emission uses linear RGB luminance in cd/m².

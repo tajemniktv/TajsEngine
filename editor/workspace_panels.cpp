@@ -2463,7 +2463,11 @@ void Workspace::State::finish_modal(unsigned const choice) {
     auto finished = std::exchange(modal, std::nullopt);
     pending_focus = std::exchange(modal_invoker, {});
     request();
-    if (finished->history) {
+    if (finished->experiment) {
+        if (choice == 0U) {
+            finished->experiment->start(std::move(finished->experiment->draft));
+        }
+    } else if (finished->history) {
         review_browser.reset({});
     } else if (finished->review) {
         review_browser.reset({});
@@ -3609,6 +3613,10 @@ void Workspace::State::build_modal(Item& root) {
     }
     if (modal->history) {
         build_history(root, *modal);
+        return;
+    }
+    if (modal->experiment) {
+        build_experiment(root);
         return;
     }
     bool const pick = static_cast<bool>(modal->apply_color);
