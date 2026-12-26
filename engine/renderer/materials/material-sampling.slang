@@ -95,6 +95,13 @@ float4 material_sample_filtered_impl(GpuTextureBinding parameters, float2 uv, fl
     const float2 size = float2(width, height);
     const float footprint_squared = max(dot(dx * size, dx * size), dot(dy * size, dy * size));
     const float lod = 0.5 * log2(max(footprint_squared, 1.0e-20));
+    // SampleGrad may approximate oblique footprint lengths. Use the same
+    // isotropic LOD for default trilinear filtering and authored filters.
+    const float level = clamp(lod, 0.0, float(max(levels, 1u) - 1u));
+    if (parameters.filtering == 0u)
+    {
+        return texture.SampleLevel(material_sampler_resource(parameters), uv, level);
+    }
     const bool nearest_mag = (parameters.filtering & 1u) != 0u;
     const bool nearest_min = (parameters.filtering & 2u) != 0u;
     const uint mip_filter = (parameters.filtering >> 2u) & 3u; // Linear, nearest, none.
@@ -109,7 +116,6 @@ float4 material_sample_filtered_impl(GpuTextureBinding parameters, float2 uv, fl
     {
         return material_sample_level(parameters, uv, 0u, nearest_min);
     }
-    const float level = clamp(lod, 0.0, float(max(levels, 1u) - 1u));
     if (mip_filter == 1u)
     {
         return material_sample_level(parameters, uv, uint(floor(level + 0.5)), nearest_min);
@@ -154,34 +160,17 @@ float4 material_sample_filtered(GpuTextureBinding parameters, float2 uv, float2 
     return float4(r, g, b, a);
 }
 
-public float4 sample_material_texture(uint binding, float2 uv)
-{
-    if (binding == 0u)
-    {
-        return 1.0;
-    }
-    const GpuTextureBinding parameters = material_bindings[binding];
-    if (parameters.filtering != 0u)
-    {
-        return material_sample_filtered(parameters, transform_texture_uv(binding, uv),
-                texture_uv_gradient(binding, ddx(uv)), texture_uv_gradient(binding, ddy(uv)));
-    }
-    return material_texture_resource(parameters).Sample(
-            material_sampler_resource(parameters), transform_texture_uv(binding, uv));
-}
-
 public float4 sample_material_texture_grad(uint binding, float2 uv, float2 dx, float2 dy)
 {
     if (binding == 0u) { return 1.0; }
     const GpuTextureBinding parameters = material_bindings[binding];
-    if (parameters.filtering != 0u)
-    {
-        return material_sample_filtered(parameters, transform_texture_uv(binding, uv),
-                texture_uv_gradient(binding, dx), texture_uv_gradient(binding, dy));
-    }
-    return material_texture_resource(parameters).SampleGrad(
-            material_sampler_resource(parameters), transform_texture_uv(binding, uv),
+    return material_sample_filtered(parameters, transform_texture_uv(binding, uv),
             texture_uv_gradient(binding, dx), texture_uv_gradient(binding, dy));
+}
+
+public float4 sample_material_texture(uint binding, float2 uv)
+{
+    return sample_material_texture_grad(binding, uv, ddx(uv), ddy(uv));
 }
 
 public float4 sample_material_texture_base_level(uint binding, float2 uv)

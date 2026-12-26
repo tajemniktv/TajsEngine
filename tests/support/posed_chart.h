@@ -6,6 +6,7 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <string_view>
 
 namespace tajs::test::chart {
@@ -41,11 +42,15 @@ scene::Camera probe_camera();
 
 // Every reader starts from the saved Scene after the source files go offline.
 struct Fixture {
-    explicit Fixture(std::filesystem::path const& directory, std::string_view name = "chart.glb", bool authored_tangents = false);
+    explicit Fixture(std::filesystem::path const& directory, std::string_view name = "chart.glb", bool authored_tangents = false,
+                     std::optional<unsigned> hole_column = {});
     scene::SceneDocument const& graph() const;
     assets::StaticMeshAsset const& mesh() const;
     scene::RenderWorldSnapshot evaluate(float seconds);
     scene::RenderWorldSnapshot advance(float elapsed_seconds);
+    // Refresh the standalone .gltf with a 7 × 5 mask on transformed UV1,
+    // emission on UV0 and a known tilt in the mirrored tangent frame.
+    scene::RenderWorldSnapshot reimport_cutout(unsigned hole_column);
 
     assets::AssetDatabase database;
     assets::AssetId       mesh_id{}, scene_id{};

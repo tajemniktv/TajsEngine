@@ -365,6 +365,20 @@ TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
 
     ASSERT_NO_FATAL_FAILURE(check_chart(fixture.evaluate(0.F), chart::rest));
     ASSERT_NO_FATAL_FAILURE(check_chart(posed_world, chart::posed));
+
+    // Both first probes pass vertex coverage. Their transformed UV1 reads
+    // are (2,1) and (3,3). UV0 would select column 1 for both.
+    chart::Fixture textured(temp.path() / "Paint", "chart.gltf", false, 3U);
+    for (unsigned hole : {3U, 2U}) {
+        SCOPED_TRACE(hole);
+        auto refreshed = hole == 3 ? textured.evaluate(1.F) : textured.reimport_cutout(hole);
+        refreshed.sections.push_back(background);
+        for (auto const& probe : chart::posed) {
+            bool const covered = probe.covered && hole != 2 + probe.triangle;
+            check_sample(refreshed, probe, covered ? textured.entity : behind, covered ? 0U : behind_primitive,
+                         covered ? probe.z : behind_z);
+        }
+    }
 }
 
 // A long thin face can have a well-defined hit even when the two long

@@ -4,6 +4,23 @@
 
 namespace tajs::renderer {
 namespace {
+// The primary can fall back independently of the transport method. This
+// describes its policy, whether or not a particular hit has a map.
+struct SamplingPolicy {
+    std::string_view  id;
+    std::wstring_view label;
+};
+
+SamplingPolicy primary_sampling(FramePlan const& plan) {
+    if (plan.primary.effective == FrameProvider::HardwareRaster) {
+        return {"raster_gradients", L"Raster gradients"};
+    }
+    if (plan.primary.effective == FrameProvider::SoftwarePrimary) {
+        return {"resident_base_mip", L"Resident base mip · no ray gradients"};
+    }
+    return {"inactive", L"Inactive"};
+}
+
 std::string_view provider_id(FrameProvider provider) {
     switch (provider) {
         case FrameProvider::Unavailable:
@@ -207,6 +224,9 @@ ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view k
 std::wstring_view effective_method_label(FramePlan const& plan, std::string_view key) {
     if (!plan.available())
         return L"Unavailable";
+    if (key == "primary_material_sampling") {
+        return primary_sampling(plan).label;
+    }
     if (key == "lighting_transport")
         return plan.integrates_paths() ? L"Path integration" : plan.transport.surface ? L"Composable lighting" : L"Inactive";
     if (plan.integrates_paths()) {
@@ -452,13 +472,12 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
             settings["shadow_atlas_unmapped_rows"] = resolved->shadow_work.unmapped_rows;
             settings["shadow_atlas_shared_rows"] = resolved->shadow_work.shared_rows;
         }
-        // A sampling policy, independent of whether a particular hit has a map.
         // Shared raster path guides and subsequent ray evaluations can differ.
-        settings["primary_material_sampling"] = resolved->primary.effective == FrameProvider::HardwareRaster    ? "raster_gradients"
-                                                : resolved->primary.effective == FrameProvider::SoftwarePrimary ? "resident_base_mip"
-                                                                                                                : "inactive";
-        settings["material_sampling_policy"] = {
-            {"raster_surface", "gradients"}, {"traced_surface", "resident_base_mip"}, {"coverage", "resident_base_mip"}};
+        settings["primary_material_sampling"] = primary_sampling(*resolved).id;
+        settings["material_sampling_policy"] = {{"raster_surface", "gradients"},
+                                                {"traced_surface", "resident_base_mip"},
+                                                {"traced_surface_reason", "no_ray_gradients"},
+                                                {"coverage", "resident_base_mip"}};
         settings["material_resolve"] = paths ? (resolved->path_uses_surface() ? "shared_surface_path" : "ray_path")
                                        : !resolved->executes(Stage::Lighting) ? "inactive"
                                        : frame.software_primary()             ? "shared_ray_surface"

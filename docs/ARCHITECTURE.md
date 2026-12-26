@@ -2263,6 +2263,14 @@ face. Integration must check clipping, edge ownership and occlusion
 before reusing a surface. A failed projection is unknown, distinct from
 a valid constant UV field.
 
+The [material sampler](../engine/renderer/materials/material-sampling.slang)
+computes isotropic mip levels from the longer transformed texel gradient,
+including for default trilinear filtering. Hardware gradient estimates can
+differ for oblique footprints. GPU diagnostics and capture reports identify
+the effective primary sampling policy. A traced hit without ray gradients
+can differ in color from a minified raster sample even when the triangle
+and texture coordinates agree.
+
 The evaluated mesh owns the tangent UV set. Its identity travels with
 the material row across page replacements and ray instance reordering.
 A normal binding can reuse the authored frame on that UV set under

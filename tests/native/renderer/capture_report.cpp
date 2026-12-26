@@ -301,6 +301,8 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(paths.at("lighting_transport"), "path");
     EXPECT_EQ(paths.at("primary_visibility"), "software_ray");
     EXPECT_EQ(paths.at("primary_material_sampling"), "resident_base_mip");
+    EXPECT_EQ(paths.at("material_sampling_policy").at("traced_surface_reason"), "no_ray_gradients");
+    EXPECT_EQ(effective_method_label(frames[2].plan, "primary_material_sampling"), L"Resident base mip · no ray gradients");
     EXPECT_FALSE(paths.contains("opaque_shading"));
     EXPECT_EQ(paths.at("shadow_method"), "ray_traced");
     EXPECT_TRUE(paths.at("shadow_filter").is_null());
@@ -313,6 +315,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_TRUE(captures.at(3).at("effective_settings").is_null());
     EXPECT_TRUE(captures.at(3).at("contributions").at("effective").is_null());
     EXPECT_EQ(effective_method_label(frames[3].plan, "lighting_transport"), L"Unavailable");
+    EXPECT_EQ(effective_method_label(frames[3].plan, "primary_material_sampling"), L"Unavailable");
 }
 
 TEST(RendererCaptureReport, PrimaryGuidesDiscloseExcludedViewLayers) {
@@ -698,6 +701,7 @@ TEST(RendererCaptureReportGpu, FallbackAndSerializedReport) {
     EXPECT_FALSE(captured.at("providers").contains("opaque_shading"));
     EXPECT_EQ(captured.at("effective_settings").at("material_resolve"), "fused");
     EXPECT_EQ(captured.at("effective_settings").at("primary_material_sampling"), "raster_gradients");
+    EXPECT_EQ(effective_method_label(frame.plan, "primary_material_sampling"), L"Raster gradients");
     EXPECT_EQ(captured.at("effective_settings").at("material_sampling_policy").at("coverage"), "resident_base_mip");
     EXPECT_EQ(captured.at("linear_product"), "composited_scene_radiance");
     EXPECT_EQ(captured.at("indirect_work").at("view"), "none");

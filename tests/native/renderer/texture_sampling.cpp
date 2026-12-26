@@ -94,6 +94,13 @@ Fixture fixture() {
                                 auto const step = std::exp2(lod) / 8.F;
                                 result.probes.push_back({index, 0U, uv, {step, 0}, {0, step}});
                             }
+                            // Oblique, unequal axes like a foreshortened chart. A (2,1)
+                            // texel derivative spans sqrt(5). Check both major
+                            // axes against the independent isotropic mip weights.
+                            if (binding.filtering == 0U) {
+                                result.probes.push_back({index, 0U, uv, {.25F, .125F}, {0, .21875F}});
+                                result.probes.push_back({index, 0U, uv, {.1875F, 0}, {-.125F, .25F}});
+                            }
                         }
                     }
                 }

@@ -932,6 +932,10 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         }
         row(rows, name, std::format(L"{} → {}", renderer::provider_label(choice->requested), method));
     }
+    if (plan.available() && plan.primary.effective != renderer::FrameProvider::Unavailable) {
+        row(rows, L"Primary texture policy", std::wstring(renderer::effective_method_label(plan, "primary_material_sampling")));
+        row(rows, L"Cutout texture policy", L"Resident base mip · magnification filter");
+    }
     if (plan.transport.surface || plan.transport.paths) {
         row(rows, L"Light transport",
             std::format(L"{} → {}{}", plan.requested.path_transport ? L"Path" : L"Composable",
