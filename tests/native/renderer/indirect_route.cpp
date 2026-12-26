@@ -438,7 +438,7 @@ void compare_local_receiver(Renderer& view, scene::RenderWorldSnapshot const& wo
     }
 }
 
-void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, CameraCut cut) {
+void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, CameraCut cut, scene::RayBuildSettings build = {}) {
     auto world = test::route::make_world(probe.outside);
     test::route::pose(world, probe.outside, probe.pose);
     auto const at_depth = [&](double z) {
@@ -448,10 +448,15 @@ void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, Cam
         return DirectX::XMFLOAT3{float(x), float(y), float(z)};
     };
 
-    Renderer view(device, test::shader_assets());
-    view.resize(width, height);
-    static_cast<void>(test::publish(view, world, true));
     auto frame = options(Mode::RecoveredGeometry);
+    frame.ray_build = build;
+    Renderer view(device, test::shader_assets(), {}, RendererLifetime::WaitForIdle, frame.ray_geometry_mode, build);
+    view.resize(width, height);
+    auto const stats = test::publish(view, world, true);
+    if (!build.share_indexed_triangles) {
+        ASSERT_EQ(stats.ray_atlas_update.indexed_triangles, 0U);
+        ASSERT_FALSE(view.ray_build().split_triangles);
+    }
     frame.gpu_geometry = gpu;
     frame.shadow_receiver = probe.request;
     frame.static_mesh_lod_error_pixels = cut.target;
@@ -494,6 +499,9 @@ void check_receiver(graphics::Device& device, ReceiverProbe probe, bool gpu, Cam
         }
         EXPECT_FLOAT_EQ(measured.visibility, probe.outside ? 1.F : 0.F);
         bool const projected = measured.flags & ReceiverProjected;
+        if (probe.outside && !gpu && cut.target == 2.F) {
+            EXPECT_TRUE(projected);
+        }
         auto const check_regular = [&] {
             if (cut.target != 2.F)
                 return;
@@ -577,6 +585,10 @@ TEST(RendererIndirectRouteGpu, CameraRecoveryPreservesShadowVisibility) {
             }
         }
     }
+    // At this cut the open-sky receiver is buried by 8.7 mm. Both map
+    // resolves must also find its source through the interleaved triangle SRV.
+    SCOPED_TRACE("interleaved source triangles");
+    check_receiver(device, probes[0], false, {2.F, 2048}, {.share_indexed_triangles = false});
 }
 
 void check_spot_lighting(Renderer& view, scene::RenderWorldSnapshot& world, FrameOptions frame, ShadowReceiverRequest request,

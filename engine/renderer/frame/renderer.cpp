@@ -2688,6 +2688,8 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     auto* const pipeline = pipelines_.visibility_pipeline(options).Get();
     list.SetPipelineState(pipeline);
+    // Directional maps can also project a receiver onto interleaved source triangles.
+    list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
     if (resolve) {
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
         list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
@@ -2713,7 +2715,6 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
         list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters.data(), 0U);
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::ShadowMap)));
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
-        list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
         {
             auto const detail = gpu_detail(list, "Fullscreen shadow draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);
@@ -2721,7 +2722,6 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions con
     } else if (ray_traced) {
         list.SetGraphicsRootDescriptorTable(1U, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
         list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
-        list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
         {
             auto const detail = gpu_detail(list, "Fullscreen shadow draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);
