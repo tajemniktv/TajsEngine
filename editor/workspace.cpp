@@ -490,9 +490,13 @@ void Workspace::State::send(Event event) {
             }
         }
     }
-    // Pending text may become the next history entry when the command is queued.
-    if (!history_command(event.action) && !command_available(event.action, event.entity != 0)) {
+    // Pending Edit text can become the next history entry. A live World
+    // must not queue history commands that could execute after Stop.
+    if ((!history_command(event.action) || live_world()) && !command_available(event.action, event.entity != 0)) {
         return;
+    }
+    if (event.action == Action::PlayScene || event.action == Action::ToggleSimulation) {
+        event.stop_live_world = live_world();
     }
     switch (event.action) {
         // Opening the project menu traps focus. Publish pending text first

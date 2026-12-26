@@ -5660,7 +5660,7 @@ private:
         current.orbit.reset();
         current.completed_frame.reset();
         ++current.cadence_epoch;
-        context_window().suspend_scene_input();
+        context_window().reset_scene_input();
         context_workspace().set_status(L"Play World is read-only. Open another viewport to edit the Scene.");
         sync_active_document();
     }
@@ -5669,7 +5669,10 @@ private:
         current.viewport.stop_play();
         current.completed_frame.reset();
         ++current.cadence_epoch;
-        context_window().suspend_scene_input();
+        if (&current != &scene_runtime()) {
+            return;
+        }
+        context_window().reset_scene_input();
         context_workspace().set_status(std::move(status));
         sync_active_document();
     }
@@ -5712,6 +5715,12 @@ private:
     }
 
     void dispatch(Event const& event) {
+        // A worker can finish between polling a Stop and dispatching it. A
+        // second click in that same input batch must not start a new World.
+        if ((event.action == Action::PlayScene || event.action == Action::ToggleSimulation) &&
+            event.stop_live_world != scene_runtime().viewport.live()) {
+            return;
+        }
         if (actions_.transition() || ((!history_command(event.action) || scene_runtime().viewport.live()) &&
                                       !context_workspace().command_available(event.action, event.entity != 0))) {
             return;
@@ -5774,7 +5783,7 @@ private:
                 auto& viewport = scene_runtime().viewport;
                 viewport.toggle_simulation(level_document(), *project_.session().database(), scene_view(),
                                            renderer::render_extraction(project_.session().settings().values));
-                context_window().suspend_scene_input();
+                context_window().reset_scene_input();
                 context_workspace().set_status(viewport.simulating() ? L"Simulation is read-only. Open another viewport to edit the Scene."
                                                                      : L"");
                 sync_active_document();
@@ -5992,7 +6001,7 @@ private:
             finish_move(true);
             if (active_level_id()) {
                 if (scene_runtime().viewport.simulating()) {
-                    dispatch({.action = Action::ToggleSimulation});
+                    dispatch({.action = Action::ToggleSimulation, .stop_live_world = true});
                     return;
                 }
                 set_camera_preview(0U);
@@ -6243,7 +6252,7 @@ private:
         }
         auto const id = views_.active(context_host_);
         actions_.push(context_host_, project_.generation(), Continuation{[this, id, completed = std::move(completed)] {
-                          if (!accepts_source(id, context_host_)) {
+                          if (!accepts_source(id, context_host_) || scene_runtime().viewport.live()) {
                               return;
                           }
                           auto const& view = *views_.find(id);

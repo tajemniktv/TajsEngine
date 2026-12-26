@@ -64,7 +64,9 @@ public:
     void set_file_drop_handler(FileDrop handler);
     void set_scene_region(RECT const region) { scene_region_ = region; }
     void focus_scene() { scene_focused_ = true; }
+    // Pausing navigation preserves held keys. Changing Worlds requires a fresh press.
     void suspend_scene_input();
+    void reset_scene_input();
     void set_shortcuts(std::span<ACCEL> shortcuts);
     [[nodiscard]] bool poll(bool preserve_quit = false) const;
     bool take_key(unsigned key, bool shifted = false);
@@ -95,6 +97,10 @@ public:
     [[nodiscard]] std::filesystem::path select_capture(std::wstring const& filename) const;
     void open_document(std::filesystem::path const& path) const;
 
+protected:
+    // Thread-local key state before the native foreground and focus checks in down().
+    [[nodiscard]] bool scene_key_down(int key) const;
+
 private:
     std::filesystem::path file_dialog(bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename) const;
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -123,6 +129,7 @@ private:
     RECT                                 scene_region_{};
     HACCEL                               shortcuts_ = nullptr;
     std::array<std::array<bool, 256>, 2> pressed_{};
+    std::array<BYTE, 256>                held_at_reset_{};
     std::vector<PointerEvent>            pointer_events_;
     POINT                                mouse_{}, mouse_delta_{};
 

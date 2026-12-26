@@ -5,6 +5,7 @@
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/workspace.h"
 #include "editor/workspace_layout.h"
+#include "editor/scene_viewport.h"
 #include "engine/platform/window.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/core/log.h"
@@ -21,6 +22,17 @@ namespace {
 // stop the next desktop test from servicing its automation requests.
 struct TestWindow final : tajs::platform::Window {
     TestWindow() : Window(nullptr) { set_quit_on_destroy(false); }
+    using Window::scene_key_down;
+};
+
+struct ThreadKeyboard {
+    BYTE keys[256]{};
+    bool valid = GetKeyboardState(keys) != FALSE;
+    ~ThreadKeyboard() {
+        if (valid) {
+            SetKeyboardState(keys);
+        }
+    }
 };
 } // namespace
 
@@ -1032,14 +1044,7 @@ TEST(EditorInputDesktop, GeometryKeysKeepPressModifiers) {
     using namespace tajs;
     TestWindow window;
     window.focus_scene();
-    struct ThreadKeyboard {
-        BYTE keys[256]{};
-        bool valid = GetKeyboardState(keys) != FALSE;
-        ~ThreadKeyboard() {
-            if (valid)
-                SetKeyboardState(keys);
-        }
-    } original;
+    ThreadKeyboard original;
     ASSERT_TRUE(original.valid);
     BYTE       keys[256]{};
     auto const press = [&](unsigned key, LPARAM repeat = 0) {
@@ -1068,6 +1073,78 @@ TEST(EditorInputDesktop, GeometryKeysKeepPressModifiers) {
         window.suspend_scene_input();
         EXPECT_FALSE(window.take_key(key, true));
     }
+}
+
+TEST(EditorInputDesktop, StopRequiresFreshCameraMovementKeys) {
+    TestWindow     window;
+    ThreadKeyboard original;
+    ASSERT_TRUE(original.valid);
+    // Exercise the window's native key messages without taking desktop focus.
+    BYTE keys[256]{};
+    keys['W'] = keys[VK_SHIFT] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(keys));
+    SendMessageW(window.handle(), WM_KEYDOWN, VK_SHIFT, 0);
+    SendMessageW(window.handle(), WM_KEYDOWN, 'W', 0);
+    window.suspend_scene_input();
+    EXPECT_TRUE(window.scene_key_down('W'));
+    EXPECT_TRUE(window.scene_key_down(VK_SHIFT));
+
+    // Stop while moving. Autorepeat must not steer the restored Edit camera.
+    window.reset_scene_input();
+    SendMessageW(window.handle(), WM_KEYDOWN, 'W', 1LL << 30);
+    EXPECT_FALSE(window.scene_key_down('W'));
+    EXPECT_FALSE(window.scene_key_down(VK_SHIFT));
+    keys['D'] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(keys));
+    SendMessageW(window.handle(), WM_KEYDOWN, 'D', 0);
+    EXPECT_TRUE(window.scene_key_down('D'));
+    EXPECT_FALSE(window.scene_key_down('W'));
+
+    keys['W'] = 0;
+    ASSERT_TRUE(SetKeyboardState(keys));
+    SendMessageW(window.handle(), WM_KEYUP, 'W', 1LL << 30);
+    keys['W'] = 0x80;
+    ASSERT_TRUE(SetKeyboardState(keys));
+    SendMessageW(window.handle(), WM_KEYDOWN, 'W', 0);
+    EXPECT_TRUE(window.scene_key_down('W'));
+    EXPECT_FALSE(window.scene_key_down(VK_SHIFT));
+    EXPECT_FALSE(window.down('W')); // A hidden window still has no native focus.
+}
+
+TEST(EditorInputDesktop, QueuedStopCannotRestartOrUndoAfterReturningToEdit) {
+    using namespace tajs;
+    TestWindow                            window;
+    std::vector<editor::WorkspaceCommand> commands;
+    editor::Workspace                     workspace(window);
+    workspace.set_command_sink([&](editor::WorkspaceCommand command) { commands.push_back(std::move(command)); });
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
+                                  .title = L"Draft",
+                                  .scene_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                1);
+    scene::SceneDocument  draft;
+    assets::AssetDatabase database;
+    auto                  simulation = std::make_shared<editor::SceneSimulation>(draft, database, scene::RenderExtraction{}, 0);
+    workspace.set_live_world({}, simulation);
+    using enum editor::Action;
+    // Both clicks precede dispatch. The first can stop the session, but
+    // neither the repeated Stop nor the following Undo belongs to Edit.
+    for (auto action : {ToggleSimulation, ToggleSimulation, Undo, Redo, UndoProject, RedoProject}) {
+        workspace.command({.action = action});
+    }
+    workspace.set_live_world({}, {});
+    EXPECT_EQ(commands.size(), 2U);
+    for (auto const& command : commands) {
+        auto const& event = std::get<editor::Event>(command);
+        EXPECT_EQ(event.action, ToggleSimulation);
+        EXPECT_TRUE(event.stop_live_world);
+    }
+    commands.clear();
+    workspace.command({.action = ToggleSimulation});
+    workspace.command({.action = Undo});
+    ASSERT_EQ(commands.size(), 2U);
+    EXPECT_FALSE(std::get<editor::Event>(commands.front()).stop_live_world);
+    EXPECT_EQ(std::get<editor::Event>(commands.back()).action, Undo);
 }
 
 TEST(EditorInputDesktop, GeometryViewShortcuts) {

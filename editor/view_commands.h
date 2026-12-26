@@ -35,6 +35,7 @@ struct Event {
     ui::SelectionChange          selection_change = ui::SelectionChange::Replace;
     std::uint64_t                history_action = 0;
     HistoryScope                 history_scope{};
+    bool                         stop_live_world = false;
 };
 
 enum class AssetAction {

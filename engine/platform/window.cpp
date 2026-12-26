@@ -630,7 +630,12 @@ float Window::system_text_scale() noexcept { return TextScaleWatcher::instance()
 bool Window::system_text_scale_available() noexcept { return TextScaleWatcher::instance().available(); }
 
 bool Window::down(int const key) const {
-    return scene_focused_ && GetForegroundWindow() == window_ && GetFocus() == window_ && GetKeyState(key) < 0;
+    return scene_focused_ && GetForegroundWindow() == window_ && GetFocus() == window_ && scene_key_down(key);
+}
+
+bool Window::scene_key_down(int const key) const {
+    auto const index = static_cast<unsigned>(key);
+    return index < held_at_reset_.size() && !(held_at_reset_[index] & 0x80) && GetKeyState(key) < 0;
 }
 
 POINT Window::take_mouse_delta() { return std::exchange(mouse_delta_, POINT{}); }
@@ -1133,6 +1138,15 @@ void Window::suspend_scene_input() {
     mouse_delta_ = {};
 }
 
+void Window::reset_scene_input() {
+    suspend_scene_input();
+    // GetKeyState still reports keys held while the previous World was active.
+    // If the snapshot fails, require a fresh press for every key.
+    if (!GetKeyboardState(held_at_reset_.data())) {
+        held_at_reset_.fill(0x80);
+    }
+}
+
 void Window::cancel_window_move() {
     if (std::exchange(moving_window_, false) && move_preview_) {
         move_preview_(std::nullopt);
@@ -1140,6 +1154,10 @@ void Window::cancel_window_move() {
 }
 
 std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wparam, LPARAM const lparam) {
+    if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wparam < held_at_reset_.size() && !(lparam & (1LL << 30))) {
+        // A release may have gone to another window. Only a fresh press resumes navigation.
+        held_at_reset_[wparam] = 0;
+    }
     POINT window_point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
     if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) && ScreenToClient(window_, &window_point) == FALSE) {
         return std::nullopt;
