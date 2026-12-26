@@ -5,7 +5,7 @@
 
 namespace tajs::editor {
 class EditorWindow;
-class LevelViewport;
+class SceneViewport;
 struct SceneDocumentViewState;
 }
 namespace tajs::graphics {
@@ -14,7 +14,7 @@ class Device;
 namespace tajs::test {
 struct SceneViewport {
     editor::EditorWindow&           host;
-    editor::LevelViewport&          viewport;
+    editor::SceneViewport&          viewport;
     editor::SceneDocumentViewState& view;
 };
 

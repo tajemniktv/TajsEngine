@@ -28,7 +28,7 @@ TEST(EditorInputDesktop, SculptHoverReceivesModifierChangesWithoutPointerMotion)
              .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
              .title = L"Terrain",
              .dirty = false,
-             .level_state = level},
+             .scene_state = level},
         },
         1);
     workspace.resize(1280.F, 720.F);
@@ -67,7 +67,7 @@ TEST(EditorInputDesktop, TerrainControlsScrollInCompactDocument) {
                                   .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Terrain",
                                   .dirty = false,
-                                  .level_state = level}},
+                                  .scene_state = level}},
                                 1, true);
     workspace.resize(360.F, 280.F);
 
@@ -460,7 +460,7 @@ TEST(EditorInputDesktop, ViewportWarningsStackAndLogOnChange) {
                                   .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Scene",
                                   .dirty = false,
-                                  .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                  .scene_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                 1);
     auto completed = std::make_shared<renderer::CompletedRenderFrame>();
     completed->plan.output_producer.effective = renderer::FrameProvider::SurfaceLighting;
@@ -544,7 +544,7 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
                                   .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Scene",
                                   .dirty = false,
-                                  .level_state = level}},
+                                  .scene_state = level}},
                                 1);
     auto const diagnostics = std::make_shared<editor::DiagnosticsView>();
     workspace.bind_diagnostics(diagnostics);
@@ -931,7 +931,7 @@ TEST(EditorInputDesktop, CompactSettingsKeepTheLastRenderAndDiagnosticsFieldsRea
                                                      .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                                      .title = L"Scene",
                                                      .dirty = false,
-                                                     .level_state = std::make_shared<editor::SceneDocumentViewState>()},
+                                                     .scene_state = std::make_shared<editor::SceneDocumentViewState>()},
                                                     {.view = 2,
                                                      .document = {scene::DocumentKind::ProjectSettings, {}},
                                                      .title = L"Settings",
@@ -971,7 +971,7 @@ TEST(EditorInputDesktop, ViewportRoutesBothWheelsAndMiddleDrag) {
                                   .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Scene",
                                   .dirty = false,
-                                  .level_state = level}},
+                                  .scene_state = level}},
                                 1);
     workspace.resize(1280.F, 720.F);
     auto const      r = workspace.viewport_rect();
@@ -1071,7 +1071,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
     workspace.set_document_tabs({{.view = 1,
                                   .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                   .title = L"Geometry",
-                                  .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                  .scene_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                 1);
     auto const lighting = std::format("output.{}", static_cast<int>(renderer::Output::Lighting));
     workspace.show_view_picker();
@@ -1146,7 +1146,7 @@ TEST(EditorInputDesktop, AppearancePreviewRevertSaveFailureAndMultiHostSync) {
                                        .document = {scene::DocumentKind::Scene, assets::new_asset_id()},
                                        .title = L"Detached",
                                        .dirty = false,
-                                       .level_state = std::make_shared<editor::SceneDocumentViewState>()}},
+                                       .scene_state = std::make_shared<editor::SceneDocumentViewState>()}},
                                      2);
     sync_hosts();
     main_host.resize(1280.F, 840.F);

@@ -117,7 +117,7 @@ constexpr std::array commands{
                   .scope = ShortcutScope::Content,
                   .shortcut = KeyChord{.key = 'A', .control = true, .shift = true}},
     EditorCommand{.action = DetachDocument, .id = "detach-document", .label = L"Detach active document"},
-    EditorCommand{.action = NewSceneViewport, .id = "new-level-viewport", .label = L"Open another viewport"},
+    EditorCommand{.action = NewSceneViewport, .id = "new-scene-viewport", .label = L"Open another viewport"},
     EditorCommand{.action = RedockDocument,
                   .id = "redock-document",
                   .label = L"Dock document in main window",

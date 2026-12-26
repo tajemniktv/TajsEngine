@@ -306,7 +306,7 @@ bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::Entit
 bool Workspace::State::command_available(Action action, bool explicit_entity) const {
     auto const* tab = active_tab();
     bool const  level = tab && tab->document.kind == scene::DocumentKind::Scene;
-    bool const  graph = tab && tab->level_state;
+    bool const  graph = tab && tab->scene_state;
     bool const  selected = graph && (explicit_entity || object.has_value());
     bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
@@ -386,7 +386,7 @@ void Workspace::State::send(Event event) {
     if (event.action == Action::DeleteObject || event.action == Action::DuplicateObject) {
         auto const ids = outliner_selection.items();
         if (selection_view == active_view && ids.size() > 1 &&
-            outliner_selection.contains(event.entity ? event.entity : level_view().selected_entity)) {
+            outliner_selection.contains(event.entity ? event.entity : scene_view().selected_entity)) {
             if (!source_edit_name.empty() || !std::ranges::all_of(ids, [this](auto id) { return structure_editable(id); })) {
                 return;
             }
@@ -464,9 +464,9 @@ assets::AssetId Workspace::State::active_document(scene::DocumentKind kind) cons
     return tab && tab->document.kind == kind ? tab->document.id : assets::AssetId{};
 }
 
-SceneDocumentViewState& Workspace::State::level_view() {
+SceneDocumentViewState& Workspace::State::scene_view() {
     auto const* tab = active_tab();
-    return tab && tab->level_state ? *tab->level_state : empty_level_view;
+    return tab && tab->scene_state ? *tab->scene_state : empty_scene_view;
 }
 
 void Workspace::State::update_title() const {
@@ -965,7 +965,7 @@ void Workspace::State::build_viewport(Item& root) {
 
     region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
     auto const* tab = active_tab();
-    auto const  level = tab ? tab->level_state : nullptr;
+    auto const  level = tab ? tab->scene_state : nullptr;
     bool const  sculpt = level && level->terrain_sculpt;
     auto        image = node("viewport.image", Role::Image, v, L"Live scene viewport");
     if (level) {
@@ -1900,7 +1900,7 @@ bool Workspace::input(InputEvent const& event) {
     if (event.type == InputType::PointerDown && !s.popup_menu.open() && !s.modal) {
         s.graph_input_focus = State::GraphInputFocus::None;
         auto const* tab = s.active_tab();
-        if (tab && tab->level_state) {
+        if (tab && tab->scene_state) {
             auto const* hierarchy = s.tree.find("outliner.entities");
             auto const* preview = s.tree.find("asset_document.preview");
             if (hierarchy && hierarchy->bounds.contains(event.position)) {
@@ -2398,7 +2398,7 @@ void Workspace::transfer_panel_state(DockPanel panel, Workspace const& source) {
 }
 
 void Workspace::show_inspector() {
-    state_->level_view().details_y = 0.0F;
+    state_->scene_view().details_y = 0.0F;
     state_->place_panel(DockPanel::Details);
 }
 
@@ -2547,7 +2547,7 @@ std::vector<Workspace::State::MenuItem> Workspace::State::entity_creation_items(
         MenuItem item{.id = "create.entity." + std::string(descriptor.key),
                       .label = wide(descriptor.label),
                       .choose = [this, parent, key = descriptor.key] {
-                          auto& view = level_view();
+                          auto& view = scene_view();
                           graph_input_focus = GraphInputFocus::Outliner;
                           view.expand_objects = true;
                           view.collapsed_entities.erase(parent);

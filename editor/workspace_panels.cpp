@@ -144,22 +144,22 @@ void Workspace::State::refresh_outliner() {
     std::optional<unsigned> collapsed_depth;
     for (std::size_t i = 0ULL; i < outliner.size(); ++i) {
         auto const& row = outliner[i];
-        if (level_view().outliner_search.empty()) {
+        if (scene_view().outliner_search.empty()) {
             if (collapsed_depth && row.depth > *collapsed_depth) {
                 continue;
             }
             collapsed_depth.reset();
-            if (row.expandable && level_view().collapsed_entities.contains(row.entity)) {
+            if (row.expandable && scene_view().collapsed_entities.contains(row.entity)) {
                 collapsed_depth = row.depth;
             }
         }
-        if (level_view().outliner_filter == OutlinerFilter::Visible && row.hidden) {
+        if (scene_view().outliner_filter == OutlinerFilter::Visible && row.hidden) {
             continue;
         }
-        if (level_view().outliner_filter == OutlinerFilter::Hidden && !row.hidden) {
+        if (scene_view().outliner_filter == OutlinerFilter::Hidden && !row.hidden) {
             continue;
         }
-        if (matches(row.name, level_view().outliner_search)) {
+        if (matches(row.name, scene_view().outliner_search)) {
             visible_objects.push_back(i);
         }
     }
@@ -297,7 +297,7 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
 void Workspace::State::build_camera_toolbar(Item& root, Box bounds) {
     auto& toolbar = region(root, "viewport.camera", Role::Group, bounds, L"Viewport camera", ui::rgb(0x181829, .88F));
     toolbar.block_input = true;
-    auto const  preview = level_view().preview_camera;
+    auto const  preview = scene_view().preview_camera;
     auto const  camera = std::ranges::find_if(scene_cameras, [preview](auto const& entry) { return entry.first == preview; });
     auto const  name = camera == scene_cameras.end() ? L"Editor camera" : camera->second + L" — Preview";
     bool const  compact = preview && bounds.width < 200.F;
@@ -309,7 +309,7 @@ void Workspace::State::build_camera_toolbar(Item& root, Box bounds) {
             if (!widget) {
                 return;
             }
-            auto const            preview = level_view().preview_camera;
+            auto const            preview = scene_view().preview_camera;
             std::vector<MenuItem> items;
             items.push_back({.id = "viewport.camera.editor", .label = L"Editor camera", .choose = [this] {
                                  send_asset({.action = AssetAction::ViewFromCamera});
@@ -350,13 +350,13 @@ void Workspace::State::select_row(OutlinerRow const& row, ui::SelectionChange op
 void Workspace::State::build_outliner(Item& root, Box b) {
     auto& dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
     auto& heading = label(dock, "outliner.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 51.0F, .height = 29.0F},
-                          active_tab() && active_tab()->level_state ? active_tab()->title : L"Hierarchy", text, true);
+                          active_tab() && active_tab()->scene_state ? active_tab()->title : L"Hierarchy", text, true);
     heading.on_paint = [heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::Hierarchy, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, heading_style, text);
     };
-    if (!active_tab() || !active_tab()->level_state) {
+    if (!active_tab() || !active_tab()->scene_state) {
         label(dock, "outliner.empty", {12.F, 46.F, b.width - 24.F, 26.F}, L"No hierarchy to display", muted);
         label(dock, "outliner.hint", {12.F, 73.F, b.width - 24.F, 26.F}, L"Open a Scene to edit entities.", muted);
         return;
@@ -378,11 +378,11 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     dock.add(std::move(search_icon));
     edit_field(
         dock, "outliner.search", {.x = 29.0F, .y = 39.0F, .width = b.width - 66.0F, .height = 26.0F}, L"Find objects",
-        level_view().outliner_search,
+        scene_view().outliner_search,
         [this](std::wstring value) {
-            level_view().outliner_search = std::move(value);
-            level_view().outliner_y = 0.0F;
-            level_view().expand_objects = true;
+            scene_view().outliner_search = std::move(value);
+            scene_view().outliner_y = 0.0F;
+            scene_view().expand_objects = true;
             refresh_outliner();
         },
         true, true);
@@ -393,32 +393,32 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                               for (unsigned i = 0U; i < names.size(); ++i) {
                                   auto const choice = static_cast<OutlinerFilter>(i);
                                   items.push_back({.id = key("outliner.filter", i), .label = names[i], .choose = [this, choice] {
-                                                       level_view().outliner_filter = choice;
-                                                       level_view().outliner_y = 0.0F;
-                                                       level_view().expand_objects = true;
+                                                       scene_view().outliner_filter = choice;
+                                                       scene_view().outliner_y = 0.0F;
+                                                       scene_view().expand_objects = true;
                                                        refresh_outliner();
                                                    }});
                               }
                               open_menu("menu.outliner.filter", {.x = b.right() - 35.0F, .y = b.y + 39.0F, .width = 26.0F, .height = 26.0F},
                                         std::move(items));
                           });
-    style_button(filter, Icon::Filter, level_view().outliner_filter != OutlinerFilter::All, true);
+    style_button(filter, Icon::Filter, scene_view().outliner_filter != OutlinerFilter::All, true);
     tooltips[filter.id] = filter.label;
 
     auto& scene_root = button(
         dock, "outliner.root", {.x = 8.0F, .y = 72.0F, .width = b.width - 16.0F, .height = 27.0F}, L"Scene",
         [this] {
-            level_view().expand_objects = !level_view().expand_objects;
-            level_view().outliner_y = 0.0F;
+            scene_view().expand_objects = !scene_view().expand_objects;
+            scene_view().outliner_y = 0.0F;
             request();
         },
-        true, false, Role::Toggle, level_view().expand_objects ? L"Expanded" : L"Collapsed");
-    ui::bind_disclosure(scene_root, level_view().expand_objects, [this](bool expanded) {
-        level_view().expand_objects = expanded;
-        level_view().outliner_y = 0.F;
+        true, false, Role::Toggle, scene_view().expand_objects ? L"Expanded" : L"Collapsed");
+    ui::bind_disclosure(scene_root, scene_view().expand_objects, [this](bool expanded) {
+        scene_view().expand_objects = expanded;
+        scene_view().outliner_y = 0.F;
         request();
     });
-    scene_root.on_paint = [open = level_view().expand_objects, control_style = ui_style->role(TextRole::Control)](Item const& self,
+    scene_root.on_paint = [open = scene_view().expand_objects, control_style = ui_style->role(TextRole::Control)](Item const& self,
                                                                                                                   DrawList&   out) {
         auto const b = self.bounds;
         if (self.hovered || self.focused) {
@@ -440,7 +440,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     }
     float const                     base_row_height = ui_style->control_height();
     Box const                       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
-    auto const                      count_rows = level_view().expand_objects ? shown : 0ULL;
+    auto const                      count_rows = scene_view().expand_objects ? shown : 0ULL;
     auto const                      row_id = [](OutlinerRow const& row) { return key("outliner.entity", row.entity); };
     std::vector<ui::CollectionItem> model_items;
     std::unordered_map<scene::EntityId, std::size_t> parents;
@@ -457,12 +457,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     auto const size = outliner_selection.items().size();
     auto       count = size > 1 ? std::format(L"{} selected", size) : std::format(L"{} entities", outliner.size());
     label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
-    outliner_model.update(std::move(model_items), 1U, base_row_height, view.height, level_view().outliner_y);
+    outliner_model.update(std::move(model_items), 1U, base_row_height, view.height, scene_view().outliner_y);
     auto const  control_style = ui_style->role(TextRole::Control);
-    auto const  range = outliner_model.visible_fitting(level_view().outliner_y, control_style, ui_style->metrics.min_padding_y * 2.F + 2.F);
+    auto const  range = outliner_model.visible_fitting(scene_view().outliner_y, control_style, ui_style->metrics.min_padding_y * 2.F + 2.F);
     float const row_height = outliner_model.pitch();
     float const content = outliner_model.extent();
-    auto&       list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
+    auto&       list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", scene_view().outliner_y, content);
     list.role = Role::Tree;
     auto scroll_input = list.on_input;
     list.on_input = [this, handler = std::move(scroll_input)](Item& self, InputEvent const& event) {
@@ -479,7 +479,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         }
         return handler ? handler(self, event) : InputReply::Ignored;
     };
-    if (level_view().expand_objects && shown == 0ULL) {
+    if (scene_view().expand_objects && shown == 0ULL) {
         label(list, "outliner.empty", {.x = 18.0F, .y = 0.0F, .width = view.width - 26.0F, .height = row_height}, L"No matching objects",
               muted);
     }
@@ -491,7 +491,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         list, tree, outliner_model,
         [this](std::size_t index, InputEvent const& event) {
             auto const& row = outliner[visible_objects[index]];
-            level_view().outliner_y = outliner_model.reveal(index, level_view().outliner_y);
+            scene_view().outliner_y = outliner_model.reveal(index, scene_view().outliner_y);
             pending_focus = outliner_model.items()[index].id;
             graph_input_focus = GraphInputFocus::Outliner;
             select_row(row, event.shift ? ui::SelectionChange::Extend : ui::SelectionChange::Replace);
@@ -512,7 +512,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                        ui::Action::ScrollIntoView};
             if (row.expandable) {
                 capabilities.expansion =
-                    level_view().collapsed_entities.contains(row.entity) ? ui::ExpansionState::Collapsed : ui::ExpansionState::Expanded;
+                    scene_view().collapsed_entities.contains(row.entity) ? ui::ExpansionState::Collapsed : ui::ExpansionState::Expanded;
                 actions.insert(actions.end(), {ui::Action::Expand, ui::Action::Collapse});
             }
             return ui::SemanticNode{.id = outliner_model.items()[index].id,
@@ -529,7 +529,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         [this](std::size_t index, ui::Action action) {
             auto const& row = outliner[visible_objects[index]];
             if (action == ui::Action::Focus || action == ui::Action::ScrollIntoView) {
-                level_view().outliner_y = outliner_model.reveal(index, level_view().outliner_y);
+                scene_view().outliner_y = outliner_model.reveal(index, scene_view().outliner_y);
                 if (action == ui::Action::Focus) {
                     pending_focus = outliner_model.items()[index].id;
                 }
@@ -541,9 +541,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                                                             : ui::SelectionChange::Replace);
             } else if (row.expandable && (action == ui::Action::Expand || action == ui::Action::Collapse)) {
                 if (action == ui::Action::Expand) {
-                    level_view().collapsed_entities.erase(row.entity);
+                    scene_view().collapsed_entities.erase(row.entity);
                 } else {
-                    level_view().collapsed_entities.insert(row.entity);
+                    scene_view().collapsed_entities.insert(row.entity);
                 }
                 refresh_outliner();
             } else {
@@ -553,7 +553,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         });
     for (std::size_t i = range.begin; i < range.end; ++i) {
         auto const& row = outliner[visible_objects[i]];
-        float const y = static_cast<float>(i) * row_height - level_view().outliner_y;
+        float const y = static_cast<float>(i) * row_height - scene_view().outliner_y;
         auto const  indent = static_cast<float>(std::min(row.depth, 9U)) * 12.0F;
         auto const  inset = 15.0F + std::clamp(indent, 0.0F, std::max(0.0F, view.width - 115.0F));
         auto const  select = [this, index = row.object, id = row.entity](Action action) {
@@ -750,13 +750,13 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     self.value == L"Visible in viewport" ? text : muted);
         };
         if (row.expandable) {
-            bool const expanded = !level_view().collapsed_entities.contains(row.entity);
+            bool const expanded = !scene_view().collapsed_entities.contains(row.entity);
             auto&      disclosure = button(
                 list, key("outliner.disclosure", row.entity), {.x = inset - 15.F, .y = y, .width = 15.F, .height = row_height - 2.F},
                 (expanded ? L"Collapse " : L"Expand ") + row.name,
                 [this, id = row.entity] {
-                    if (!level_view().collapsed_entities.erase(id)) {
-                        level_view().collapsed_entities.insert(id);
+                    if (!scene_view().collapsed_entities.erase(id)) {
+                        scene_view().collapsed_entities.insert(id);
                     }
                     refresh_outliner();
                 },
@@ -764,9 +764,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             style_button(disclosure, expanded ? Icon::ChevronDown : Icon::ChevronRight, false, true, true);
             ui::bind_disclosure(widget, expanded, [this, id = row.entity](bool expanded) {
                 if (expanded) {
-                    level_view().collapsed_entities.erase(id);
+                    scene_view().collapsed_entities.erase(id);
                 } else {
-                    level_view().collapsed_entities.insert(id);
+                    scene_view().collapsed_entities.insert(id);
                 }
                 refresh_outliner();
             });
@@ -815,7 +815,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         style_button(visibility, row.hidden ? Icon::EyeOff : Icon::Eye, false, true, true);
         tooltips[visibility.id] = visibility.label;
     }
-    scrollbar(dock, "outliner.scroll", {.x = b.width - 11.0F, .y = view.y, .width = 10.0F, .height = view.height}, level_view().outliner_y,
+    scrollbar(dock, "outliner.scroll", {.x = b.width - 11.0F, .y = view.y, .width = 10.0F, .height = view.height}, scene_view().outliner_y,
               content);
     constexpr float                        action_margin = 9.F;
     constexpr float                        action_gap = 6.F;
@@ -851,7 +851,7 @@ void Workspace::reveal_selection() {
     if (!s.object) {
         return;
     }
-    auto&      view = s.level_view();
+    auto&      view = s.scene_view();
     auto const row = std::ranges::find_if(s.outliner, [&](auto const& item) { return item.entity == s.object->id; });
     if (row == s.outliner.end()) {
         return;
@@ -897,7 +897,7 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
     auto const* object = snapshot ? &*snapshot : nullptr;
     auto const  selected = valid ? selection : no_selection;
     auto const  entity = object ? object->id : scene::EntityId{};
-    auto&       view = s.level_view();
+    auto&       view = s.scene_view();
     if (view.inspected_entity != entity) {
         view.inspected_entity = entity;
         view.details_y = 0.0F;
@@ -957,19 +957,19 @@ void Workspace::update_drag(scene::EntityRecord const& object, bool const dirty)
 
 void Workspace::State::build_details(Item& root, Box b) {
     auto const* tab = active_tab();
-    if (tab && tab->asset_state && !tab->level_state) {
+    if (tab && tab->asset_state && !tab->scene_state) {
         build_asset_inspector(root, b, *tab);
         return;
     }
     auto& dock = region(root, "dock.details", Role::Panel, b, L"Details");
     auto& heading = label(dock, "details.title", {.x = 10.0F, .y = 5.0F, .width = b.width - 22.0F, .height = 29.0F},
-                          tab && tab->level_state ? L"Entity" : L"Asset", text, true);
+                          tab && tab->scene_state ? L"Entity" : L"Asset", text, true);
     heading.on_paint = [heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::List, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, heading_style, text);
     };
-    if (!tab || !tab->level_state) {
+    if (!tab || !tab->scene_state) {
         auto const  selected = content.single_selection();
         auto const* key = selected ? std::get_if<scene::DocumentKey>(&*selected) : nullptr;
         auto const* record = key ? native_assets().find(key->id) : nullptr;
@@ -1190,11 +1190,11 @@ void Workspace::State::build_details(Item& root, Box b) {
                              bool expanded_by_default = true) {
         finish_section();
         auto const component = descriptor ? descriptor->key : std::string_view{};
-        auto&      expanded = level_view().inspector_sections.try_emplace(id, expanded_by_default).first->second;
-        if (descriptor && level_view().focus_component == component) {
+        auto&      expanded = scene_view().inspector_sections.try_emplace(id, expanded_by_default).first->second;
+        if (descriptor && scene_view().focus_component == component) {
             expanded = true;
-            level_view().details_y = y;
-            level_view().focus_component.clear();
+            scene_view().details_y = y;
+            scene_view().focus_component.clear();
         }
         auto card = node("", Role::None, {.y = y, .width = w});
         card.on_paint = [](Item const& self, DrawList& out) { surface(out, self.bounds, header, true); };
@@ -1202,7 +1202,7 @@ void Workspace::State::build_details(Item& root, Box b) {
         auto& widget = button(
             list, id, {.x = 2.0F, .y = y + 2.0F, .width = w - (component.empty() ? 4.0F : 58.0F), .height = 25.0F}, title,
             [this, id, expanded_by_default] {
-                auto& open = level_view().inspector_sections.try_emplace(id, expanded_by_default).first->second;
+                auto& open = scene_view().inspector_sections.try_emplace(id, expanded_by_default).first->second;
                 open = !open;
                 request();
             },
@@ -1215,7 +1215,7 @@ void Workspace::State::build_details(Item& root, Box b) {
             caption(out, {.x = b.x + 25.0F, .y = b.y, .width = b.width - 31.0F, .height = b.height}, self.label, heading_style, text);
         };
         ui::bind_disclosure(widget, [this, id](bool open) {
-            level_view().inspector_sections[id] = open;
+            scene_view().inspector_sections[id] = open;
             request();
         });
         if (descriptor) {
@@ -1439,7 +1439,7 @@ void Workspace::State::build_details(Item& root, Box b) {
             component_button(
                 "details.camera.align", L"Align camera to viewport",
                 [this, entity] { send_asset({.action = AssetAction::AlignCameraToView, .entity = entity}); },
-                level_view().preview_camera == 0U);
+                scene_view().preview_camera == 0U);
         }
         choice_field("camera.projection", L"Projection", orthographic ? "orthographic" : "perspective",
                      {{"perspective", L"Perspective"}, {"orthographic", L"Orthographic"}});
@@ -1558,7 +1558,7 @@ void Workspace::State::build_details(Item& root, Box b) {
                     list, "details.environment.clock.next", {.x = step_width + 8.F, .y = y, .width = step_width, .height = 24.F}, L"+5 min",
                     [edit_clock] { edit_clock("step_minutes", L"5"); }, !clock->playing);
                 y += row;
-                bool const finished = live && clock->playing && level_view().sky_clock_finished;
+                bool const finished = live && clock->playing && scene_view().sky_clock_finished;
                 if (finished) {
                     label(list, "details.environment.clock.finished", {.x = 4.F, .y = y, .width = w - 8.F, .height = 24.F},
                           L"Playback stopped at the end of 2100", muted);
@@ -1580,11 +1580,11 @@ void Workspace::State::build_details(Item& root, Box b) {
             }
         }
         auto const environment_section = [&](unsigned index, std::string id, std::wstring title) {
-            bool const expanded = level_view().environment_sections.at(index);
+            bool const expanded = scene_view().environment_sections.at(index);
             auto&      disclosure = button(
                 list, "details.environment." + id, {4.F, y, w - 8.F, 24.F}, std::move(title),
                 [this, index] {
-                    auto& open = level_view().environment_sections.at(index);
+                    auto& open = scene_view().environment_sections.at(index);
                     open = !open;
                     request();
                 },
@@ -1820,8 +1820,8 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
     }
     finish_section();
-    controls.layout_scroll_content(list, level_view().details_y, y);
-    scrollbar(dock, "details.scroll", {.x = b.width - 12.0F, .y = view.y, .width = 10.0F, .height = view.height}, level_view().details_y,
+    controls.layout_scroll_content(list, scene_view().details_y, y);
+    scrollbar(dock, "details.scroll", {.x = b.width - 12.0F, .y = view.y, .width = 10.0F, .height = view.height}, scene_view().details_y,
               y);
 }
 

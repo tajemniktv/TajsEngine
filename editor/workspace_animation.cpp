@@ -26,7 +26,7 @@ void Workspace::State::animation_timeline(Item& list, float& y, float width, flo
         y += row;
         return;
     }
-    auto& cursor = level_view().animation_cursor;
+    auto& cursor = scene_view().animation_cursor;
     if (cursor.source != record.id || cursor.clip != clip_index || cursor.track >= clip.tracks.size() ||
         !assets::editable_animation_track(clip.tracks[cursor.track])) {
         cursor = {record.id, clip_index, static_cast<std::size_t>(first - clip.tracks.begin()), 0U};
@@ -49,8 +49,8 @@ void Workspace::State::animation_timeline(Item& list, float& y, float width, flo
         for (std::size_t i = 0; i < tracks.size(); ++i) {
             if (assets::editable_animation_track(tracks[i])) {
                 items.push_back({.id = "animation.track." + std::to_string(i), .label = title(i), .choose = [this, i] {
-                                     level_view().animation_cursor.track = i;
-                                     level_view().animation_cursor.key = 0;
+                                     scene_view().animation_cursor.track = i;
+                                     scene_view().animation_cursor.key = 0;
                                      request();
                                  }});
             }
@@ -62,7 +62,7 @@ void Workspace::State::animation_timeline(Item& list, float& y, float width, flo
     y += row;
     auto const select_key = [this, source, cursor, entity](std::size_t index) {
         auto const time = source->clips[cursor.clip].tracks[cursor.track].times[index];
-        level_view().animation_cursor.key = index;
+        scene_view().animation_cursor.key = index;
         send_asset({.action = AssetAction::PreviewAnimation, .property = "seek", .value = std::format(L"{}", time), .entity = entity});
         request();
     };

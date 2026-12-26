@@ -111,9 +111,9 @@ struct DocumentView {
     scene::DocumentKey                        document;
     HostId                                    host;
     std::shared_ptr<AssetDocumentViewState>   asset_state;
-    std::shared_ptr<SceneDocumentViewState>   level_state;
+    std::shared_ptr<SceneDocumentViewState>   scene_state;
     std::shared_ptr<ProjectSettingsViewState> project_settings_state;
-    unsigned                                  level_view_number = 1;
+    unsigned                                  scene_view_number = 1;
 };
 
 struct DocumentTab {
@@ -122,7 +122,7 @@ struct DocumentTab {
     std::wstring                                        title;
     bool                                                dirty;
     std::shared_ptr<AssetDocumentViewState>             asset_state{};
-    std::shared_ptr<SceneDocumentViewState>             level_state{};
+    std::shared_ptr<SceneDocumentViewState>             scene_state{};
     std::shared_ptr<ProjectSettingsViewState>           project_settings_state{};
     std::shared_ptr<scene::ProjectRenderSettings const> project_settings{};
 
@@ -170,7 +170,7 @@ public:
                           .document = document,
                           .host = main_document_host,
                           .asset_state = asset ? std::make_shared<AssetDocumentViewState>() : nullptr,
-                          .level_state = level_view ? std::make_shared<SceneDocumentViewState>() : nullptr,
+                          .scene_state = level_view ? std::make_shared<SceneDocumentViewState>() : nullptr,
                           .project_settings_state = project_settings ? std::make_shared<ProjectSettingsViewState>() : nullptr});
         if (activate_view) {
             activate(view);
@@ -178,12 +178,12 @@ public:
         return view;
     }
 
-    ViewId duplicate_level(ViewId source) {
+    ViewId duplicate_scene(ViewId source) {
         auto const* original = find(source);
         if (!original || original->document.kind != scene::DocumentKind::Scene) {
             return {};
         }
-        auto const& previous = *original->level_state;
+        auto const& previous = *original->scene_state;
         auto        state = std::make_shared<SceneDocumentViewState>();
         state->camera = previous.camera;
         state->bookmark = previous.bookmark;
@@ -194,7 +194,7 @@ public:
         unsigned number = 1;
         for (auto const& view : views_) {
             if (view.document == original->document) {
-                number = std::max(number, view.level_view_number);
+                number = std::max(number, view.scene_view_number);
             }
         }
         auto const id = next_view_++;
@@ -202,9 +202,9 @@ public:
                           .document = original->document,
                           .host = main_document_host,
                           .asset_state = {},
-                          .level_state = std::move(state),
+                          .scene_state = std::move(state),
                           .project_settings_state = {},
-                          .level_view_number = number + 1});
+                          .scene_view_number = number + 1});
         return id;
     }
 

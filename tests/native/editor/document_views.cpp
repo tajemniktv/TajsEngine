@@ -10,7 +10,7 @@
 #include "engine/platform/image.h"
 #include "editor/asset_document_preview.h"
 #include "editor/document_views.h"
-#include "editor/level_viewport.h"
+#include "editor/scene_viewport.h"
 #include "editor/viewport_camera.h"
 #include "editor/diagnostics/diagnostics.h"
 #include "editor/diagnostics/retained_history.h"
@@ -98,7 +98,7 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     settings.reference_seed = 42;
     settings.reference_sample_limit = 3;
     settings.reference_max_bounces = 2;
-    editor::LevelViewport          viewport;
+    editor::SceneViewport          viewport;
     editor::SceneDocumentViewState view;
     view.reference_override = true;
     viewport.refresh(*draft, *catalog, view, renderer::frame_options(settings), shaders, resources);
@@ -153,7 +153,7 @@ TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
     graphics::Device               device(test::validation(graphics::ValidationMode::Api));
     auto const                     document = scene::create_default_scene();
     assets::AssetDatabase const    assets;
-    editor::LevelViewport          viewport;
+    editor::SceneViewport          viewport;
     editor::SceneDocumentViewState view;
     auto const                     options = renderer::frame_options(scene::RenderSettings{});
     viewport.refresh(document, assets, view, options, test::shader_assets(), std::make_shared<renderer::RenderResources>(device));
@@ -223,7 +223,7 @@ TEST(EditorViewportGpu, MaterialAllocationRetryPublishesTheLatestScene) {
     auto const material = assets.create("Paint", paint);
     scene::set_material_slot(document, entity, slot, material);
 
-    editor::LevelViewport          viewport;
+    editor::SceneViewport          viewport;
     editor::SceneDocumentViewState view;
     view.framed = true;
     view.output = renderer::Output::BaseColor;
@@ -245,7 +245,7 @@ TEST(EditorViewportGpu, MaterialAllocationRetryPublishesTheLatestScene) {
         request.prepare(extent, work, {});
         return request;
     };
-    auto const draw = [&](editor::LevelViewport::Request const& request) {
+    auto const draw = [&](editor::SceneViewport::Request const& request) {
         auto& renderer = *request.target->renderer;
         renderer.draw(request.camera, request.frame);
         auto const image = renderer.capture_linear(renderer::Output::BaseColor);
@@ -499,7 +499,7 @@ TEST(EditorDocumentViews, StaticTranslationGesture) {
     auto const parent = scene::place_mesh(document, box, "Anchor", {-4, 0, 3});
     scene::place_mesh(document, box, "Right", {4, 0, 3});
     auto const                     child = scene::place_mesh(document, box, "Child", {0, 1, 0}, parent);
-    editor::LevelViewport          viewport;
+    editor::SceneViewport          viewport;
     editor::SceneDocumentViewState view;
     renderer::FrameOptions         frame;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
@@ -550,7 +550,7 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     using namespace tajs;
     auto const                     document = scene::create_default_scene();
     assets::AssetDatabase const    assets;
-    editor::LevelViewport          viewport;
+    editor::SceneViewport          viewport;
     editor::SceneDocumentViewState view;
     scene::RenderSettings          settings;
     auto const update = [&] { viewport.update_settings(document, view, renderer::frame_options(settings), settings.camera_clipping()); };
@@ -766,11 +766,11 @@ TEST(EditorDocumentViews, Contracts) {
     DocumentKey const     settings{DocumentKind::ProjectSettings, assets::new_asset_id()};
     auto const            level_view = registry.open(level);
     auto const            material_view = registry.open(material);
-    auto const            level_state = registry.find(level)->level_state;
+    auto const            scene_state = registry.find(level)->scene_state;
     auto const            material_state = registry.find(material)->asset_state;
-    level_state->selected_entity = 72;
-    level_state->output = renderer::Output::Normals;
-    level_state->reference_override = true;
+    scene_state->selected_entity = 72;
+    scene_state->output = renderer::Output::Normals;
+    scene_state->reference_override = true;
     material_state->y = 125.F;
 
     require(registry.open(material) == material_view && registry.ordered().size() == 2,
@@ -818,11 +818,11 @@ TEST(EditorDocumentViews, Contracts) {
     require(registry.move(material_view, editor::main_document_host), "A floating document must dock.");
     require(registry.find(material)->asset_state == material_state && registry.find(material)->asset_state->y == 125.F,
             "Docking must preserve the view state itself.");
-    require(registry.find(level)->level_state == level_state && level_state->selected_entity == 72 &&
-                level_state->output == renderer::Output::Normals && level_state->render_output() == renderer::Output::PathReference,
+    require(registry.find(level)->scene_state == scene_state && scene_state->selected_entity == 72 &&
+                scene_state->output == renderer::Output::Normals && scene_state->render_output() == renderer::Output::PathReference,
             "Moving another view must preserve the Level's selection and independent reference override.");
-    level_state->reference_override = false;
-    require(level_state->render_output() == renderer::Output::Normals,
+    scene_state->reference_override = false;
+    require(scene_state->render_output() == renderer::Output::Normals,
             "Disabling the reference override must reveal the retained ordinary output.");
 
     auto const settings_view = registry.open(settings);

@@ -1,6 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 
-#include "editor/level_viewport.h"
+#include "editor/scene_viewport.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/document.h"
 
@@ -21,7 +21,7 @@ bool same_publication_inputs(scene::RenderWorldSnapshot const& world, renderer::
 }
 } // namespace
 
-scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
+scene::Camera frame_scene_bounds(scene::Bounds const& bounds) {
     scene::Camera camera{.yaw = 0.4F, .pitch = -0.2F};
     auto const    minimum = XMLoadFloat3(&bounds.min);
     auto const    maximum = XMLoadFloat3(&bounds.max);
@@ -42,14 +42,14 @@ scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
     return camera;
 }
 
-bool LevelViewport::needs_new_view(renderer::FrameOptions const& frame) const {
+bool SceneViewport::needs_new_view(renderer::FrameOptions const& frame) const {
     // Ray layout is fixed at creation. Defer replacing a raster-only view
     // until a consumer actually requests that layout, including Reference.
     return !renderer_ || (renderer::frame_needs_ray_scene(frame) &&
                           (renderer_->ray_geometry_mode != frame.ray_geometry_mode || renderer_->ray_build != frame.ray_build));
 }
 
-void LevelViewport::update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
+void SceneViewport::update_settings(scene::SceneDocument const& document, SceneDocumentViewState& view, renderer::FrameOptions frame,
                                     scene::CameraClipping clipping) {
     renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
@@ -72,7 +72,7 @@ void LevelViewport::update_settings(scene::SceneDocument const& document, SceneD
     dirty_ = true;
 }
 
-void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
+void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                             renderer::FrameOptions frame, std::filesystem::path const& shaders,
                             std::shared_ptr<renderer::RenderResources> const& resources) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport publication", diagnostics::Category::Scene);
@@ -82,7 +82,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     auto staged = viewport_scene(document, view.hidden, view.preview_camera);
     auto world = extract_base_world(staged.document(document), database, view);
     if (!view.framed) {
-        view.camera = frame_level_bounds(world.bounds);
+        view.camera = frame_scene_bounds(world.bounds);
         if (document.navigation && scene::authored_camera(document)) {
             auto const start = scene::evaluate_scene_camera(document);
             view.camera.position = start.position;
@@ -111,7 +111,7 @@ void LevelViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     failed_ = false;
 }
 
-void LevelViewport::release_graphics() {
+void SceneViewport::release_graphics() {
     renderer_.reset();
     publication_.reset();
     extent_ = {};
@@ -121,7 +121,7 @@ void LevelViewport::release_graphics() {
     overlay_dirty_ = true;
 }
 
-void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
+void SceneViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, renderer::FrameOptions const& frame,
                             std::shared_ptr<RenderView> replacement, bool retain_simulation) {
     TAJS_PROFILE_SCOPE_CATEGORY("Publish render world", diagnostics::Category::Scene);
     world.terrain_cell_proxies = renderer::frame_publication(frame).terrain_cell_proxies;
@@ -144,7 +144,7 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     sky_pending_ = false;
 }
 
-void LevelViewport::stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
+void SceneViewport::stage(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState const& view,
                           renderer::FrameOptions const& frame) {
     TAJS_PROFILE_SCOPE_CATEGORY("Stage render world", diagnostics::Category::Scene);
     auto staged = viewport_scene(document, view.hidden, view.preview_camera);
@@ -158,7 +158,7 @@ void LevelViewport::stage(scene::SceneDocument const& document, assets::AssetDat
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
 }
 
-bool LevelViewport::translate_gesture(scene::SceneDocument const& document, assets::AssetDatabase const& database, scene::EntityId entity) {
+bool SceneViewport::translate_gesture(scene::SceneDocument const& document, assets::AssetDatabase const& database, scene::EntityId entity) {
     // The first sample is staged normally and seeds the immutable base.
     // Later samples only touch the translated primitive. Composition, children
     // and animations can change other rows and require normal extraction.
@@ -232,7 +232,7 @@ bool LevelViewport::translate_gesture(scene::SceneDocument const& document, asse
     return true;
 }
 
-void LevelViewport::sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database) {
+void SceneViewport::sync_sky_clock(scene::SceneDocument const& document, assets::AssetDatabase const& database) {
     auto const* environment = scene::authored_environment(document);
     auto const  clock = environment && scene::environment_sky(*environment, database) ? environment->sky_clock : std::nullopt;
     if (clock == authored_clock_ && document.active_environment == clock_entity_) {
@@ -246,7 +246,7 @@ void LevelViewport::sync_sky_clock(scene::SceneDocument const& document, assets:
     playback_minutes_ = 0.0;
 }
 
-scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+scene::RenderWorldSnapshot SceneViewport::extract_base_world(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                                              SceneDocumentViewState const& view) {
     sync_sky_clock(document, database);
     auto const preview = document.has<scene::CameraComponent>(view.preview_camera) ? view.preview_camera : 0U;
@@ -255,19 +255,19 @@ scene::RenderWorldSnapshot LevelViewport::extract_base_world(scene::SceneDocumen
                                        &animation_cache_);
 }
 
-scene::SkyClock const* LevelViewport::displayed_sky_clock(scene::EntityId const entity) const {
+scene::SkyClock const* SceneViewport::displayed_sky_clock(scene::EntityId const entity) const {
     return entity == clock_entity_ && world_.environment.celestial ? &world_.environment.celestial->clock : nullptr;
 }
 
-bool LevelViewport::sky_clock_finished() const {
+bool SceneViewport::sky_clock_finished() const {
     auto const* displayed = displayed_sky_clock(clock_entity_);
     return authored_clock_ && authored_clock_->playing && playback_clock_ && !playback_clock_->playing && displayed &&
            displayed->date == playback_clock_->date && displayed->hours == playback_clock_->hours;
 }
 
-bool LevelViewport::sky_clock_playing() const { return playback_clock_ && playback_clock_->playing && world_.environment.celestial; }
+bool SceneViewport::sky_clock_playing() const { return playback_clock_ && playback_clock_->playing && world_.environment.celestial; }
 
-std::optional<scene::SkyClock> LevelViewport::edit_preview_clock(scene::SceneDocument const& document) const {
+std::optional<scene::SkyClock> SceneViewport::edit_preview_clock(scene::SceneDocument const& document) const {
     auto const* displayed = displayed_sky_clock(document.active_environment);
     auto const& environment = scene::scene_environment(document);
     if (!displayed || !environment.sky_clock || environment.sky_clock != authored_clock_ ||
@@ -280,7 +280,7 @@ std::optional<scene::SkyClock> LevelViewport::edit_preview_clock(scene::SceneDoc
     return clock;
 }
 
-void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
+void SceneViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
     if (!renderer_ || failed_ || drag_revision_ == revision) {
         return;
     }
@@ -290,7 +290,7 @@ void LevelViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, st
     dirty_ = true;
 }
 
-void LevelViewport::set_edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+void SceneViewport::set_edit_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                      std::unordered_set<scene::EntityId> const& hidden, std::uint64_t revision) {
     auto const  visibility = viewport_scene(document, hidden);
     auto const& visible = visibility.document(document);
@@ -302,13 +302,13 @@ void LevelViewport::set_edit_preview(scene::SceneDocument const& document, asset
     set_drag_world(&preview, revision);
 }
 
-void LevelViewport::clear_edit_preview(std::uint64_t revision) {
+void SceneViewport::clear_edit_preview(std::uint64_t revision) {
     if (revision && drag_revision_ == revision) {
         set_drag_world(nullptr, 0);
     }
 }
 
-void LevelViewport::set_visibility(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+void SceneViewport::set_visibility(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                    SceneDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
     auto staged = viewport_scene(document, hidden, view.preview_camera);
     auto world = extract_base_world(staged.document(document), database, view);
@@ -320,7 +320,7 @@ void LevelViewport::set_visibility(scene::SceneDocument const& document, assets:
     camera_moved();
 }
 
-void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut) {
+void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next, bool camera_cut) {
     if (simulation_) {
         auto const revision = simulation_->scene_revision();
         simulation_->set_preview_camera(next);
@@ -362,7 +362,7 @@ void LevelViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
     camera_moved();
 }
 
-void LevelViewport::toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+void SceneViewport::toggle_simulation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                       SceneDocumentViewState const& view, scene::RenderExtraction extraction) {
     if (simulation_) {
         simulation_.reset();
@@ -380,7 +380,7 @@ void LevelViewport::toggle_simulation(scene::SceneDocument const& document, asse
     dirty_ = reset_ = true;
 }
 
-void LevelViewport::tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
+void SceneViewport::tick_animation(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                    SceneDocumentViewState const& view, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
     if (!renderer_ || failed_ || publication_pending_ || drag_revision_) {
@@ -432,12 +432,12 @@ void LevelViewport::tick_animation(scene::SceneDocument const& document, assets:
     }
 }
 
-void LevelViewport::animation_play(scene::EntityId player, bool playing) {
+void SceneViewport::animation_play(scene::EntityId player, bool playing) {
     animation_.play(player, playing);
     animation_pending_ = true;
 }
 
-void LevelViewport::animation_seek(scene::EntityId player, float seconds) {
+void SceneViewport::animation_seek(scene::EntityId player, float seconds) {
     animation_.seek(player, seconds);
     animation_pending_ = true;
     if (renderer_) {
@@ -445,7 +445,7 @@ void LevelViewport::animation_seek(scene::EntityId player, float seconds) {
     }
 }
 
-void LevelViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
+void SceneViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
     animation_.select_clip(player, clip);
     animation_pending_ = true;
     if (renderer_) {
@@ -453,7 +453,7 @@ void LevelViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
     }
 }
 
-void LevelViewport::set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
+void SceneViewport::set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                                renderer::Output output, unsigned light_slot) {
     bool const reference_override = output == renderer::Output::PathReference ? !view.reference_override : false;
     auto const ordinary_output = output == renderer::Output::PathReference ? view.output : output;
@@ -477,7 +477,7 @@ void LevelViewport::set_output(scene::SceneDocument const& document, assets::Ass
     dirty_ = true;
 }
 
-ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, bool moving) {
+ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, bool moving) {
     if (!renderer_ || failed_ || viewport.cx <= 0 || viewport.cy <= 0) {
         return {};
     }
@@ -515,7 +515,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
             .live_updates = live_updates};
 }
 
-LevelViewport::Request LevelViewport::request(SIZE size, ViewportWork const& work, scene::Camera camera,
+SceneViewport::Request SceneViewport::request(SIZE size, ViewportWork const& work, scene::Camera camera,
                                               std::optional<scene::Bounds> selection, std::span<renderer::OverlayTriangle const> overlay) {
     Request result;
     result.target = renderer_;
@@ -538,7 +538,7 @@ LevelViewport::Request LevelViewport::request(SIZE size, ViewportWork const& wor
     return result;
 }
 
-void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) {
+void SceneViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::RenderDiagnosticContext context) {
     if (!target || (!work.render && !work.refresh_overlay))
         return;
     // Keep the latest request until publication succeeds, including when
@@ -583,7 +583,7 @@ void LevelViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     }
 }
 
-void LevelViewport::Request::record(ViewportWork const& work) const {
+void SceneViewport::Request::record(ViewportWork const& work) const {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport record", diagnostics::Category::Render);
     if (work.render) {
         target->renderer->record(camera, frame, selection ? &*selection : nullptr, overlay);
@@ -595,9 +595,9 @@ void LevelViewport::Request::record(ViewportWork const& work) const {
         target->retry_overlay = false;
 }
 
-void LevelViewport::camera_moved() { moved_ = dirty_ = true; }
+void SceneViewport::camera_moved() { moved_ = dirty_ = true; }
 
-std::vector<std::uint8_t> LevelViewport::Request::capture(SIZE extent) {
+std::vector<std::uint8_t> SceneViewport::Request::capture(SIZE extent) {
     auto work = ViewportWork{.render = true, .pipelines = {}};
     prepare(extent, work, {});
     auto options = frame;

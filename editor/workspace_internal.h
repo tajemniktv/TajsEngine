@@ -229,7 +229,7 @@ struct Workspace::State {
     [[nodiscard]] DocumentTab const* active_tab() const;
     [[nodiscard]] bool tab_dirty(DocumentTab const& tab) const;
     [[nodiscard]] assets::AssetId active_document(scene::DocumentKind kind) const;
-    [[nodiscard]] SceneDocumentViewState& level_view();
+    [[nodiscard]] SceneDocumentViewState& scene_view();
     void update_title() const;
     void request(bool layout = true);
     void arrange_workspace();
@@ -392,7 +392,7 @@ struct Workspace::State {
     float                                                 overview_scroll = 0.F;
     ViewId                                                active_view = 0;
     bool                                                  detached_document = false;
-    SceneDocumentViewState                                empty_level_view;
+    SceneDocumentViewState                                empty_scene_view;
     std::shared_ptr<assets::AssetDatabase const>          asset_catalog;
     [[nodiscard]] assets::AssetDatabase const& native_assets() const;
     struct TextureMetadata {

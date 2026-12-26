@@ -3,7 +3,7 @@
 #include "tests/support/mesh_grid.h"
 #include "tests/support/render_fixture.h"
 #include "editor/editor_windows.h"
-#include "editor/level_viewport.h"
+#include "editor/scene_viewport.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/residency.h"
 #include "engine/platform/image.h"

@@ -19,11 +19,11 @@ struct ViewportWork {
     bool live_updates = false;
 };
 
-scene::Camera frame_level_bounds(scene::Bounds const& bounds);
+scene::Camera frame_scene_bounds(scene::Bounds const& bounds);
 
 // One render view follows the document view across window hosts. Camera and selection
 // remain in the document view. Accepted authoring data is an input to publication.
-class LevelViewport {
+class SceneViewport {
 public:
     void refresh(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
                  renderer::FrameOptions frame, std::filesystem::path const& shaders,
