@@ -281,15 +281,15 @@ void NativeProject::edit_folder(fs::path const& folder, bool create) {
     });
 }
 
-void NativeProject::relocate_content(fs::path const& source, fs::path const& destination) {
-    relocate_paths(checked_content_path(source), checked_content_path(destination), false);
+void NativeProject::relocate_content(fs::path const& source, fs::path const& destination, std::optional<FileIdentity> expected) {
+    relocate_paths(checked_content_path(source), checked_content_path(destination), false, expected);
 }
 
 void NativeProject::repair_source_paths(fs::path const& source, fs::path const& destination) {
-    relocate_paths(fs::absolute(source).lexically_normal(), fs::absolute(destination).lexically_normal(), true);
+    relocate_paths(fs::absolute(source).lexically_normal(), fs::absolute(destination).lexically_normal(), true, {});
 }
 
-void NativeProject::relocate_paths(fs::path const& from, fs::path const& to, bool repair) {
+void NativeProject::relocate_paths(fs::path const& from, fs::path const& to, bool repair, std::optional<FileIdentity> expected) {
     with_transaction_lock(path_.parent_path(), [&] {
         bool const file = !repair && fs::is_regular_file(from);
         if (from == to) {
@@ -380,7 +380,12 @@ void NativeProject::relocate_paths(fs::path const& from, fs::path const& to, boo
             for (auto const& [entry, target] : locations)
                 writer.move(assets::asset_id_string(entry->metadata.id), target.lexically_relative(path_.parent_path()));
         }
-        bool const ordinary = !repair && (file || fs::is_directory(from));
+        // Check under the project lock, after staging. A different writer
+        // can replace the source while the command waits for this lock.
+        if (!repair && file_identity(from) != expected) {
+            throw std::invalid_argument("The original project item was removed or replaced: " + path_text(from));
+        }
+        bool const ordinary = !repair && expected.has_value();
         if (ordinary) {
             fs::create_directories(to.parent_path());
             move_file(from, to);

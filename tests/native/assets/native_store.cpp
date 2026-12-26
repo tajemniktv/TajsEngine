@@ -344,6 +344,7 @@ void check_scene_file_operations(fs::path const& base) {
 }
 
 void check_content_folder_relocation(fs::path const& base) {
+    using tajs::project::native_files::file_identity;
     auto const root = fs::absolute(base / fs::path(assets::asset_id_string(assets::new_asset_id())));
     auto const descriptor = root / L"Study.tproject";
     scene::create_native_project(descriptor, "Folder organization", {{L"Content", L"Library"}});
@@ -353,7 +354,16 @@ void check_content_folder_relocation(fs::path const& base) {
     project.edit_folder(empty, true);
     EXPECT_FALSE(fs::exists(empty));
     EXPECT_TRUE(scene::NativeProject(descriptor).has_folder(empty));
-    project.relocate_content(empty, moved);
+    auto const virtual_folder = file_identity(empty);
+    // While an action is pending a real directory can appear where only
+    // the catalog folder was expected. Its contents belong to someone else.
+    fs::create_directories(empty);
+    write_text(empty / L"external.txt", "keep here");
+    expect_failure([&] { project.relocate_content(empty, moved, virtual_folder); }, "removed or replaced");
+    EXPECT_EQ(read_text(empty / L"external.txt"), "keep here");
+    EXPECT_FALSE(scene::NativeProject(descriptor).has_folder(moved));
+    fs::rename(empty, root / L"Elsewhere");
+    project.relocate_content(empty, moved, virtual_folder);
     EXPECT_TRUE(scene::NativeProject(descriptor).has_folder(moved));
     project.edit_folder(moved, false);
     EXPECT_FALSE(scene::NativeProject(descriptor).has_folder(moved));
@@ -376,13 +386,16 @@ void check_content_folder_relocation(fs::path const& base) {
     write_text(source / L"Sub/notes.txt", "ordinary file");
     static_cast<void>(fs::create_directories(root / L"Library/Occupied"));
 
-    expect_failure([&] { project.relocate_content(source, root / L"Library/Occupied"); }, "unused name");
-    expect_failure([&] { project.relocate_content(source, source / L"Sub/Recurse"); }, "inside itself");
-    expect_failure([&] { project.relocate_content(source, root / L"Maps/Undiscoverable"); }, "inside a project content root");
-    expect_failure([&] { project.relocate_content(root / L"Content", root / L"Library/Content"); }, "content root cannot be moved");
+    auto const original = file_identity(source);
+    ASSERT_TRUE(original);
+    expect_failure([&] { project.relocate_content(source, root / L"Library/Occupied", original); }, "unused name");
+    expect_failure([&] { project.relocate_content(source, source / L"Sub/Recurse", original); }, "inside itself");
+    expect_failure([&] { project.relocate_content(source, root / L"Maps/Undiscoverable", original); }, "inside a project content root");
+    expect_failure([&] { project.relocate_content(root / L"Content", root / L"Library/Content", file_identity(root / L"Content")); },
+                   "content root cannot be moved");
     require(project.read_scene(scene_path).id == initial.id && !fs::exists(destination), "A rejected relocation changed the catalog.");
     auto const revision = store.load(mesh).revision;
-    project.relocate_content(source, destination);
+    project.relocate_content(source, destination, original);
     auto const current = project.read_scene(project.startup_scene());
     require(!fs::exists(source) && project.startup_scene() == destination / L"Main.tscene" && store.find(initial.id)->manifest == opened &&
                 current.id == initial.id && store.find(mesh)->path == destination / L"Sub/Mesh.tasset" &&
@@ -391,7 +404,7 @@ void check_content_folder_relocation(fs::path const& base) {
     require(read_text(destination / L"Sub/notes.txt") == "ordinary file", "Moving a mixed folder must preserve ordinary files.");
 
     auto const case_only = destination.parent_path() / L"relocated";
-    project.relocate_content(destination, case_only);
+    project.relocate_content(destination, case_only, original);
     auto const reopened = scene::open_scene(descriptor);
     require(store.find(mesh)->path == case_only / L"Sub/Mesh.tasset" && project.startup_scene() == case_only / L"Main.tscene" &&
                 scene::extract_render_world(reopened.document, reopened.assets).sections.size() == 1,

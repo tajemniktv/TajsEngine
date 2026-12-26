@@ -172,6 +172,7 @@ private:
 
         [[nodiscard]] bool matches(std::optional<DocumentKey> target) const;
         [[nodiscard]] bool uses_paths_of(Relocation const& move) const;
+        [[nodiscard]] std::string title() const;
     };
     struct ActionRevision {
         std::uint64_t action;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/native_asset_store.h"
+#include "engine/platform/native_file_transaction.h"
 #include "engine/project/native_document_write.h"
 #include "engine/scene/document.h"
 #include "engine/scene/render_settings.h"
@@ -63,14 +64,17 @@ public:
     [[nodiscard]] std::vector<std::filesystem::path> const& folders() const { return assets_.folders_; }
     void edit_folder(std::filesystem::path const& folder, bool create);
     void repair_source_paths(std::filesystem::path const& source, std::filesystem::path const& destination);
-    void relocate_content(std::filesystem::path const& source, std::filesystem::path const& destination);
+    // A missing identity means the action expects a catalog-only folder.
+    void relocate_content(std::filesystem::path const& source, std::filesystem::path const& destination,
+                          std::optional<project::native_files::FileIdentity> expected);
     void write(std::span<assets::NativeAssetWrite const> assets, std::span<project::NativeDocumentWrite const> documents = {},
                std::span<assets::NativeAssetDelete const> deletions = {});
     void set_startup_scene(assets::AssetId id);
     void delete_scene(assets::NativeAssetDelete const& deletion, assets::AssetId replacement = {});
 
 private:
-    void relocate_paths(std::filesystem::path const& source, std::filesystem::path const& destination, bool repair);
+    void relocate_paths(std::filesystem::path const& source, std::filesystem::path const& destination, bool repair,
+                        std::optional<project::native_files::FileIdentity> expected);
     struct OpenDescriptor {
         std::filesystem::path                path;
         NativeProjectDescriptor              descriptor;
