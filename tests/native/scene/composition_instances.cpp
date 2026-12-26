@@ -387,7 +387,7 @@ void deleting_instance_updates_level_selections() {
     add(EntityTemplate::DirectionalLight, "Sun");
     auto const    definition = database.create("View and lighting", assets::SceneAsset{scene::SceneDocument{std::move(source)}});
     SceneDocument level;
-    auto const    first = place_scene_instance(level, database, definition);
+    auto const    first = place_scene_instance(level, database, definition, {7, 0, 0});
     auto const    second = place_scene_instance(level, database, definition, {3, 0, 0});
     auto const    local_environment = create_entity(level, database, EntityTemplate::Environment, {});
     auto const    resolved = resolve_scene_instances(level, database);
@@ -405,8 +405,13 @@ void deleting_instance_updates_level_selections() {
         validate_authored_scene(authored, database);
     };
 
-    auto all_owned = level;
+    auto       all_owned = level;
+    auto       attached = resolved.graph;
+    auto const child_id = attached.insert({.name = "Tripod", .position = {2, 0, 0}, .parent = first_rig});
+    expect(store_scene_edits(all_owned, resolved, attached), "Attaching a child must update the containing Scene.");
     erase_first(all_owned);
+    expect(all_owned.bindings.empty() && child(all_owned, 0, "Tripod") == child_id && close(all_owned.record(child_id).position.x, 9),
+           "Removing a linked placement promotes local attachments in place, keeping their identity.");
     expect(all_owned.active_camera == 0 && all_owned.active_environment == 0 && entity(all_owned, second).composition.has_value(),
            "Deleting an instance clears active camera and environment selections owned by its inherited members.");
     auto mixed = level;
@@ -635,6 +640,149 @@ void source_identity_survives_history_branches(fs::path const& root) {
 
 TEST(SceneCompositionInstances, SourceUpdatesAndLocalOverrides) { source_updates_and_local_overrides(); }
 
+TEST(SceneCompositionInstances, LocalChildrenSuppressionAndMissingMembers) {
+    Lamp lamp;
+    auto source = lamp.database.find(lamp.source)->get<assets::SceneAsset>()->graph;
+    source.set<DataLayerComponent>(lamp.bulb, {true});
+    replace_scene_graph(lamp.database, lamp.source, source);
+    SceneDocument scene;
+    auto const    first = place_scene_instance(scene, lamp.database, lamp.source);
+    auto const    second = place_scene_instance(scene, lamp.database, lamp.source);
+    auto const    before = resolve_scene_instances(scene, lamp.database);
+    auto const    bulb = lamp_part(before.graph, first, "Bulb");
+    auto const    body = lamp_part(before.graph, second, "Body");
+    auto          edited = before.graph;
+    auto const    local = edited.insert({.name = "Shade", .parent = bulb});
+    ASSERT_TRUE(edited.remove<LightComponent>(bulb));
+    set_entity_name(edited, bulb, "My bulb");
+    ASSERT_TRUE(assign_data_layer(edited, local, bulb));
+    ASSERT_TRUE(assign_data_layer(edited, body, bulb));
+    ASSERT_TRUE(store_scene_edits(scene, before, edited));
+    scene = round_trip_scene(scene);
+    ASSERT_EQ(scene.size(), 3U);
+    ASSERT_EQ(scene.bindings.size(), 3U);
+    auto resolved = resolve_scene_instances(scene, lamp.database);
+    EXPECT_EQ(child(resolved.graph, bulb, "Shade"), local);
+    EXPECT_EQ(resolved.graph.get<LayerMembershipComponent>(body).layer, bulb);
+    EXPECT_FALSE(resolved.graph.has<LightComponent>(bulb));
+    EXPECT_TRUE(resolved.graph.has<LightComponent>(lamp_part(resolved.graph, second, "Bulb")));
+
+    lamp.edit({lamp.bulb, "light.intensity", "517"});
+    ASSERT_TRUE(revert_scene_overrides(scene, lamp.database, bulb, "/components/light"));
+    resolved = resolve_scene_instances(scene, lamp.database);
+    EXPECT_EQ(resolved.graph.get<NameComponent>(bulb).value, "My bulb");
+    EXPECT_EQ(resolved.graph.get<LightComponent>(bulb).properties.intensity, 517);
+    EXPECT_EQ(resolved.graph.get<LayerMembershipComponent>(local).layer, bulb);
+    auto       copy = scene;
+    auto const third = duplicate_entity(copy, first);
+    auto const copies = resolve_scene_instances(copy, lamp.database);
+    auto const copied_bulb = lamp_part(copies.graph, third, "My bulb");
+    auto const copied_child = child(copies.graph, copied_bulb, "Shade");
+    EXPECT_NE(copied_child, local);
+    EXPECT_EQ(copies.graph.get<LayerMembershipComponent>(copied_child).layer, copied_bulb);
+
+    // A layer can disappear while its entity remains a perfectly good parent.
+    // Repair must redirect only the broken field, not the attachment or name.
+    auto without_layer = lamp.database;
+    auto updated = source;
+    updated.remove<DataLayerComponent>(lamp.bulb);
+    auto const spare = updated.insert({.name = "Spare", .parent = lamp.root});
+    updated.set<DataLayerComponent>(spare, {true});
+    replace_scene_graph(without_layer, lamp.source, updated);
+    auto       bound = scene;
+    auto const missing_layer = resolve_scene_instances(bound, without_layer);
+    ASSERT_EQ(missing_layer.unresolved.size(), 1U);
+    auto const next_layer = lamp_part(missing_layer.graph, first, "Spare");
+    ASSERT_TRUE(repair_scene_member(bound, without_layer, missing_layer.unresolved.front(), next_layer));
+    auto const rebound = resolve_scene_instances(bound, without_layer);
+    EXPECT_EQ(child(rebound.graph, bulb, "Shade"), local);
+    EXPECT_EQ(rebound.graph.get<NameComponent>(bulb).value, "My bulb");
+    EXPECT_EQ(rebound.graph.get<LayerMembershipComponent>(local).layer, next_layer);
+
+    auto invalid = scene;
+    invalid.bindings.push_back(invalid.bindings.front());
+    EXPECT_THROW(encode_native_graph(invalid), std::invalid_argument);
+    invalid = scene;
+    invalid.bindings.front().field = "/components/light/intensity";
+    EXPECT_THROW(encode_native_graph(invalid), std::invalid_argument);
+    invalid = scene;
+    invalid.bindings.front().target.path.front().entity = 0;
+    EXPECT_THROW(encode_native_graph(invalid), std::invalid_argument);
+
+    auto const original = lamp.database;
+    remove_entity(source, lamp.bulb);
+    auto const fresh = create_entity(source, lamp.database, EntityTemplate::PointLight, {});
+    set_entity_name(source, fresh, "Bulb");
+    reparent(source, fresh, lamp.root);
+    source.set<DataLayerComponent>(fresh, {true});
+    replace_scene_graph(lamp.database, lamp.source, std::move(source));
+    scene = round_trip_scene(scene);
+    auto const dormant = resolve_scene_instances(scene, lamp.database);
+    auto const replacement = lamp_part(dormant.graph, first, "Bulb");
+    EXPECT_NE(replacement, bulb);
+    EXPECT_EQ(child(dormant.graph, first, "Shade"), local);
+    EXPECT_FALSE(dormant.graph.has<LayerMembershipComponent>(local));
+    EXPECT_FALSE(dormant.graph.has<LayerMembershipComponent>(body));
+    ASSERT_EQ(dormant.unresolved.size(), 1U);
+    auto const unchanged = encode_native_graph(scene);
+    EXPECT_THROW(detach_scene_instance(scene, lamp.database, first), std::invalid_argument);
+    EXPECT_THROW(repair_scene_member(scene, lamp.database, dormant.unresolved.front(), lamp_part(dormant.graph, first, "Body")),
+                 std::invalid_argument);
+    EXPECT_EQ(encode_native_graph(scene), unchanged);
+    auto const returned = resolve_scene_instances(scene, original);
+    EXPECT_EQ(child(returned.graph, bulb, "Shade"), local);
+    EXPECT_EQ(returned.graph.get<LayerMembershipComponent>(body).layer, bulb);
+    EXPECT_EQ(returned.graph.get<NameComponent>(bulb).value, "My bulb");
+    EXPECT_THROW(repair_scene_member(scene, original, dormant.unresolved.front(), replacement), std::invalid_argument);
+    ASSERT_TRUE(repair_scene_member(scene, lamp.database, dormant.unresolved.front(), replacement));
+    auto const repaired = resolve_scene_instances(round_trip_scene(scene), lamp.database);
+    EXPECT_TRUE(repaired.unresolved.empty());
+    EXPECT_EQ(child(repaired.graph, replacement, "Shade"), local);
+    EXPECT_EQ(repaired.graph.get<LayerMembershipComponent>(body).layer, replacement);
+    EXPECT_EQ(repaired.graph.get<NameComponent>(replacement).value, "My bulb");
+}
+
+TEST(SceneCompositionInstances, RepairChangesOnlyTheFailedEndpoint) {
+    Lamp lamp;
+    auto source = lamp.database.find(lamp.source)->get<assets::SceneAsset>()->graph;
+    source.set<DataLayerComponent>(lamp.body, {true});
+    auto const spare = create_entity(source, lamp.database, EntityTemplate::PointLight, {});
+    set_entity_name(source, spare, "Spare");
+    reparent(source, spare, lamp.root);
+    replace_scene_graph(lamp.database, lamp.source, source);
+    SceneDocument scene;
+    auto const    first = place_scene_instance(scene, lamp.database, lamp.source);
+    auto const    second = place_scene_instance(scene, lamp.database, lamp.source);
+    auto const    before = resolve_scene_instances(scene, lamp.database);
+    auto const    owner = lamp_part(before.graph, first, "Bulb");
+    auto const    replacement = lamp_part(before.graph, first, "Spare");
+    auto const    layer = lamp_part(before.graph, second, "Body");
+    auto          edited = before.graph;
+    ASSERT_TRUE(assign_data_layer(edited, owner, layer));
+    ASSERT_TRUE(apply_property_edit(edited, {owner, "light.intensity", "64"}));
+    ASSERT_TRUE(store_scene_edits(scene, before, edited));
+
+    // Both endpoints survive. Repairing the bulb's missing Light must leave
+    // its connection to the separately missing Data Layer on the same bulb.
+    source.remove<LightComponent>(lamp.bulb);
+    source.remove<DataLayerComponent>(lamp.body);
+    replace_scene_graph(lamp.database, lamp.source, source);
+    auto const dormant = resolve_scene_instances(scene, lamp.database);
+    ASSERT_EQ(dormant.unresolved.size(), 2U);
+    SceneEntityAddress const address{first, {{lamp.source, lamp.bulb}}};
+    auto                     discard = scene;
+    ASSERT_TRUE(repair_scene_member(discard, lamp.database, address, 0));
+    EXPECT_EQ(discard.bindings, scene.bindings);
+    ASSERT_TRUE(repair_scene_member(scene, lamp.database, address, replacement));
+    source.set<DataLayerComponent>(lamp.body, {true});
+    replace_scene_graph(lamp.database, lamp.source, std::move(source));
+    auto const restored = resolve_scene_instances(round_trip_scene(scene), lamp.database);
+    EXPECT_TRUE(restored.unresolved.empty());
+    EXPECT_EQ(restored.graph.get<LayerMembershipComponent>(owner).layer, layer);
+    EXPECT_FALSE(restored.graph.has<LayerMembershipComponent>(replacement));
+    EXPECT_EQ(restored.graph.get<LightComponent>(replacement).properties.intensity, 64);
+}
+
 TEST(SceneCompositionInstances, NestingAndStructure) { nesting_and_structure(); }
 
 TEST(SceneCompositionInstances, SourceRootPose) { source_root_pose(); }
@@ -646,6 +794,102 @@ TEST(SceneCompositionInstances, DeletingInstanceUpdatesLevelSelections) { deleti
 TEST(SceneCompositionInstances, ProjectHistoryAndSaving) {
     tajs::test::TestDirectory temp;
     project_history_and_saving(temp.path());
+}
+
+TEST(SceneCompositionInstances, DetachRemapsIncomingPathsAndOutboundLinksInOneTransaction) {
+    test::TestDirectory   scratch;
+    auto const            project = scratch.path() / L"Linked.tproject";
+    assets::AssetDatabase catalog;
+    SceneDocument         room;
+    auto const            layer = room.insert({.name = "Layer"});
+    room.set<DataLayerComponent>(layer, {true});
+    room.insert({.name = "Prop"});
+    auto const eye = create_entity(room, catalog, EntityTemplate::Camera, {});
+    set_entity_name(room, eye, "Eye");
+    auto const    source = catalog.create("Room", assets::SceneAsset{room});
+    SceneDocument building;
+    auto const    left = place_scene_instance(building, catalog, source);
+    auto const    right = place_scene_instance(building, catalog, source);
+    set_entity_name(building, left, "Left");
+    set_entity_name(building, right, "Right");
+    auto const rooms = resolve_scene_instances(building, catalog);
+    auto const left_layer = child(rooms.graph, left, "Layer");
+    auto const right_layer = child(rooms.graph, right, "Layer");
+    auto const right_prop = child(rooms.graph, right, "Prop");
+    auto       floor_edit = rooms.graph;
+    auto const local = floor_edit.insert({.name = "Shade", .parent = left_layer});
+    assign_data_layer(floor_edit, local, left_layer);
+    assign_data_layer(floor_edit, child(rooms.graph, left, "Prop"), right_layer);
+    assign_data_layer(floor_edit, right_prop, left_layer);
+    ASSERT_TRUE(store_scene_edits(building, rooms, floor_edit));
+    building.active_camera = child(rooms.graph, left, "Eye");
+    auto const    building_id = catalog.create("Building", assets::SceneAsset{building});
+    SceneDocument campus;
+    auto const    placement = place_scene_instance(campus, catalog, building_id);
+    auto const    before = resolve_scene_instances(campus, catalog);
+    auto const    door = child(before.graph, placement, "Left");
+    auto const    target = child(before.graph, door, "Layer");
+    auto          edit = before.graph;
+    auto const    panel = edit.insert({.name = "Panel", .parent = target});
+    assign_data_layer(edit, panel, target);
+    set_entity_name(edit, target, "Campus layer");
+    ASSERT_TRUE(store_scene_edits(campus, before, edit));
+    campus.active_camera = child(before.graph, door, "Eye");
+    auto const    campus_id = catalog.create("Campus", assets::SceneAsset{campus});
+    SceneDocument viewer;
+    auto const    view = place_scene_instance(viewer, catalog, building_id);
+    auto const    watched = resolve_scene_instances(viewer, catalog);
+    viewer.active_camera = child(watched.graph, child(watched.graph, view, "Left"), "Eye");
+    auto const viewer_id = catalog.create("Viewer", assets::SceneAsset{viewer});
+    create_native_project(project, "Linked", catalog, campus_id);
+    DocumentKey const       host{DocumentKind::Scene, campus_id};
+    DocumentKey const       owner{DocumentKind::Scene, building_id};
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(project));
+    ASSERT_EQ(session.open_scene(session.project()->startup_scene()), campus_id);
+
+    auto malformed = campus;
+    malformed.patch<LinkedSceneInstance>(placement, [](auto& link) { link.overrides.front().path.back().entity = 99999; });
+    session.commit({.scene = campus_id, .document = malformed});
+    auto const snapshot = session.database();
+    EXPECT_THROW(session.detach_scene(building_id, left), std::invalid_argument);
+    EXPECT_EQ(session.database(), snapshot);
+    session.restore(HistoryDirection::Undo, host);
+    auto const action = session.detach_scene(building_id, left);
+    ASSERT_EQ(action.documents.size(), 3U);
+    EXPECT_TRUE(std::ranges::contains(action.documents, DocumentKey{DocumentKind::Scene, viewer_id}));
+    EXPECT_THROW(session.save(host), std::invalid_argument);
+    EXPECT_THROW(session.save(owner), std::invalid_argument);
+    EXPECT_THROW(session.save(std::array{host, owner}), std::invalid_argument);
+    session.save_all();
+    ASSERT_EQ(session.restore(HistoryDirection::Undo, host).documents.size(), 3U);
+    EXPECT_TRUE(session.database()->find(building_id)->get<assets::SceneAsset>()->graph.has<LinkedSceneInstance>(left));
+    EXPECT_EQ(session.find_scene(campus_id)->document->active_camera, campus.active_camera);
+    EXPECT_THROW(session.save(owner), std::invalid_argument);
+    ASSERT_EQ(session.restore(HistoryDirection::Redo, owner).documents.size(), 3U);
+
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(project));
+    ASSERT_EQ(reopened.open_scene(reopened.project()->startup_scene()), campus_id);
+    auto const& saved = *reopened.find_scene(campus_id)->document;
+    auto const& database = *reopened.database();
+    auto const& detached = database.find(building_id)->get<assets::SceneAsset>()->graph;
+    ASSERT_FALSE(detached.has<LinkedSceneInstance>(left));
+    EXPECT_TRUE(detached.has<LinkedSceneInstance>(right));
+    auto const local_layer = child(detached, left, "Layer");
+    EXPECT_EQ(child(detached, local_layer, "Shade"), local);
+    EXPECT_EQ(detached.get<LayerMembershipComponent>(local).layer, local_layer);
+    EXPECT_EQ(detached.active_camera, child(detached, left, "Eye"));
+    auto const floor = resolve_scene_instances(detached, database);
+    EXPECT_EQ(floor.graph.get<LayerMembershipComponent>(right_prop).layer, local_layer);
+    EXPECT_EQ(floor.graph.get<LayerMembershipComponent>(child(detached, left, "Prop")).layer, right_layer);
+    auto const outer = resolve_scene_instances(saved, database);
+    EXPECT_TRUE(outer.unresolved.empty());
+    auto const new_target = child(outer.graph, door, "Campus layer");
+    EXPECT_NE(new_target, target);
+    EXPECT_EQ(child(outer.graph, new_target, "Panel"), panel);
+    EXPECT_EQ(outer.graph.get<LayerMembershipComponent>(panel).layer, new_target);
+    EXPECT_EQ(saved.active_camera, child(outer.graph, door, "Eye"));
 }
 
 TEST(SceneCompositionInstances, TargetedSavePreservesSourceOwnership) {

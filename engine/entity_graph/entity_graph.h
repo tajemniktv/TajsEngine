@@ -41,6 +41,23 @@ struct SceneEntityKey {
     bool operator==(SceneEntityKey const&) const = default;
 };
 
+// An empty path denotes a local entity. Otherwise entity is the local placement
+// and the path walks source definitions, including nested placements.
+struct SceneEntityAddress {
+    EntityId                    entity = 0;
+    std::vector<SceneEntityKey> path{};
+
+    bool operator==(SceneEntityAddress const&) const = default;
+};
+
+struct SceneBinding {
+    SceneEntityAddress owner;
+    std::string        field; // /parent or a registered component's entity field
+    SceneEntityAddress target;
+
+    bool operator==(SceneBinding const&) const = default;
+};
+
 struct ScenePropertyOverride {
     // JSON pointer into the native entity record. A missing value removes an optional field.
     std::string                property;
@@ -434,6 +451,7 @@ inline constexpr std::size_t authored_component_count = [] {
 
 void remap_component_entities(EntityComponents& components, std::unordered_map<EntityId, EntityId> const& mapping,
                               bool require_mapped = false);
+std::string scene_binding_field(std::string_view component, std::string_view field);
 void validate_authored_component(EntityWorld const& graph, EntityId id, EntityComponents const& components);
 
 struct EntityRecord {
@@ -575,7 +593,8 @@ public:
             [&](ecs::Entity entity, T const&... values) { std::invoke(visit, registry_.get<PersistentIdentity>(entity).id, values...); });
     }
 
-    EntityId next_entity_id = 1;
+    EntityId                  next_entity_id = 1;
+    std::vector<SceneBinding> bindings{};
     // Expanded Composition members are live entities; projection metadata controls saving.
     bool scene_projection = false;
 

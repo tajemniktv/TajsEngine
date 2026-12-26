@@ -69,6 +69,7 @@ void validate_directional_light(LightProperties const& light) {
 EntityWorld::EntityWorld(EntityWorld&& other) noexcept(false)
     : next_entity_id(other.next_entity_id), scene_projection(other.scene_projection), registry_(std::move(other.registry_)),
       order_(std::move(other.order_)), locations_(std::move(other.locations_)), transforms_(std::move(other.transforms_)) {
+    bindings.swap(other.bindings);
     other.order_.clear();
     other.locations_.clear();
     other.next_entity_id = 1;
@@ -101,6 +102,7 @@ void EntityWorld::swap(EntityWorld& other) noexcept(false) {
     locations_.swap(other.locations_);
     std::swap(transforms_, other.transforms_);
     std::swap(next_entity_id, other.next_entity_id);
+    bindings.swap(other.bindings);
     std::swap(scene_projection, other.scene_projection);
 }
 
@@ -253,6 +255,7 @@ bool EntityWorld::erase(EntityId const id) {
     }
     auto const row = found->second.order;
     registry_.destroy(registry_.entity_at_slot(found->second.slot));
+    std::erase_if(bindings, [id](auto const& binding) { return binding.owner.entity == id; });
     locations_.erase(found);
     order_.erase(order_.begin() + static_cast<std::ptrdiff_t>(row));
     for (auto index = row; index < order_.size(); ++index) {
@@ -264,6 +267,7 @@ bool EntityWorld::erase(EntityId const id) {
 void EntityWorld::replace_all(std::vector<EntityRecord> values) {
     EntityWorld replacement;
     replacement.next_entity_id = next_entity_id;
+    replacement.bindings = bindings;
     replacement.scene_projection = scene_projection;
     replacement.reserve(values.size());
     for (auto& value : values) {
@@ -793,7 +797,78 @@ void validate_authored_component(EntityWorld const& graph, EntityId id, EntityCo
     });
 }
 
+std::string scene_binding_field(std::string_view component, std::string_view field) {
+    return std::format("/components/{}/{}", component, field);
+}
+
+namespace {
+void validate_bindings(EntityWorld const& document) {
+    auto const check_address = [&](SceneEntityAddress const& address) {
+        if (!document.contains(address.entity) || address.entity >= first_inherited_entity_id) {
+            throw std::invalid_argument("A Scene binding needs an existing local entity or placement.");
+        }
+        if (!address.path.empty()) {
+            auto const* placement = document.try_get<LinkedSceneInstance>(address.entity);
+            if (!placement || address.path.front().composition != placement->source ||
+                std::ranges::any_of(address.path, [](auto const& key) {
+                    return !key.composition || !key.entity || key.entity >= first_inherited_entity_id;
+                })) {
+                throw std::invalid_argument("Invalid linked Scene binding path.");
+            }
+        }
+    };
+    for (auto it = document.bindings.begin(); it != document.bindings.end(); ++it) {
+        auto const& binding = *it;
+        check_address(binding.owner);
+        check_address(binding.target);
+        if ((binding.owner.path.empty() && binding.target.path.empty()) ||
+            std::any_of(document.bindings.begin(), it,
+                        [&](auto const& previous) { return previous.owner == binding.owner && previous.field == binding.field; })) {
+            throw std::invalid_argument("A linked Scene field can have only one binding to a linked member or from one.");
+        }
+        if (binding.field == "/parent") {
+            if (!binding.owner.path.empty() || document.get<ParentComponent>(binding.owner.entity).entity != binding.target.entity) {
+                throw std::invalid_argument("A local attachment must belong to its parent placement.");
+            }
+            continue;
+        }
+        bool known = false;
+        for_each_authored_component([&]<class T>(AuthoredComponent<T> d) {
+            for (auto const& [name, field] : d.entity_fields()) {
+                if (scene_binding_field(d.field, name) != binding.field)
+                    continue;
+                known = true;
+                if constexpr (std::is_same_v<T, LayerMembershipComponent>) {
+                    if ((binding.target.path.empty() && !document.has<DataLayerComponent>(binding.target.entity)) ||
+                        (binding.owner.path.empty() && document.has<DataLayerComponent>(binding.owner.entity)))
+                        throw std::invalid_argument("Layer membership requires a Data Layer and a non-layer owner.");
+                }
+                if (binding.owner.path.empty()) {
+                    auto const* component = document.try_get<T>(binding.owner.entity);
+                    if ((component && component->*field) || (!component && !std::is_same_v<T, LayerMembershipComponent>))
+                        throw std::invalid_argument("A local typed binding requires a single unassigned entity field.");
+                } else {
+                    auto const& link = document.get<LinkedSceneInstance>(binding.owner.entity);
+                    auto const  entry = std::ranges::find(link.overrides, binding.owner.path, &SceneEntityOverride::path);
+                    if (entry == link.overrides.end())
+                        continue;
+                    auto const component = std::format("/components/{}", d.field);
+                    for (auto const& property : entry->properties) {
+                        if (property.property == binding.field ||
+                            (property.property == component && (!property.value || std::is_same_v<T, LayerMembershipComponent>)))
+                            throw std::invalid_argument("A Scene binding and a property override cannot both assign the same field.");
+                    }
+                }
+            }
+        });
+        if (!known)
+            throw std::invalid_argument("Unknown typed Scene binding field.");
+    }
+}
+} // namespace
+
 void validate_components(EntityWorld const& document) {
+    validate_bindings(document);
     document.each<LinkedSceneInstance>([](EntityId, LinkedSceneInstance const& instance) { validate_scene_instance(instance); });
     for_each_authored_component([&]<class T>(AuthoredComponent<T>) {
         document.each<T>([&](EntityId id, T const& value) {
@@ -894,6 +969,13 @@ EntityWorld capture_subgraph(EntityWorld const& document, EntityId const root) {
             entity.position = {};
         }
         composition.insert(std::move(entity));
+    }
+    for (auto const& binding : document.bindings) {
+        if (!included.contains(binding.owner.entity) || (binding.owner.entity == root && binding.field == "/parent"))
+            continue;
+        if (!included.contains(binding.target.entity))
+            throw std::invalid_argument("A captured Scene cannot keep an external binding. Clear it or include its target.");
+        composition.bindings.push_back(binding);
     }
     return composition;
 }

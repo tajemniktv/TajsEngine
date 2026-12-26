@@ -155,10 +155,13 @@ struct Workspace::State {
     void select_row(OutlinerRow const& row, ui::SelectionChange operation);
 
     struct SceneInstanceContext {
-        assets::AssetId source;
-        scene::EntityId instance = 0;
-        std::size_t     overrides = 0;
-        std::wstring    instance_name{};
+        assets::AssetId                                   source;
+        scene::EntityId                                   instance = 0;
+        std::size_t                                       overrides = 0;
+        std::wstring                                      instance_name{};
+        bool                                              source_member = false;
+        std::vector<std::pair<std::string, std::wstring>> changes{};
+        std::vector<scene::SceneEntityAddress>            unresolved{};
     };
 
     enum class Splitter { LeftDock, RightDock, Drawer };

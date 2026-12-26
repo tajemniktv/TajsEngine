@@ -111,7 +111,8 @@ enum class AssetAction {
     RelocateScene,
     DuplicateScene,
     SetStartupScene,
-    DeleteScene
+    DeleteScene,
+    RepairSceneMember
 };
 
 enum class PreviewCommand {
@@ -150,6 +151,8 @@ struct AssetEvent {
     int                                           region_dx = 0, region_dz = 0;
     std::optional<assets::AnimationKeyEdit>       animation_key{};
     PreviewCommand                                preview = PreviewCommand::PlayClip;
+    scene::SceneEntityAddress                     missing_member{};
+    scene::EntityId                               replacement_member = 0;
 };
 
 enum class DocumentAction { Open, Activate, Close, Detach, Dock };

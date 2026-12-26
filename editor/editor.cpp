@@ -739,6 +739,15 @@ private:
         return nullptr;
     }
 
+    static scene::EntityWorld mounted_source(scene::EntityWorld mounted, scene::EntityId instance) {
+        auto placement = mounted.record(instance);
+        placement.composition->overrides.clear();
+        std::erase_if(mounted.bindings,
+                      [&](auto const& binding) { return binding.owner.entity == instance && !binding.owner.path.empty(); });
+        mounted.replace(std::move(placement));
+        return mounted;
+    }
+
     GraphProjection const& graph_projection(DocumentView const& view) const {
         auto const* source = authored_graph(view);
         if (!source) {
@@ -763,11 +772,7 @@ private:
             next.source = source;
             next.source_edit = source_edit;
             if (source_edit) {
-                auto mounted = *source;
-                auto placement = mounted.record(source_edit->placement);
-                placement.composition->overrides.clear();
-                placement.components = {};
-                mounted.replace(std::move(placement));
+                auto mounted = mounted_source(*source, source_edit->placement);
                 next.resolved = scene::resolve_scene_instances(mounted, *catalog);
             } else {
                 next.resolved = scene::resolve_scene_instances(*source, *catalog);
@@ -3431,25 +3436,19 @@ private:
             case Action::SetParent:
             case Action::DeleteObject:
                 if (index != no_selection) {
-                    if (projection.source_edit) {
+                    if (projection.source_edit && event.action == Action::DeleteObject) {
                         auto const id = projection.source_edit->source;
                         auto       catalog = *project_.session().database();
                         auto       source = catalog.find(id)->get<assets::SceneAsset>()->graph;
                         auto const local = local_source_entity(projection, entity);
-                        if (event.action == Action::DeleteObject) {
-                            scene::remove_entity(source, local);
-                        } else {
-                            auto const parent = event.target_entity ? local_source_entity(projection, event.target_entity) : 0U;
-                            scene::reparent(source, local, parent);
-                        }
+                        scene::remove_entity(source, local);
                         publish_source_edit(id, std::move(source), std::move(catalog));
                         break;
                     }
-                    if (!authored || !authored->contains(entity)) {
+                    if (projection.source_edit) {
+                        static_cast<void>(local_source_entity(projection, entity));
+                    } else if (!authored || !authored->contains(entity)) {
                         throw std::invalid_argument("Edit Source or Detach the Scene before deleting or reparenting an inherited entity.");
-                    }
-                    if (event.action == Action::SetParent && event.target_entity && !authored->contains(event.target_entity)) {
-                        throw std::invalid_argument("Edit Source or Detach the Scene before parenting beneath an inherited entity.");
                     }
                     edit_graph(*view, [&](auto& draft, GraphEdit& assets) -> std::optional<scene::EntityId> {
                         if (event.action == Action::DeleteObject) {
@@ -3470,11 +3469,14 @@ private:
                             return graph_entity_index(draft, state.document->primary()) == no_selection ? scene::EntityId{}
                                                                                                         : state.document->primary();
                         }
-                        if (draft.template get<scene::ParentComponent>(entity).entity == event.target_entity) {
+                        // The source Scene's root is mounted at the placement in this viewport.
+                        auto const parent =
+                            projection.source_edit && !event.target_entity ? projection.source_edit->placement : event.target_entity;
+                        if (draft.template get<scene::ParentComponent>(entity).entity == parent) {
                             return std::nullopt;
                         }
                         assets.label = "Reparent entity";
-                        scene::reparent(draft, entity, event.target_entity);
+                        scene::reparent(draft, entity, parent);
                         return entity;
                     });
                 }
@@ -3698,26 +3700,31 @@ private:
         if (!instance) {
             throw std::invalid_argument("Select a linked Scene instance or one of its children.");
         }
-        auto const edit = [&](auto& graph) {
-            return event.action == AssetAction::DetachSceneInstance
-                       ? scene::detach_scene_instance(graph, *project_.session().database(), instance)
-                       : scene::revert_scene_overrides(graph, *project_.session().database(), entity);
-        };
+        auto&                session = project_.session();
         scene::SessionChange changed;
-        if (view->document.kind == DocumentKind::Scene) {
-            auto graph = *projection.level;
-            if (!edit(graph)) {
+        if (event.action == AssetAction::DetachSceneInstance) {
+            changed = session.detach_scene(view->document.id, instance);
+            view->scene_state->document->select(instance);
+        } else {
+            auto       graph = *projection.level;
+            bool const repair = event.action == AssetAction::RepairSceneMember;
+            if (repair) {
+                if (event.missing_member.entity != instance)
+                    throw std::invalid_argument("Select the placement that owns the missing member.");
+                scene::repair_scene_member(graph, *session.database(), event.missing_member, event.replacement_member);
+            } else if (!scene::revert_scene_overrides(graph, *session.database(), entity, event.property)) {
                 return;
             }
-            auto const* label = event.action == AssetAction::DetachSceneInstance ? "Detach Scene instance" : "Revert Scene overrides";
-            changed = project_.session().commit({.scene = view->document.id, .document = std::move(graph), .label = label});
-        }
-        if (event.action == AssetAction::DetachSceneInstance) {
-            view->scene_state->document->select(instance);
+            auto const* label = !repair                    ? "Revert Scene overrides"
+                                : event.replacement_member ? "Repair linked Scene member"
+                                                           : "Discard missing member edits";
+            changed = session.commit({.scene = view->document.id, .document = std::move(graph), .label = label});
         }
         publish_asset_changes(changed, {});
         context_workspace().set_status(event.action == AssetAction::DetachSceneInstance ? L"Scene made independent."
-                                                                                        : L"Scene overrides reverted.");
+                                       : event.action == AssetAction::RepairSceneMember
+                                           ? (event.replacement_member ? L"Linked member repaired." : L"Missing member edits discarded.")
+                                           : L"Scene overrides reverted.");
     }
 
     void export_terrain(AssetEvent const& event) {
@@ -3931,6 +3938,7 @@ private:
             }
             case RevertSceneOverrides:
             case DetachSceneInstance:
+            case RepairSceneMember:
                 edit_scene_instance(event);
                 break;
             case TerrainAnchor:

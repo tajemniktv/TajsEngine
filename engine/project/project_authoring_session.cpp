@@ -121,19 +121,71 @@ bool has_occurrence(AssetDatabase const& catalog, std::span<SceneEntityKey const
     return true;
 }
 
-void validate_save_targets(AssetIds const& selected, AssetDatabase const& draft, AssetDatabase const& prospective) {
+template <class F> void visit_scene_paths(EntityWorld const& graph, F&& visit) {
+    graph.each<LinkedSceneInstance>([&](EntityId, auto const& link) {
+        for (auto const& entry : link.overrides)
+            visit(entry.path);
+    });
+    for (auto const& binding : graph.bindings) {
+        visit(binding.owner.path);
+        visit(binding.target.path);
+    }
+}
+
+void validate_save_targets(AssetIds const& selected, AssetDatabase const& draft, AssetDatabase const& prospective,
+                           AssetDatabase const& saved) {
+    std::vector<AssetId> changed_links;
     for (auto id : selected) {
         auto const* record = prospective.find(id);
         if (!record || record->kind() != assets::AssetKind::Scene)
             continue;
         auto const& graph = record->get<assets::SceneAsset>()->graph;
-        for (auto entity : graph.entities()) {
-            auto const* link = graph.try_get<LinkedSceneInstance>(entity);
-            if (!link)
+        visit_scene_paths(graph, [&](auto const& path) {
+            if (has_occurrence(draft, path) && !has_occurrence(prospective, path))
+                throw std::invalid_argument("Save the linked source Scene first or save the dependent Scenes together.");
+        });
+        if (!graph.bindings.empty()) {
+            auto const published = resolve_scene_instances(graph, prospective);
+            if (!published.unresolved.empty()) {
+                auto const current = resolve_scene_instances(graph, draft);
+                for (auto const& address : published.unresolved) {
+                    if (!std::ranges::contains(current.unresolved, address))
+                        throw std::invalid_argument("Save the linked source's component changes with its bindings.");
+                }
+            }
+        }
+        if (auto const* old = saved.find(id)) {
+            auto const& before = old->get<assets::SceneAsset>()->graph;
+            if (std::ranges::any_of(before.entities(), [&](EntityId entity) {
+                    return graph.contains(entity) && graph.has<LinkedSceneInstance>(entity) != before.has<LinkedSceneInstance>(entity);
+                }))
+                changed_links.push_back(id);
+        }
+    }
+    // Saving Detach (or its Undo) alone must not strand the old paths in an
+    // unopened containing Scene. Ordinary source deletions can remain dormant.
+    AssetIds visited(changed_links.begin(), changed_links.end());
+    for (std::size_t i = 0; i < changed_links.size(); ++i) {
+        for (auto id : saved.references_to(changed_links[i])) {
+            if (!visited.insert(id).second)
                 continue;
-            for (auto const& entry : link->overrides) {
-                if (has_occurrence(draft, entry.path) && !has_occurrence(prospective, entry.path))
-                    throw std::invalid_argument("Save the linked source Scene first or save the dependent Scenes together.");
+            auto const* record = saved.find(id);
+            if (!record || record->kind() != assets::AssetKind::Scene)
+                continue;
+            changed_links.push_back(id);
+            if (selected.contains(id))
+                continue;
+            auto const& graph = record->get<assets::SceneAsset>()->graph;
+            visit_scene_paths(graph, [&](auto const& path) {
+                if (has_occurrence(saved, path) && !has_occurrence(prospective, path))
+                    throw std::invalid_argument("Save the detached Scene and its containing Scenes together.");
+            });
+            if (graph.active_camera >= first_inherited_entity_id || graph.active_environment >= first_inherited_entity_id) {
+                auto const resolved = resolve_scene_instances(graph, prospective);
+                for (auto active : {graph.active_camera, graph.active_environment}) {
+                    if (active >= first_inherited_entity_id && !resolved.graph.contains(active))
+                        throw std::invalid_argument("Save the detached Scene with the containing Scene's camera or environment selection.");
+                }
             }
         }
     }
@@ -633,6 +685,10 @@ void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey
     auto& cursor = action_cursors_[static_cast<unsigned>(key.kind)][key.id];
     action_revisions_.push_back({action, cursor.current});
     transaction.actions.push_back({key, cursor.current, action_revisions_.size()});
+}
+
+SessionChange ProjectAuthoringSession::detach_scene(AssetId scene, EntityId instance) {
+    return commit({.additional_scenes = detach_scene_instance(*database_, scene, instance), .label = "Detach Scene instance"});
 }
 
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
@@ -1232,7 +1288,7 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     }
     auto const selected = plan.finish();
     auto       baseline = replace_records(saved_database_, selected, [&](AssetId id) { return draft->find(id); });
-    validate_save_targets(selected, *database_, *baseline);
+    validate_save_targets(selected, *database_, *baseline, *saved_database_);
     // Reserve identities in the persisted source without publishing its unrelated draft.
     AssetIds                                              reservations;
     std::unordered_map<AssetId, AssetRecord, AssetIdHash> advanced;

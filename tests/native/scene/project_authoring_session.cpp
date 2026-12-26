@@ -1116,12 +1116,17 @@ TEST(SceneProjectAuthoringSession, RegisteredNestedComponentReferences) {
     EXPECT_EQ(projected_source.graph.get<TestLinkComponent>(projected_owner->entity).target, projected_target->entity);
 
     auto edited = projection.graph;
-    edited.set<TestLinkComponent>(a, {fixture.second_material, member(second, other), 7});
+    edited.set<TestLinkComponent>(a, {fixture.second_material, first_inherited_entity_id, 7});
     auto const revision = campus.registry().revision();
     EXPECT_THROW(store_scene_edits(campus, projection, edited), std::invalid_argument);
     EXPECT_EQ(campus.registry().revision(), revision);
+    TestLinkComponent const external{fixture.second_material, member(second, other), 7};
     TestLinkComponent const local{fixture.second_material, member(first, other), 7};
-    edited.set<TestLinkComponent>(a, local);
+    edited.set<TestLinkComponent>(a, external);
+    auto invalid_source = displayed;
+    invalid_source.set<TestLinkComponent>(a, external);
+    EXPECT_THROW(store_source_context_edits(draft, projection, displayed, invalid_source, first, *session.database()),
+                 std::invalid_argument);
     edited.remove<TestLinkComponent>(b);
     edited.set<TestLinkComponent>(member(first, target), local);
     ASSERT_TRUE(store_scene_edits(campus, projection, edited));
@@ -1134,7 +1139,7 @@ TEST(SceneProjectAuthoringSession, RegisteredNestedComponentReferences) {
     ASSERT_EQ(reopened.open_scene(reopened.project()->startup_scene()), host);
     auto       restored = *reopened.find_scene(host)->document;
     auto const resolved = resolve_scene_instances(restored, *reopened.database());
-    EXPECT_EQ(resolved.graph.get<TestLinkComponent>(a), local);
+    EXPECT_EQ(resolved.graph.get<TestLinkComponent>(a), external);
     EXPECT_EQ(resolved.graph.get<TestLinkComponent>(member(first, target)), local);
     EXPECT_FALSE(resolved.graph.has<TestLinkComponent>(b));
     auto invalid = restored;
@@ -1149,19 +1154,27 @@ TEST(SceneProjectAuthoringSession, RegisteredNestedComponentReferences) {
     auto const third_owner =
         std::ranges::find_if(copied.origins, [&](auto const& origin) { return origin.instance == third && origin.path == original->path; });
     ASSERT_NE(third_owner, copied.origins.end());
-    auto const& copy = copied.graph.get<TestLinkComponent>(third_owner->entity);
-    EXPECT_EQ(copy.asset, local.asset);
-    EXPECT_EQ(copy.weight, local.weight);
-    auto const* copied_target = scene_origin(copied, copy.target);
+    EXPECT_EQ(copied.graph.get<TestLinkComponent>(third_owner->entity), external);
+    auto const third_added = std::ranges::find_if(
+        copied.origins, [&](auto const& origin) { return origin.instance == third && origin.path.back().entity == target; });
+    ASSERT_NE(third_added, copied.origins.end());
+    auto const* copied_target = scene_origin(copied, copied.graph.get<TestLinkComponent>(third_added->entity).target);
     ASSERT_NE(copied_target, nullptr);
     EXPECT_EQ(copied_target->instance, third);
     EXPECT_EQ(copied_target->path.back().entity, other);
     ASSERT_TRUE(detach_scene_instance(restored, *reopened.database(), first));
     std::size_t links = 0;
-    restored.each<TestLinkComponent>([&](EntityId, auto const& value) {
+    auto const  detached = resolve_scene_instances(restored, *reopened.database());
+    detached.graph.each<TestLinkComponent>([&](EntityId entity, auto const& value) {
+        if (entity >= first_inherited_entity_id)
+            return;
         ++links;
-        EXPECT_EQ(restored.record(value.target).name, "Other");
-        EXPECT_NE(value.target, local.target);
+        if (restored.record(entity).name == "Owner") {
+            EXPECT_EQ(value, external);
+        } else {
+            EXPECT_EQ(restored.record(value.target).name, "Other");
+            EXPECT_NE(value.target, local.target);
+        }
     });
     EXPECT_EQ(links, 2U);
 }

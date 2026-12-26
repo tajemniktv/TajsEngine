@@ -320,7 +320,9 @@ bool Workspace::State::structure_editable(scene::EntityId const entity) const {
 }
 
 bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::EntityId const parent) const {
-    if (!structure_editable(entity) || (parent && !structure_editable(parent))) {
+    auto const context = scene_instance_context.find(parent);
+    if (!structure_editable(entity) ||
+        (parent && !source_edit_name.empty() && (context == scene_instance_context.end() || !context->second.source_member))) {
         return false;
     }
     auto cursor = parent;

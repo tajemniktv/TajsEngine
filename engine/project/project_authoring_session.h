@@ -118,6 +118,7 @@ public:
                               bool pristine = false);
 
     SessionChange commit(SessionEdit edit);
+    SessionChange detach_scene(assets::AssetId scene, EntityId instance);
     // A scoped restore can skip unrelated transactions while preserving atomic actions.
     SessionChange restore(HistoryDirection direction, std::optional<DocumentKey> target = {});
     [[nodiscard]] bool can_restore(HistoryDirection direction, std::optional<DocumentKey> target = {}) const;

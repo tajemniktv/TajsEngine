@@ -171,7 +171,7 @@ void Workspace::State::send_asset(AssetEvent event) {
     if (event.action == AssetAction::AddComponent || event.action == AssetAction::RemoveComponent ||
         event.action == AssetAction::CreateEntity || event.action == AssetAction::Place ||
         event.action == AssetAction::ApplyMaterialVariant || event.action == AssetAction::RevertSceneOverrides ||
-        event.action == AssetAction::DetachSceneInstance) {
+        event.action == AssetAction::DetachSceneInstance || event.action == AssetAction::RepairSceneMember) {
         flush_edit();
     }
     event.view = active_view;

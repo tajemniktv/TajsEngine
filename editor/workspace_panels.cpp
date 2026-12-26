@@ -191,20 +191,52 @@ void Workspace::set_navigation(scene::NavigationSettings const* settings, std::w
     state_->request();
 }
 
+namespace {
+std::wstring linked_change_label(scene::ScenePropertyOverride const& change) {
+    auto const&                property = change.property;
+    constexpr std::string_view prefix = "/components/";
+    if (property.starts_with(prefix)) {
+        auto const   end = property.find('/', prefix.size());
+        auto const   component = std::string_view(property).substr(prefix.size(), end - prefix.size());
+        std::wstring name;
+        scene::for_each_authored_component([&](auto d) {
+            if (component == d.field)
+                name = wide(d.label);
+        });
+        if (end == std::string::npos)
+            return (change.value ? L"Remove local " : L"Restore ") + name;
+        auto field = wide(property.substr(end + 1));
+        std::ranges::replace(field, L'_', L' ');
+        return L"Revert " + name + L" · " + field;
+    }
+    if (property == "/basis")
+        return L"Revert rotation and scale";
+    if (property.starts_with("/position/") && property.back() >= '0' && property.back() <= '2')
+        return std::wstring(L"Revert position ") + L"XYZ"[property.back() - '0'];
+    return L"Revert " + wide(property.substr(1));
+}
+} // namespace
+
 void Workspace::set_scene_instance_context(scene::EntityWorld const& authored, scene::ResolvedSceneGraph const& resolved,
                                            scene::EntityId source_placement) {
     auto& contexts = state_->scene_instance_context;
     contexts.clear();
     state_->local_source_entities.clear();
-    authored.each<scene::LinkedSceneInstance, scene::NameComponent>(
-        [&](scene::EntityId id, scene::LinkedSceneInstance const& link, scene::NameComponent const& name) {
-            std::size_t overrides = 0;
-            for (auto const& entry : link.overrides) {
-                overrides += entry.properties.size();
-            }
-            contexts.emplace(id, State::SceneInstanceContext{
-                                     .source = link.source, .instance = id, .overrides = overrides, .instance_name = wide(name.value)});
-        });
+    authored.each<scene::LinkedSceneInstance, scene::NameComponent>([&](scene::EntityId id, scene::LinkedSceneInstance const& link,
+                                                                        scene::NameComponent const& name) {
+        std::size_t overrides = 0;
+        for (auto const& entry : link.overrides) {
+            overrides += entry.properties.size();
+        }
+        overrides += std::ranges::count_if(authored.bindings,
+                                           [id](auto const& binding) { return binding.owner.entity == id && !binding.owner.path.empty(); });
+        contexts.emplace(id, State::SceneInstanceContext{
+                                 .source = link.source, .instance = id, .overrides = overrides, .instance_name = wide(name.value)});
+    });
+    for (auto const& address : resolved.unresolved) {
+        if (auto owner = contexts.find(address.entity); owner != contexts.end())
+            owner->second.unresolved.push_back(address);
+    }
     for (auto const& origin : resolved.origins) {
         if (source_placement && origin.instance == source_placement && origin.path.size() == 1) {
             state_->local_source_entities.insert(origin.entity);
@@ -216,18 +248,27 @@ void Workspace::set_scene_instance_context(scene::EntityWorld const& authored, s
         if (!instance) {
             continue;
         }
-        auto const& link = *instance;
-        std::size_t overrides = 0;
+        auto const&                 link = *instance;
+        State::SceneInstanceContext context{.source = origin.path.empty() ? link.source : origin.path.back().composition,
+                                            .instance = origin.instance,
+                                            .instance_name = contexts.at(origin.instance).instance_name,
+                                            .source_member = origin.instance == source_placement};
         for (auto const& entry : link.overrides) {
             if (entry.path == origin.path) {
-                overrides += entry.properties.size();
+                for (auto const& change : entry.properties) {
+                    if ((change.property == "/scale" || change.property == "/rotation_degrees") &&
+                        std::ranges::contains(entry.properties, "/basis", &scene::ScenePropertyOverride::property))
+                        continue;
+                    context.changes.emplace_back(change.property, linked_change_label(change));
+                }
             }
         }
-        contexts.emplace(origin.entity,
-                         State::SceneInstanceContext{.source = origin.path.empty() ? link.source : origin.path.back().composition,
-                                                     .instance = origin.instance,
-                                                     .overrides = overrides,
-                                                     .instance_name = wide(authored.get<scene::NameComponent>(origin.instance).value)});
+        for (auto const& binding : authored.bindings) {
+            if (binding.owner.entity == origin.instance && binding.owner.path == origin.path)
+                context.changes.emplace_back(binding.field, linked_change_label({.property = binding.field}));
+        }
+        context.overrides = context.changes.size();
+        contexts.emplace(origin.entity, std::move(context));
     }
 }
 
@@ -671,10 +712,14 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 }
                 if (row.object >= 0) {
                     bool const local_parent = structure_editable(row.entity);
+                    bool const can_attach =
+                        source_edit_name.empty() || (linked != scene_instance_context.end() && linked->second.source_member);
                     items.push_back({.id = "outliner.context.add_child",
                                      .label = L"Add child\u2026",
-                                     .enabled = local_parent,
-                                     .tooltip = local_parent ? L"" : L"Edit Source or Detach before adding children to inherited entities.",
+                                     .enabled = can_attach,
+                                     .tooltip = !can_attach     ? L"Choose a member of the source Scene."
+                                                : !local_parent ? L"Attach a local child to this inherited member."
+                                                                : L"",
                                      .children = entity_creation_items(row.entity)});
                     items.push_back({.id = "outliner.context.duplicate",
                                      .label = command_menu_label(Action::DuplicateObject, keybindings),
@@ -1119,14 +1164,14 @@ void Workspace::State::build_details(Item& root, Box b) {
     build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
     y += add_component_height + 4.F;
     if (auto const linked = scene_instance_context.find(entity); linked != scene_instance_context.end() && source_edit_name.empty()) {
-        auto const  context = linked->second;
+        auto const& context = linked->second;
         auto const* source = native_assets().find(context.source);
         auto const  name = source ? wide(source->name) : L"Missing Scene";
         label(list, "details.composition.source", {.x = 3.F, .y = y, .width = w - 6.F, .height = 24.F}, L"Source: " + name, accent);
         y += row;
         auto& open = button(
             list, "details.composition.open_source", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F}, L"Edit source",
-            [this, context] { open_asset_document(context.source); }, source != nullptr);
+            [this, id = context.source] { open_asset_document(id); }, source != nullptr);
         style_button(open, Icon::Link);
         y += row;
         if (level && source) {
@@ -1140,17 +1185,83 @@ void Workspace::State::build_details(Item& root, Box b) {
                                                                : std::format(L"{} local overrides", context.overrides);
         label(list, "details.composition.override_count", {.x = 3.F, .y = y, .width = w - 6.F, .height = 23.F}, override_summary, muted);
         y += 25.F;
+        if (!context.changes.empty()) {
+            button(list, "details.composition.changes", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F}, L"Review overrides…",
+                   [this, entity, changes = context.changes] {
+                       std::vector<MenuItem> items;
+                       for (auto const& [property, change_name] : changes) {
+                           items.push_back({.id = "override" + property, .label = change_name, .choose = [this, entity, property] {
+                                                send_asset(
+                                                    {.action = AssetAction::RevertSceneOverrides, .property = property, .entity = entity});
+                                            }});
+                       }
+                       if (auto const* widget = tree.find("details.composition.changes"))
+                           open_menu("menu.scene_overrides", widget->bounds, std::move(items));
+                   });
+            y += row;
+        }
+        if (!context.unresolved.empty()) {
+            button(list, "details.composition.repair", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F},
+                   std::format(L"Repair missing edits ({})…", context.unresolved.size()), [this, entity, unresolved = context.unresolved] {
+                       std::vector<MenuItem> items;
+                       for (auto const& missing : unresolved) {
+                           std::wstring description;
+                           for (auto const& step : missing.path) {
+                               if (!description.empty())
+                                   description += L" / ";
+                               auto const* definition = native_assets().find(step.composition);
+                               description +=
+                                   (definition ? wide(definition->name) : std::wstring(L"Scene")) + L" #" + std::to_wstring(step.entity);
+                           }
+                           auto const            id = "repair." + std::to_string(items.size());
+                           std::vector<MenuItem> choices;
+                           for (auto const& candidate : outliner) {
+                               auto const member = scene_instance_context.find(candidate.entity);
+                               if (member == scene_instance_context.end() || member->second.instance != entity ||
+                                   candidate.entity == entity)
+                                   continue;
+                               auto const indent = std::wstring(std::min(candidate.depth, 8U) * 2U, L' ');
+                               choices.push_back({.id = id + "." + std::to_string(candidate.entity),
+                                                  .label = indent + candidate.name,
+                                                  .choose = [this, entity, missing, target = candidate.entity] {
+                                                      send_asset({.action = AssetAction::RepairSceneMember,
+                                                                  .entity = entity,
+                                                                  .missing_member = missing,
+                                                                  .replacement_member = target});
+                                                  }});
+                           }
+                           choices.push_back(
+                               {.id = id + ".discard", .label = L"Discard missing member edits", .choose = [this, entity, missing] {
+                                    send_asset({.action = AssetAction::RepairSceneMember, .entity = entity, .missing_member = missing});
+                                }});
+                           items.push_back({.id = id, .label = std::move(description), .children = std::move(choices)});
+                       }
+                       if (auto const* widget = tree.find("details.composition.repair"))
+                           open_menu("menu.scene_repair", widget->bounds, std::move(items));
+                   });
+            tooltips["details.composition.repair"] = L"Remap overrides, local children and connections to a member of this placement.";
+            y += row;
+        }
         auto const half = (w - 10.F) * .5F;
         button(
             list, "details.composition.revert", {.x = 3.F, .y = y, .width = half, .height = 25.F}, L"Revert overrides",
             [this, entity] { send_asset({.action = AssetAction::RevertSceneOverrides, .entity = entity}); }, context.overrides != 0);
-        button(list, "details.composition.detach", {.x = half + 7.F, .y = y, .width = half, .height = 25.F},
-               entity == context.instance ? L"Detach instance" : L"Detach " + context.instance_name,
-               [this, context] { send_asset({.action = AssetAction::DetachSceneInstance, .entity = context.instance}); });
+        button(
+            list, "details.composition.detach", {.x = half + 7.F, .y = y, .width = half, .height = 25.F},
+            entity == context.instance ? L"Detach instance" : L"Detach " + context.instance_name,
+            [this, instance = context.instance] { send_asset({.action = AssetAction::DetachSceneInstance, .entity = instance}); },
+            context.unresolved.empty());
         tooltips["details.composition.detach"] = L"Detach " + context.instance_name + L" and all of its inherited entities.";
         tooltips["details.composition.revert"] = entity == context.instance ? L"Revert all overrides in " + context.instance_name + L"."
                                                                             : L"Revert overrides on " + wide(object->name) + L".";
         y += row + 4.F;
+    } else if (auto parent_entry = entity_parents.find(entity); parent_entry != entity_parents.end() && source_edit_name.empty()) {
+        if (auto const link = scene_instance_context.find(parent_entry->second);
+            link != scene_instance_context.end() && link->second.instance != parent_entry->second) {
+            label(list, "details.composition.local_child", {.x = 3.F, .y = y, .width = w - 6.F, .height = 23.F},
+                  L"Local child · " + link->second.instance_name, accent);
+            y += row;
+        }
     }
     if (!material_variants.choices.empty()) {
         auto         title = material_variants.selected_key ? L"Default" : L"Custom";
@@ -1352,18 +1463,18 @@ void Workspace::State::build_details(Item& root, Box b) {
         y += row;
     };
     if (!parts.data_layer) {
-        // References on an inherited member must stay within its own placement.
-        auto const placement = [this](scene::EntityId id) -> scene::EntityId {
-            auto const found = scene_instance_context.find(id);
-            return found == scene_instance_context.end() || found->second.instance == id ? 0 : found->second.instance;
-        };
-        auto const owner = placement(entity);
         auto const selected_layer = parts.layer_membership ? parts.layer_membership->layer : 0;
         Choices    layers{{"0", L"None"}};
         for (auto const& candidate : outliner) {
-            if (candidate.data_layer && placement(candidate.entity) == owner) {
-                layers.emplace_back(std::to_string(candidate.entity), candidate.name);
-            }
+            if (!candidate.data_layer)
+                continue;
+            auto const linked = scene_instance_context.find(candidate.entity);
+            if (!source_edit_name.empty() && (linked == scene_instance_context.end() || !linked->second.source_member))
+                continue;
+            auto label = candidate.name;
+            if (linked != scene_instance_context.end() && linked->second.instance != candidate.entity && source_edit_name.empty())
+                label = std::format(L"{} #{} · {}", linked->second.instance_name, linked->second.instance, candidate.name);
+            layers.emplace_back(std::to_string(candidate.entity), std::move(label));
         }
         if (layers.size() > 1 && std::ranges::contains(layers, std::to_string(selected_layer), &Choices::value_type::first)) {
             choice_field("layer.member", L"Data layer", std::to_string(selected_layer), std::move(layers));

@@ -669,6 +669,15 @@ EntityId duplicate_entity(EntityWorld& document, EntityId const root) {
         // instance ID gives its resolved members independent identities.
         staged.insert(std::move(copy));
     }
+    for (auto binding : document.bindings) {
+        auto const owner = remapping.find(binding.owner.entity);
+        if (owner == remapping.end())
+            continue;
+        binding.owner.entity = owner->second;
+        if (auto const target = remapping.find(binding.target.entity); target != remapping.end())
+            binding.target.entity = target->second;
+        staged.bindings.push_back(std::move(binding));
+    }
     static_cast<void>(validate_graph(staged));
     auto const copied_root = remapping.at(root);
     document = std::move(staged);

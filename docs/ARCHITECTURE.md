@@ -800,8 +800,8 @@ can still delay shutdown.
    the project, target and action after flushing pending edits across windows.
 3. Targeted save starts with saved records, overlays the requested edits and
    includes required new dependencies. A linked source with a saved version
-   retains its saved content. A live override that needs an unsaved new
-   member requires an explicit source save or a joint save. Allocator
+   retains its saved content. An override, attachment or binding that needs
+   an unsaved member requires an explicit source save or a joint save. Allocator
    reservations can advance independently of source content. The project
    checks the prospective dependency closure, including affected saved
    Scenes, before publishing. Dependent views refresh without becoming dirty.
@@ -864,9 +864,26 @@ source Scene UUIDs and authored entity IDs. The resolver derives runtime
 IDs from these values, so unchanged paths retain their IDs across reloads
 and unrelated edits. It rejects cycles, missing sources and identity
 collisions. Editing a member writes sparse overrides to the containing
-Scene. Edit Source routes the transaction to the source UUID. Detach
-materializes the inherited hierarchy locally. An evaluated World cannot
-be saved as a draft.
+Scene. Removing an inherited component suppresses it on that placement.
+**Review overrides** can restore the component from the current source
+without clearing edits to other properties. **Edit Source in Context**
+excludes that placement's overrides and outgoing member bindings.
+
+The containing Scene's optional graph `bindings` list addresses both ends
+of each connection. A local child attached to an inherited parent belongs
+to the placement in the authored hierarchy. The resolver applies its exact
+parent and typed connections, such as Data Layer membership, after expanding
+all placements. Missing members leave their edits dormant. Local children
+stay under the placement and unresolved layer assignments appear unassigned.
+The same returning identity reactivates the edit. **Repair missing edits**
+on the placement lets the author remap or discard it.
+
+**Detach** keeps the placement ID and allocates local IDs for inherited
+members. The project session follows incoming Scene dependencies and stages
+affected overrides, bindings and active selectors in the same transaction.
+Unverifiable remaps block the edit. Save the affected Scenes together if
+separating them would strand a reference. An evaluated World cannot be
+saved as a draft. See the [linked Scene tests](../tests/native/scene/composition_instances.cpp).
 
 The editor camera belongs to a document view. On close or project change the
 editor saves its free camera position and orientation locally by project and
@@ -949,9 +966,10 @@ duplication or persistence contract.
    Exercise the contract through editor commands, duplication and save/reopen.
    The native tests use a test-only link type that stays out of Inspector menus.
 
-Duplication remaps references inside the copied subtree. Linked member
-references stay within their placement. The resolver translates IDs between
-source and destination on expansion, override and source edits, and detach.
+Duplication remaps references inside the copied subtree and retains targets
+outside it. Source-authored references resolve independently in each
+placement. A containing Scene can bind a registered entity field to a local
+entity or a member of another placement, including nested members.
 Record replacement prepares pool capacity before publishing and advances
 revisions only for changed values or membership.
 

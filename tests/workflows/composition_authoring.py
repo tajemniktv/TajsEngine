@@ -92,7 +92,7 @@ campus = scene_folder / "Main.tscene"
 source_id = str(uuid.uuid4())
 source_path = scene_folder / "Lamp.tscene"
 scene_manifest = read(campus)
-# A light-only source exercises linking and in-context editing without external files.
+# A light and its data layer exercise typed links without external files.
 fixture_io.seed(source_path, json.dumps({
     "schema_version": scene_manifest["schema_version"],
     "id": source_id,
@@ -102,11 +102,13 @@ fixture_io.seed(source_path, json.dumps({
     "payload": {
         "graph": {
             "schema_version": scene_manifest["payload"]["graph"]["schema_version"],
-            "next_entity_id": 3,
+            "next_entity_id": 4,
             "entities": [
                 {"id": 1, "name": "Lamp", "position": [0, 0, 0]},
                 {"id": 2, "name": "Bulb", "parent": 1, "position": [0, 2, 0],
                  "components": {"light": {"kind": "point", "intensity": 120}}},
+                {"id": 3, "name": "Circuit", "parent": 1, "position": [0, 0, 0],
+                 "components": {"data_layer": {"active": True}}},
             ],
         },
         "settings": {},
@@ -129,7 +131,7 @@ source_before_placement = fixture_io.read(source_path)
 execute("placement-ownership", [
     perform(first_entity_row),
     f"click\t{first_entity_row}\tright",
-    "assert\toutliner.context.add_child\tenabled\tfalse",
+    "assert\toutliner.context.add_child\tenabled\ttrue",
     "assert\toutliner.context.parent\tenabled\tfalse",
     "assert\toutliner.context.delete\tenabled\tfalse",
     "assert\toutliner.context.duplicate\tenabled\tfalse",
@@ -212,6 +214,43 @@ first_scene = read(scene_folder / "Untitled.tscene")
 second_scene = read(scene_folder / "Untitled 2.tscene")
 assert first_scene["kind"] == second_scene["kind"] == "scene"
 assert first_scene["id"] != second_scene["id"]
+source_before_bindings = fixture_io.read(source_path)
+first_layer = next(row["id"] for row in rows if row["name"] == "Circuit" and int(row["instance"]) == placements[0])
+child = read(campus)["payload"]["graph"]["next_entity_id"]
+execute("local-child-and-cross-placement-layer", [
+    perform(first_entity_row),
+    f"click\t{first_entity_row}\tright",
+    perform("outliner.context.add_child"),
+    perform("create.entity.empty"),
+    perform("details.field.0", "set-value", "Shade"),
+    perform(second_entity_row),
+    perform("details.layer.member"),
+    perform(f"details.layer.member.choice.{first_layer}"),
+    perform("details.component.point-light.remove"),
+    f"assert-missing\t{intensity}",
+    *save_scene,
+])
+assert fixture_io.read(source_path) == source_before_bindings
+graph = read(campus)["payload"]["graph"]
+assert next(item for item in graph["entities"] if item["id"] == child)["name"] == "Shade"
+assert sorted(graph["bindings"], key=lambda entry: entry["field"]) == [
+    {"owner": {"entity": placements[1], "path": [{"scene": source_id, "entity": 2}]},
+     "field": "/components/layer_membership/layer",
+     "target": {"entity": placements[0], "path": [{"scene": source_id, "entity": 3}]}},
+    {"owner": {"entity": child, "path": []}, "field": "/parent",
+     "target": {"entity": placements[0], "path": [{"scene": source_id, "entity": 2}]}},
+]
+execute("restore-suppressed-component", [
+    perform(f"outliner.entity.{child}"),
+    "assert\tdetails.composition.local_child\tlabel\tLocal child · Lamp",
+    perform(second_entity_row),
+    f"assert-missing\t{intensity}",
+    perform("details.composition.changes"),
+    perform("override/components/light"),
+    assert_value(intensity, "360"),
+    f"assert\tdetails.layer.member\tlabel\tLamp #{placements[0]} · Circuit",
+    *save_scene,
+])
 execute("revert-and-detach", [
     perform(first_entity_row),
     perform("details.composition.revert"),
@@ -231,4 +270,57 @@ assert "scene_instance" not in first_root
 assert second_root["scene_instance"]["source"] == source_id
 assert not second_root["scene_instance"].get("overrides")
 assert math.isclose(detached_bulb["components"]["light"]["intensity"], 360)
-print("PASS Scene placement, in-context Undo/Redo and Save, local overrides on reopen, Revert, Detach, and New Scene.", flush=True)
+assert next(entity for entity in entities if entity["id"] == child)["parent"] == detached_bulb["id"]
+local_layer = next(entry["id"] for entry in entities if entry.get("parent") == detached_source_root["id"] and entry["name"] == "Circuit")
+assert read(campus)["payload"]["graph"]["bindings"] == [
+    {"owner": {"entity": placements[1], "path": [{"scene": source_id, "entity": 2}]},
+     "field": "/components/layer_membership/layer", "target": {"entity": local_layer, "path": []}},
+]
+assert fixture_io.read(source_path) == source_before_bindings
+
+# Remove the source member while the containing Scene still owns its
+# connection, an attached child and a name override. Repair all three on reopen.
+replacement = next(row["id"] for row in rows
+                   if row["name"] == "Lamp" and row["origin"] == "linked-member" and int(row["instance"]) == placements[1])
+wire = read(campus)["payload"]["graph"]["next_entity_id"]
+execute("remove-source-member", [
+    perform(second_entity_row),
+    perform("details.field.0", "set-value", "Socket"),
+    f"click\t{second_entity_row}\tright",
+    perform("outliner.context.add_child"),
+    perform("create.entity.empty"),
+    perform("details.field.0", "set-value", "Wire"),
+    *save_scene,
+    perform(second_entity_row),
+    perform("details.composition.edit_source_in_context"),
+    f"click\t{second_entity_row}\tright",
+    perform("outliner.context.delete"),
+    *save_scene,
+    perform("details.source_edit.exit"),
+    f"assert-missing\t{second_entity_row}",
+])
+assert not any(item["id"] == 2 for item in read(source_path)["payload"]["graph"]["entities"])
+missing = read(campus)["payload"]["graph"]
+assert any(entry["owner"]["path"] == [{"scene": source_id, "entity": 2}] for entry in missing["bindings"])
+execute("repair-on-reopen", [
+    perform(f"outliner.entity.{placements[1]}"),
+    perform("details.composition.repair"),
+    perform("repair.0"),
+    perform(f"repair.0.{replacement}"),
+    "assert-missing\tdetails.composition.repair",
+    perform("command.109"),
+    "assert\tdetails.composition.repair\tenabled\ttrue",
+    perform("command.110"),
+    "assert-missing\tdetails.composition.repair",
+    perform(f"outliner.entity.{replacement}"),
+    assert_value("details.field.0", "Socket"),
+    *save_scene,
+])
+repaired = read(campus)["payload"]["graph"]
+address = {"entity": placements[1], "path": [{"scene": source_id, "entity": 1}]}
+assert sorted(repaired["bindings"], key=lambda entry: entry["field"]) == [
+    {"owner": address, "field": "/components/layer_membership/layer", "target": {"entity": local_layer, "path": []}},
+    {"owner": {"entity": wire, "path": []}, "field": "/parent", "target": address},
+]
+assert read(source_path)["payload"]["graph"]["entities"][0]["name"] == "Lamp"
+print("PASS Scene placement, source editing, local children, typed links, suppression, Repair, Revert, Detach and New Scene.", flush=True)

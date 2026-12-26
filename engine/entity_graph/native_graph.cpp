@@ -606,15 +606,40 @@ ComponentPath component_path(std::string_view path) {
     return {path.substr(0, separator), separator == std::string_view::npos ? std::nullopt : std::optional(path.substr(separator + 1U))};
 }
 
+Json write_scene_path(std::vector<SceneEntityKey> const& keys) {
+    Json path = Json::array();
+    for (auto const& key : keys) {
+        path.push_back({{"scene", assets::asset_id_string(key.composition)}, {"entity", key.entity}});
+    }
+    return path;
+}
+
+std::vector<SceneEntityKey> read_scene_path(Json const& path) {
+    require_array(path);
+    std::vector<SceneEntityKey> keys;
+    for (auto const& key : path) {
+        require_fields(key, {"scene", "entity"});
+        auto const id = read_unsigned(key.at("entity"));
+        if (id == 0U || id >= first_inherited_entity_id) {
+            throw std::invalid_argument("Scene paths require authored source entity IDs.");
+        }
+        keys.push_back({read_id(key.at("scene")), id});
+    }
+    return keys;
+}
+
+Json write_address(SceneEntityAddress const& address) { return {{"entity", address.entity}, {"path", write_scene_path(address.path)}}; }
+
+SceneEntityAddress read_address(Json const& value) {
+    require_fields(value, {"entity", "path"});
+    return {read_unsigned(value.at("entity")), read_scene_path(value.at("path"))};
+}
+
 Json write_scene_instance(LinkedSceneInstance const& instance) {
     Json value = {{"source", assets::asset_id_string(instance.source)}};
     if (!instance.overrides.empty()) {
         auto& entries = value["overrides"] = Json::array();
         for (auto const& override : instance.overrides) {
-            Json path = Json::array();
-            for (auto const& key : override.path) {
-                path.push_back({{"scene", assets::asset_id_string(key.composition)}, {"entity", key.entity}});
-            }
             Json properties = Json::array();
             for (auto const& property : override.properties) {
                 Json entry = {{"property", property.property}};
@@ -625,7 +650,7 @@ Json write_scene_instance(LinkedSceneInstance const& instance) {
                 }
                 properties.push_back(std::move(entry));
             }
-            entries.push_back({{"path", std::move(path)}, {"properties", std::move(properties)}});
+            entries.push_back({{"path", write_scene_path(override.path)}, {"properties", std::move(properties)}});
         }
     }
     return value;
@@ -638,16 +663,7 @@ LinkedSceneInstance read_scene_instance(Json const& value) {
         require_array(*entries);
         for (auto const& entry : *entries) {
             require_fields(entry, {"path", "properties"});
-            SceneEntityOverride override;
-            require_array(entry.at("path"));
-            for (auto const& key : entry.at("path")) {
-                require_fields(key, {"scene", "entity"});
-                auto const id = read_unsigned(key.at("entity"));
-                if (id == 0U) {
-                    throw std::invalid_argument("Scene override paths need nonzero source entity IDs.");
-                }
-                override.path.push_back({read_id(key.at("scene")), id});
-            }
+            SceneEntityOverride override{.path = read_scene_path(entry.at("path"))};
             if (override.path.empty() || override.path.front().composition != instance.source ||
                 std::ranges::any_of(instance.overrides, [&](auto const& previous) { return previous.path == override.path; })) {
                 throw std::invalid_argument("Scene override paths must be unique and belong to the source.");
@@ -745,11 +761,19 @@ Json write_graph(EntityWorld const& document, project::ObjectAccess const& proje
         auto const entity = document.record(id);
         entities.push_back(write_entity(entity, project_root));
     }
-    return {{"schema_version", graph_schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
+    Json graph = {{"schema_version", graph_schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
+    if (!document.bindings.empty()) {
+        auto& bindings = graph["bindings"] = Json::array();
+        for (auto const& binding : document.bindings) {
+            bindings.push_back(
+                {{"owner", write_address(binding.owner)}, {"field", binding.field}, {"target", write_address(binding.target)}});
+        }
+    }
+    return graph;
 }
 
 Json const& graph_entities(Json const& graph) {
-    require_fields(graph, {"schema_version", "next_entity_id", "entities"});
+    require_fields(graph, {"schema_version", "next_entity_id", "entities", "bindings"});
     auto const version = read_unsigned<unsigned>(graph.at("schema_version"));
     if (version != graph_schema_version) {
         throw std::invalid_argument("Unsupported native graph schema version.");
@@ -772,6 +796,14 @@ void read_graph(Json const& graph, EntityWorld& document, project::ObjectAccess 
     }
     // Preserve and validate the authored allocator, rather than silently repairing it.
     document.next_entity_id = next;
+    if (auto const bindings = graph.find("bindings"); bindings != graph.end()) {
+        require_array(*bindings);
+        for (auto const& item : *bindings) {
+            require_fields(item, {"owner", "field", "target"});
+            document.bindings.push_back(
+                {read_address(item.at("owner")), item.at("field").get<std::string>(), read_address(item.at("target"))});
+        }
+    }
 }
 
 void collect_reference(Json const& object, std::string_view key, std::vector<assets::AssetId>& references) {

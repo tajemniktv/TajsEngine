@@ -17,6 +17,9 @@ struct ResolvedSceneGraph {
     EntityWorld                         graph;
     std::vector<SceneEntityOrigin>      origins{};
     std::vector<TerrainFoliageInstance> foliage{};
+    // Missing members are retained in the authored Scene for repair or a future
+    // source revision. Do not select a replacement based on name or ordering.
+    std::vector<SceneEntityAddress> unresolved{};
 };
 
 // Resolves source definitions and sparse overrides without modifying any authored document.
@@ -35,9 +38,14 @@ EntityId place_scene_instance(EntityWorld& graph, assets::AssetDatabase const& d
 // per-property override intent here. Inherited structural edits require Edit Source or Detach.
 bool store_scene_edits(EntityWorld& authored, ResolvedSceneGraph const& before, EntityWorld const& edited);
 bool store_scene_edits(SceneDocument& authored, ResolvedSceneGraph const& before, SceneDocument const& edited);
-bool revert_scene_overrides(EntityWorld& graph, assets::AssetDatabase const& database, EntityId entity);
+bool revert_scene_overrides(EntityWorld& graph, assets::AssetDatabase const& database, EntityId entity, std::string_view property = {});
+bool repair_scene_member(EntityWorld& graph, assets::AssetDatabase const& database, SceneEntityAddress const& missing,
+                         EntityId replacement);
 bool detach_scene_instance(EntityWorld& graph, assets::AssetDatabase const& database, EntityId instance);
 bool detach_scene_instance(SceneDocument& level, assets::AssetDatabase const& database, EntityId instance);
+// Stage the containing Scene and every incoming reference as a single project edit.
+std::vector<std::pair<assets::AssetId, SceneDocument>> detach_scene_instance(assets::AssetDatabase const& database, assets::AssetId scene,
+                                                                             EntityId instance);
 
 // Translate changes to a mounted source projection back to its authored Scene.
 bool store_source_context_edits(SceneDocument& source, ResolvedSceneGraph const& context, SceneDocument const& displayed,

@@ -311,7 +311,7 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
 }
 
 bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
-    if (first.size() != second.size()) {
+    if (first.size() != second.size() || first.bindings != second.bindings) {
         return false;
     }
     for (std::size_t row = 0; row < first.size(); ++row) {
