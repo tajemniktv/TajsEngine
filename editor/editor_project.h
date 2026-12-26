@@ -2,6 +2,8 @@
 
 #include "engine/project/project_authoring_session.h"
 
+#include <future>
+
 namespace tajs::editor {
 struct ContentAssetPath;
 // Owns the loaded project, the generation used to reject stale editor work,
@@ -25,6 +27,13 @@ public:
     assets::AssetId load_scene(assets::AssetId id);
     assets::AssetId create_scene(std::filesystem::path const& folder = {});
     assets::AssetId save_as_project(std::filesystem::path const& destination, assets::AssetId startup);
+    struct Saved {
+        std::unique_ptr<scene::ProjectAuthoringSession> snapshot;
+        scene::SessionChange                            receipt;
+        std::optional<std::vector<ContentAssetPath>>    paths;
+    };
+    [[nodiscard]] std::future<Saved> begin_save(scene::ProjectAuthoringSession::SaveDraft      draft,
+                                                std::optional<std::vector<scene::DocumentKey>> keys) const;
     void refresh_scenes();
     [[nodiscard]] std::vector<ContentAssetPath> content_paths() const;
     [[nodiscard]] static std::vector<ContentAssetPath> content_paths(scene::ProjectAuthoringSession const& session);

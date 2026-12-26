@@ -2,6 +2,7 @@
 
 #include "editor/editor_project.h"
 #include "engine/core/log.h"
+#include "engine/core/tasks.h"
 #include "editor/content_browser.h"
 
 #include "editor/scene_tools.h"
@@ -164,6 +165,25 @@ std::vector<ContentAssetPath> EditorProject::content_paths(scene::ProjectAuthori
     for (auto const& folder : session.project()->folders())
         paths.push_back({.id = {}, .path = folder, .folder = true});
     return paths;
+}
+
+std::future<EditorProject::Saved> EditorProject::begin_save(scene::ProjectAuthoringSession::SaveDraft      draft,
+                                                            std::optional<std::vector<scene::DocumentKey>> keys) const {
+    // Admission transfers the private writer. Only its receipt can advance the live baseline.
+    auto snapshot = std::make_unique<scene::ProjectAuthoringSession>(session_.stage_save(std::move(draft)));
+    return core::async(core::Priority::Interactive, [save = std::move(snapshot), keys = std::move(keys)]() mutable {
+        TAJS_PROFILE_SCOPE_CATEGORY("Import save", diagnostics::Category::Asset);
+        auto                                         receipt = keys ? save->save(*keys) : save->save_all();
+        std::optional<std::vector<ContentAssetPath>> paths;
+        try {
+            TAJS_PROFILE_SCOPE_CATEGORY("Import content paths", diagnostics::Category::Asset);
+            paths = EditorProject::content_paths(*save);
+        } catch (std::exception const& error) {
+            // A failed browser update must not discard a durable receipt.
+            core::log(core::LogLevel::Warning, "editor", error.what());
+        }
+        return Saved{std::move(save), std::move(receipt), std::move(paths)};
+    });
 }
 
 void EditorProject::refresh_scenes() {

@@ -2629,21 +2629,7 @@ private:
         auto request = std::move(save_queue_.front());
         save_queue_.pop_front();
         auto ticket = request.draft.ticket();
-        auto save = std::make_shared<scene::ProjectAuthoringSession>(project_.session().stage_save(std::move(request.draft)));
-        saving_ = core::async(core::Priority::Interactive, [save, keys = std::move(request.keys)] {
-            TAJS_PROFILE_SCOPE_CATEGORY("Import save", diagnostics::Category::Asset);
-            auto          receipt = keys ? save->save(*keys) : save->save_all();
-            PreparedPaths paths;
-            try {
-                TAJS_PROFILE_SCOPE_CATEGORY("Import content paths", diagnostics::Category::Asset);
-                paths = EditorProject::content_paths(*save);
-            } catch (std::exception const& error) {
-                // A failed browser update must not discard a durable receipt.
-                core::log(core::LogLevel::Warning, "editor", error.what());
-            }
-            return std::pair{std::move(receipt), std::move(paths)};
-        });
-        save_snapshot_ = std::move(save);
+        saving_ = project_.begin_save(std::move(request.draft), std::move(request.keys));
         active_save_ticket_ = std::move(ticket);
     }
 
@@ -2655,13 +2641,11 @@ private:
             try {
                 if (!saving_.valid())
                     begin_next_save();
-                auto receipt = saving_.get();
+                auto saved = saving_.get();
                 active_save_ticket_.reset();
-                project_.session().accept_save(std::move(*save_snapshot_), receipt.first);
-                save_snapshot_.reset();
+                project_.session().accept_save(std::move(*saved.snapshot), saved.receipt);
             } catch (...) {
                 active_save_ticket_.reset();
-                save_snapshot_.reset();
                 save_queue_.clear();
                 throw;
             }
@@ -2908,10 +2892,9 @@ private:
                 }
             } else {
                 result = std::move(pending_publication_);
-                auto snapshot = std::move(save_snapshot_);
                 active_save_ticket_.reset();
                 try {
-                    auto [receipt, paths] = saving_.get();
+                    auto [snapshot, receipt, paths] = saving_.get();
                     if (snapshot->database() != project_.session().database()) {
                         paths.reset();
                     }
@@ -6260,29 +6243,28 @@ private:
         std::uint64_t                  generation{};
         std::atomic_size_t             progress{};
     };
-    std::optional<std::size_t>                                  shown_progress_;
-    std::shared_ptr<ImportWork>                                 preparing_;
-    std::future<ImportPublication>                              writer_;
-    std::shared_ptr<scene::ProjectAuthoringSession>             save_snapshot_;
-    std::future<std::pair<scene::SessionChange, PreparedPaths>> saving_;
-    ImportPublication                                           pending_publication_;
-    scene::ProjectAuthoringSession::SaveTicket                  active_save_ticket_;
-    std::deque<PendingSave>                                     save_queue_;
-    Continuation                                                after_save_;
-    EditorPreferences                                           preferences_;
-    std::filesystem::path                                       preferences_path_;
-    bool                                                        local_transform_ = false;
-    bool                                                        snap_transform_ = false;
-    bool                                                        finishing_gestures_ = false;
-    std::optional<AssetEvent>                                   asset_drag_hover_;
-    std::optional<AssetEvent>                                   property_drag_hover_;
-    std::optional<AssetDragScene>                               asset_drag_scene_;
-    std::uint64_t                                               asset_drag_revision_ = 0;
-    std::atomic<bool>                                           closed_{false};
-    bool                                                        no_ao_override_ = false;
-    bool                                                        remember_projects_ = true;
-    std::function<void()>                                       launch_gallery_;
-    PlayWindow                                                  play_window_;
+    std::optional<std::size_t>                 shown_progress_;
+    std::shared_ptr<ImportWork>                preparing_;
+    std::future<ImportPublication>             writer_;
+    std::future<EditorProject::Saved>          saving_;
+    ImportPublication                          pending_publication_;
+    scene::ProjectAuthoringSession::SaveTicket active_save_ticket_;
+    std::deque<PendingSave>                    save_queue_;
+    Continuation                               after_save_;
+    EditorPreferences                          preferences_;
+    std::filesystem::path                      preferences_path_;
+    bool                                       local_transform_ = false;
+    bool                                       snap_transform_ = false;
+    bool                                       finishing_gestures_ = false;
+    std::optional<AssetEvent>                  asset_drag_hover_;
+    std::optional<AssetEvent>                  property_drag_hover_;
+    std::optional<AssetDragScene>              asset_drag_scene_;
+    std::uint64_t                              asset_drag_revision_ = 0;
+    std::atomic<bool>                          closed_{false};
+    bool                                       no_ao_override_ = false;
+    bool                                       remember_projects_ = true;
+    std::function<void()>                      launch_gallery_;
+    PlayWindow                                 play_window_;
 
     bool                                                                         thumbnails_changed_ = false;
     std::unordered_map<assets::AssetId, AssetPreviewStatus, assets::AssetIdHash> thumbnail_status_;

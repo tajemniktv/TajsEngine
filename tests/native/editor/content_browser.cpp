@@ -1,5 +1,6 @@
 #include "tests/support/environment.h"
 #include "editor/content_browser.h"
+#include "engine/core/tasks.h"
 #include "editor/asset_import.h"
 #include <thread>
 #include "editor/editor_project.h"
@@ -459,7 +460,21 @@ TEST(EditorContentBrowser, BackgroundSavePreservesEditsUndoAndImportConflicts) {
     auto               id = draft->create("Version A", assets::MaterialAsset{});
     scene::DocumentKey key{scene::DocumentKind::Asset, id};
     session.commit({.database = draft});
-    auto save = session.stage_save();
+    // A rejected writer must not advance the baseline or publish the asset.
+    std::promise<void> release;
+    auto               gate = release.get_future().share();
+    unsigned           admitted = 0;
+    while (admitted < 1024 && core::try_schedule(core::Priority::Interactive, [gate]() noexcept { gate.wait(); }))
+        ++admitted;
+    ASSERT_LT(admitted, 1024U);
+    EXPECT_THROW(static_cast<void>(project.begin_save(session.freeze_save(), std::vector{key})), std::runtime_error);
+    release.set_value();
+    EXPECT_TRUE(session.dirty(key));
+    EXPECT_FALSE(scene::NativeProject(descriptor).asset_store().find(id));
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (core::task_stats().outstanding && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    auto save = project.begin_save(session.freeze_save(), std::vector{key});
     auto stale = session.stage_import();
     auto change = [&](auto& owner, std::string name) {
         auto catalog = std::make_shared<assets::AssetDatabase>(*owner.database());
@@ -469,8 +484,8 @@ TEST(EditorContentBrowser, BackgroundSavePreservesEditsUndoAndImportConflicts) {
     change(stale, "Reimported");
     change(session, "Version B");
     EXPECT_THROW(session.accept_import(std::move(stale)), std::runtime_error);
-    auto receipt = save.save(key);
-    session.accept_save(std::move(save), receipt);
+    auto saved = save.get();
+    session.accept_save(std::move(*saved.snapshot), saved.receipt);
     EXPECT_EQ(session.database()->find(id)->name, "Version B");
     EXPECT_TRUE(session.dirty(key));
     EXPECT_EQ(session.unsaved_actions(), 1U);
