@@ -1644,6 +1644,9 @@ void Workspace::State::build_detached_header(Item& root) {
 }
 
 void Workspace::State::open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable, bool viewport_owner) {
+    // The popup takes keyboard focus on the next rebuild. Commit the
+    // current field while it still addresses the original Inspector row.
+    flush_edit();
     popup_menu.open(std::move(id), anchor, std::move(entries), searchable,
                     viewport_owner ? std::function<void()>([this] { pending_viewport_focus = true; }) : std::function<void()>{});
 }
