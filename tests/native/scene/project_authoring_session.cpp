@@ -1492,6 +1492,74 @@ TEST(SceneProjectAuthoringSession, CreateAndLinkScenes) {
     EXPECT_FLOAT_EQ(transforms.position(*transforms.index(second_member)).y, 3);
 }
 
+TEST(SceneProjectAuthoringSession, PropertyOnlySaveRequiresTheInheritedComponent) {
+    test::TestDirectory     scratch;
+    Fixture                 fixture(scratch.path());
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const    host = session.open_scene(session.project()->startup_scene());
+    SceneDocument lamp;
+    auto const    bulb = lamp.insert({.name = "Bulb"});
+    auto const    source = session.add_scene(lamp, "Lamp", fixture.directory / L"Content/Scenes/Lamp.tscene");
+    auto          room = *session.find_scene(host)->document;
+    auto const    left = place_scene_instance(room, *session.database(), source);
+    auto const    right = place_scene_instance(room, *session.database(), source);
+    session.commit({.scene = host, .document = room});
+    session.save_all();
+    auto const original = bytes(session.project()->startup_scene());
+
+    // Both members already exist on disk, but the property being overridden
+    // belongs to a component still present only in the working source.
+    lamp.set<LightComponent>(bulb, {.kind = LightKind::Point, .properties = {.intensity = 120}});
+    session.commit({.scene = source, .document = std::move(lamp)});
+    auto const projection = resolve_scene_instances(room, *session.database());
+    auto const first = std::ranges::find(projection.origins, left, &SceneEntityOrigin::instance)->entity;
+    auto const second = std::ranges::find(projection.origins, right, &SceneEntityOrigin::instance)->entity;
+    auto       edited = projection.graph;
+    edited.patch<LightComponent>(first, [](auto& light) { light.properties.intensity = 320; });
+    ASSERT_TRUE(store_scene_edits(static_cast<EntityWorld&>(room), projection, edited));
+    ASSERT_TRUE(room.bindings.empty());
+    session.commit({.scene = host, .document = std::move(room)});
+    EXPECT_THROW(session.save(level(host)), std::invalid_argument);
+    EXPECT_TRUE(session.dirty(level(host)));
+    EXPECT_TRUE(session.dirty(level(source)));
+    EXPECT_EQ(bytes(session.project()->startup_scene()), original);
+
+    session.save_all();
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    ASSERT_EQ(reopened.open_scene(reopened.project()->startup_scene()), host);
+    auto const resolved = resolve_scene_instances(*reopened.find_scene(host)->document, *reopened.database());
+    EXPECT_TRUE(resolved.unresolved.empty());
+    EXPECT_FLOAT_EQ(resolved.graph.get<LightComponent>(first).properties.intensity, 320);
+    EXPECT_FLOAT_EQ(resolved.graph.get<LightComponent>(second).properties.intensity, 120);
+
+    // The old Light override is now dormant. It must not hide a second,
+    // live Camera override becoming dormant on the very same member.
+    auto alternative = *session.find_scene(source)->document;
+    ASSERT_TRUE(alternative.remove<LightComponent>(bulb));
+    alternative.set<CameraComponent>(bulb, {.vertical_fov_degrees = 45});
+    session.commit({.scene = source, .document = std::move(alternative)});
+    auto       camera_room = *session.find_scene(host)->document;
+    auto const cameras = resolve_scene_instances(camera_room, *session.database());
+    ASSERT_EQ(cameras.unresolved.size(), 1U);
+    auto adjusted = cameras.graph;
+    adjusted.patch<CameraComponent>(first, [](auto& camera) { camera.vertical_fov_degrees = 75; });
+    ASSERT_TRUE(store_scene_edits(static_cast<EntityWorld&>(camera_room), cameras, adjusted));
+    session.commit({.scene = host, .document = std::move(camera_room)});
+    auto const baseline = bytes(session.project()->startup_scene());
+    EXPECT_THROW(session.save(level(host)), std::invalid_argument);
+    EXPECT_EQ(bytes(session.project()->startup_scene()), baseline);
+    session.save_all();
+    ProjectAuthoringSession saved;
+    saved.reset(std::make_unique<NativeProject>(fixture.project));
+    ASSERT_EQ(saved.open_scene(saved.project()->startup_scene()), host);
+    auto const updated = resolve_scene_instances(*saved.find_scene(host)->document, *saved.database());
+    EXPECT_EQ(updated.unresolved, cameras.unresolved);
+    EXPECT_FLOAT_EQ(updated.graph.get<CameraComponent>(first).vertical_fov_degrees, 75);
+    EXPECT_FLOAT_EQ(updated.graph.get<CameraComponent>(second).vertical_fov_degrees, 45);
+}
+
 TEST(SceneProjectAuthoringSession, DraftInSecondaryContentRoot) {
     tajs::test::TestDirectory temp;
     auto const                project = temp.path() / L"Draft.tproject";

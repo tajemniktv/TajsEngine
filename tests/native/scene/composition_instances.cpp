@@ -729,6 +729,22 @@ TEST(SceneCompositionInstances, LocalChildrenSuppressionAndMissingMembers) {
     EXPECT_THROW(repair_scene_member(scene, lamp.database, dormant.unresolved.front(), lamp_part(dormant.graph, first, "Body")),
                  std::invalid_argument);
     EXPECT_EQ(encode_native_graph(scene), unchanged);
+
+    // A deeply nested missing parent must not be baked into the local
+    // hierarchy as the temporary placement root. Other branches still detach.
+    auto const    room = lamp.database.create("Room", assets::SceneAsset{scene});
+    SceneDocument building;
+    auto const    inside = place_scene_instance(building, lamp.database, room);
+    auto const    floor = lamp.database.create("Building", assets::SceneAsset{building});
+    SceneDocument campus;
+    auto const    outside = place_scene_instance(campus, lamp.database, floor);
+    auto const    independent = place_scene_instance(campus, lamp.database, lamp.source);
+    ASSERT_TRUE(detach_scene_instance(campus, lamp.database, independent));
+    auto const campus_before = encode_native_graph(campus);
+    auto       rejected = campus;
+    EXPECT_THROW(detach_scene_instance(rejected, lamp.database, outside), std::invalid_argument);
+    EXPECT_EQ(encode_native_graph(rejected), campus_before);
+
     auto const returned = resolve_scene_instances(scene, original);
     EXPECT_EQ(child(returned.graph, bulb, "Shade"), local);
     EXPECT_EQ(returned.graph.get<LayerMembershipComponent>(body).layer, bulb);
@@ -740,6 +756,12 @@ TEST(SceneCompositionInstances, LocalChildrenSuppressionAndMissingMembers) {
     EXPECT_EQ(child(repaired.graph, replacement, "Shade"), local);
     EXPECT_EQ(repaired.graph.get<LayerMembershipComponent>(body).layer, replacement);
     EXPECT_EQ(repaired.graph.get<NameComponent>(replacement).value, "My bulb");
+    replace_scene_graph(lamp.database, room, scene);
+    ASSERT_TRUE(detach_scene_instance(campus, lamp.database, outside));
+    auto const local_room = child(campus, outside, building.get<NameComponent>(inside).value);
+    auto const local_lamp = child(campus, local_room, scene.get<NameComponent>(first).value);
+    auto const local_bulb = lamp_part(campus, local_lamp, "My bulb");
+    EXPECT_EQ(campus.get<LayerMembershipComponent>(child(campus, local_bulb, "Shade")).layer, local_bulb);
 }
 
 TEST(SceneCompositionInstances, RepairChangesOnlyTheFailedEndpoint) {

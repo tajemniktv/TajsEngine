@@ -140,20 +140,21 @@ void validate_save_targets(AssetIds const& selected, AssetDatabase const& draft,
         if (!record || record->kind() != assets::AssetKind::Scene)
             continue;
         auto const& graph = record->get<assets::SceneAsset>()->graph;
+        bool        check_components = !graph.bindings.empty();
         visit_scene_paths(graph, [&](auto const& path) {
-            if (has_occurrence(draft, path) && !has_occurrence(prospective, path))
+            if (!has_occurrence(draft, path))
+                return;
+            if (!has_occurrence(prospective, path))
                 throw std::invalid_argument("Save the linked source Scene first or save the dependent Scenes together.");
+            // An existing member can acquire a component in an unsaved source.
+            // Only project property overrides if a source on their path differs.
+            if (!check_components)
+                check_components = std::ranges::any_of(path, [&](auto const& key) {
+                    return !draft.find(key.composition)->shares_payload(*prospective.find(key.composition));
+                });
         });
-        if (!graph.bindings.empty()) {
-            auto const published = resolve_scene_instances(graph, prospective);
-            if (!published.unresolved.empty()) {
-                auto const current = resolve_scene_instances(graph, draft);
-                for (auto const& address : published.unresolved) {
-                    if (!std::ranges::contains(current.unresolved, address))
-                        throw std::invalid_argument("Save the linked source's component changes with its bindings.");
-                }
-            }
-        }
+        if (check_components && loses_scene_edit_targets(graph, draft, prospective))
+            throw std::invalid_argument("Save the linked source's component changes together with its placement edits.");
         if (auto const* old = saved.find(id)) {
             auto const& before = old->get<assets::SceneAsset>()->graph;
             if (std::ranges::any_of(before.entities(), [&](EntityId entity) {

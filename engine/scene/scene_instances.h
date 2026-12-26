@@ -13,6 +13,11 @@ struct SceneEntityOrigin {
     std::vector<SceneEntityKey> path{};
 };
 
+struct UnresolvedSceneSource {
+    EntityId        instance = 0;
+    assets::AssetId source{};
+};
+
 struct ResolvedSceneGraph {
     EntityWorld                         graph;
     std::vector<SceneEntityOrigin>      origins{};
@@ -20,11 +25,16 @@ struct ResolvedSceneGraph {
     // Missing members are retained in the authored Scene for repair or a future
     // source revision. Do not select a replacement based on name or ordering.
     std::vector<SceneEntityAddress> unresolved{};
+    // A nested edit belongs to its source. Retain the first owner to repair
+    // for each affected placement, separate from the local repair commands.
+    std::vector<UnresolvedSceneSource> unresolved_sources{};
 };
 
 // Resolves source definitions and sparse overrides without modifying any authored document.
 // Source cycles, missing references and identity collisions are explicit errors.
 ResolvedSceneGraph resolve_scene_instances(EntityWorld const& graph, assets::AssetDatabase const& database);
+// Check the targets of live overrides and bindings before saving a subset of Scene drafts.
+bool loses_scene_edit_targets(EntityWorld const& graph, assets::AssetDatabase const& draft, assets::AssetDatabase const& prospective);
 // Create one independent World, preserving Scene selectors and combining root and linked foliage.
 SceneDocument instantiate_scene(SceneDocument const& root, assets::AssetDatabase const& database);
 bool needs_scene_resolution(EntityWorld const& world);

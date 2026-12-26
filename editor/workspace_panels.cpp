@@ -192,6 +192,17 @@ void Workspace::set_navigation(scene::NavigationSettings const* settings, std::w
 }
 
 namespace {
+std::wstring edit_source_in_context_label(assets::AssetDatabase const& catalog, assets::AssetId member_source,
+                                          assets::AssetId placement_source) {
+    // Direct editing opens a nested member's own Scene. In context we mount
+    // the outer placement, whose source will own edits to that member.
+    if (member_source != placement_source) {
+        if (auto const* owner = catalog.find(placement_source))
+            return L"Edit " + wide(owner->name) + L" in Context";
+    }
+    return L"Edit Source in Context";
+}
+
 std::wstring linked_change_label(scene::ScenePropertyOverride const& change) {
     auto const&                property = change.property;
     constexpr std::string_view prefix = "/components/";
@@ -694,8 +705,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 if (linked != scene_instance_context.end() && source_edit_name.empty()) {
                     auto const context = linked->second;
                     if (source_edit_name.empty() && active_document(scene::DocumentKind::Scene)) {
+                        auto const owner = scene_instance_context.at(context.instance).source;
                         items.push_back({.id = "outliner.context.edit_source_in_context",
-                                         .label = L"Edit Source in Context",
+                                         .label = edit_source_in_context_label(native_assets(), context.source, owner),
                                          .choose = [this, entity = row.entity] {
                                              send_asset({.action = AssetAction::EditSourceInContext, .entity = entity});
                                          }});
@@ -1183,8 +1195,9 @@ void Workspace::State::build_details(Item& root, Box b) {
         style_button(open, Icon::Link);
         y += row;
         if (level && source) {
+            auto const owner = scene_instance_context.at(context.instance).source;
             button(list, "details.composition.edit_source_in_context", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F},
-                   L"Edit Source in Context",
+                   edit_source_in_context_label(native_assets(), context.source, owner),
                    [this, entity] { send_asset({.action = AssetAction::EditSourceInContext, .entity = entity}); });
             y += row;
         }

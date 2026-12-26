@@ -292,8 +292,12 @@ public:
                 continue;
             }
             result.graph.scene_projection = true;
-            auto const&                                            instance = *local.composition;
-            auto const&                                            source = asset(instance.source);
+            auto const& instance = *local.composition;
+            auto const& source = asset(instance.source);
+            if (!source.unresolved.empty())
+                result.unresolved_sources.push_back({local.id, instance.source});
+            else if (!source.unresolved_sources.empty())
+                result.unresolved_sources.push_back({local.id, source.unresolved_sources.front().source});
             auto const                                             members = source.graph.records();
             std::unordered_map<EntityId, EntityId>                 remapping;
             std::unordered_map<EntityId, Path>                     paths;
@@ -397,6 +401,33 @@ void store_override(LinkedSceneInstance& instance, Path const& path, std::vector
 
 ResolvedSceneGraph resolve_scene_instances(EntityWorld const& graph, assets::AssetDatabase const& database) {
     return Resolver(database).graph(graph);
+}
+
+bool loses_scene_edit_targets(EntityWorld const& graph, assets::AssetDatabase const& draft, assets::AssetDatabase const& prospective) {
+    auto const published = resolve_scene_instances(graph, prospective);
+    if (published.unresolved.empty())
+        return false;
+    auto const current = resolve_scene_instances(graph, draft);
+    for (auto const& address : published.unresolved) {
+        if (!std::ranges::contains(current.unresolved, address))
+            return true;
+        // The repair list groups failures by member. An already missing
+        // component cannot excuse losing another field on that same member.
+        auto const member = projected_id(address);
+        if (address.path.empty() || !current.graph.contains(member))
+            continue;
+        if (!published.graph.contains(member))
+            return true;
+        auto const& entries = graph.get<LinkedSceneInstance>(address.entity).overrides;
+        auto const  entry = std::ranges::find(entries, address.path, &SceneEntityOverride::path);
+        if (entry != entries.end() && std::ranges::any_of(entry->properties, [&](auto const& change) {
+                return dormant_property(published.graph, member, change) && !dormant_property(current.graph, member, change);
+            }))
+            return true;
+    }
+    return std::ranges::any_of(graph.bindings, [&](auto const& binding) {
+        return binding_applied(current.graph, binding) && !binding_applied(published.graph, binding);
+    });
 }
 
 bool needs_scene_resolution(EntityWorld const& world) {
@@ -765,6 +796,10 @@ std::unordered_map<EntityId, EntityId> detach_instance(EntityWorld& graph, asset
     }
     if (std::ranges::contains(resolved.unresolved, instance, &SceneEntityAddress::entity))
         throw std::invalid_argument("Repair or discard missing member edits before detaching this Scene.");
+    auto const conflict = std::ranges::find(resolved.unresolved_sources, instance, &UnresolvedSceneSource::instance);
+    if (conflict != resolved.unresolved_sources.end())
+        throw std::invalid_argument(std::format("Repair missing member edits in the source Scene '{}' before detaching this placement.",
+                                                database.find(conflict->source)->name));
     auto                                   staged = graph;
     std::unordered_map<EntityId, EntityId> remapping{{instance, instance}};
     for (auto const& origin : resolved.origins) {

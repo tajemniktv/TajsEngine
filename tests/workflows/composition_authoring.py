@@ -37,13 +37,13 @@ def cli(*arguments):
     return result.stdout
 
 
-def execute(phase, steps, gizmo=None):
+def execute(phase, steps, gizmo=None, *, scene=None):
     script = run / f"{phase}.tsv"
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
     output = run / f"{phase}.jsonl"
     environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
     with output.open("wb") as log:
-        command = [args.exe, "--open", project, "--ui-script", script]
+        command = [args.exe, "--open", scene or project, "--ui-script", script]
         with subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
             try:
                 if gizmo is not None:
@@ -323,4 +323,36 @@ assert sorted(repaired["bindings"], key=lambda entry: entry["field"]) == [
     {"owner": {"entity": wire, "path": []}, "field": "/parent", "target": address},
 ]
 assert read(source_path)["payload"]["graph"]["entities"][0]["name"] == "Lamp"
+
+# A nested member has two different edit targets. Show which Scene will
+# receive in-context overrides before the author enters that mode.
+room = scene_folder / "Untitled.tscene"
+building = scene_folder / "Untitled 2.tscene"
+cli("--project", project, "--place-asset", source_id, "--open", room, "--save-scene", room)
+cli("--project", project, "--place-asset", first_scene["id"], "--open", building, "--save-scene", building)
+building_before = fixture_io.read(building)
+lamp_before = fixture_io.read(source_path)
+nested_rows = csv.DictReader(io.StringIO(cli("--open", building, "--list-entities")), delimiter="\t")
+circuit, = [row["id"] for row in nested_rows if row["name"] == "Circuit" and row["origin"] == "linked-member"]
+nested_row = f"outliner.entity.{circuit}"
+owner = first_scene["name"]
+execute("nested-source-context-ownership", [
+    perform(nested_row),
+    "assert\tdetails.composition.source\tlabel\tSource: Lamp",
+    f"assert\tdetails.composition.edit_source_in_context\tlabel\tEdit {owner} in Context",
+    f"click\t{nested_row}\tright",
+    f"assert\toutliner.context.edit_source_in_context\tlabel\tEdit {owner} in Context",
+    perform("outliner.context.edit_source_in_context"),
+    f"assert\tdetails.source_edit\tlabel\tEditing source · {owner}",
+    perform("details.field.0", "set-value", "Room circuit"),
+    *save_scene,
+    perform("details.source_edit.exit"),
+    assert_value("details.field.0", "Room circuit"),
+], scene=building)
+assert fixture_io.read(building) == building_before
+assert fixture_io.read(source_path) == lamp_before
+placement, = [entity["scene_instance"] for entity in read(room)["payload"]["graph"]["entities"] if "scene_instance" in entity]
+assert placement["source"] == source_id
+override, = placement["overrides"]
+assert override["properties"] == [{"property": "/name", "value": "Room circuit"}]
 print("PASS Scene placement, source editing, local children, typed links, suppression, Repair, Revert, Detach and New Scene.", flush=True)
