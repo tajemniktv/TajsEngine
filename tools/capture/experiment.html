@@ -29,7 +29,7 @@ a {color:var(--a);text-underline-offset:3px}
 button[aria-pressed=true] {background:#d6e8fa;color:#192838;border-color:#d6e8fa}
 button:disabled {color:var(--muted);cursor:default}
 #notice,#missing {color:var(--warning);margin:.6em 0;white-space:pre-line}
-#missing {padding:2em 0}
+.reader [data-excluded=true] {color:var(--warning)}
 .labels {gap:14px;margin:12px 0 8px;align-items:flex-start}
 .labels>div {flex:1;min-width:200px}
 .labels small {margin-left:10px;font-size:13px;color:var(--muted)}
@@ -138,6 +138,7 @@ const fmt=v=>typeof v==='number'?v.toLocaleString('en-US',{maximumSignificantDig
 const unpack=v=>Array.isArray(v)?v.map(n=>Number(n.toPrecision(9))).join('   '):v==='0'?'No hit':v;
 const get=side=>m[side].observations[output.value];
 const compare=()=>run.comparisons[output.value];
+const needsHit=()=>output.value!=='surface-id'&&output.value!=='lighting';
 const headline=(kind,text)=>{
     const el=document.createElement(kind);
     el.textContent=text;
@@ -191,21 +192,26 @@ function mark(px,py) {
     $('xy').textContent='('+x+', '+y+')';
     const point=compare().probe;
     const pair=[];
+    const hits=[];
     for(const side of ['A','B']){
         let value=point&&x===point.x&&y===point.y?point[side]:'Load samples';
         if(raw){
             if(output.value==='surface-id'){
                 value=raw[side].getBigUint64((y*run.width+x)*8,true).toString();
             }else{
+                if(needsHit())hits.push(raw[side+'Id'].getBigUint64((y*run.width+x)*8,true));
                 const index=((run.height-1-y)*run.width+x)*12;
                 value=Array.from({length:compare().channels},(_,i)=>raw[side].getFloat32(index+i*4,true));
             }
         }
-        $('sample'+side).textContent=unpack(value);
+        $('sample'+side).textContent=hits[pair.length]===0n?'No hit':unpack(value);
         pair.push(value);
     }
     const [a,b]=pair;
-    $('delta').textContent=a==='Load samples'?'':Array.isArray(a)?
+    const excluded=hits.length&&(!hits[0]||hits[0]!==hits[1]);
+    $('delta').dataset.excluded=excluded?'true':'false';
+    $('delta').textContent=excluded?(hits.includes(0n)?'Missing hit · excluded':'Different entities · excluded'):
+        a==='Load samples'?'':Array.isArray(a)?
         'B − A   '+unpack(a.map((v,i)=>b[i]-v)):a===b?'Same ID':'Different IDs';
 }
 function peak(){
@@ -216,23 +222,29 @@ async function loadSamples(){
     const token=++request;
     raw=null;
     const local=location.protocol==='file:';
-    const needed=['A','B'].map(side=>get(side).raw);
-    if(local&&needed.some(file=>!files.has(file))){
+    const inputs={A:get('A'),B:get('B')};
+    if(needsHit()){
+        inputs.AId=m.A.observations['surface-id'];
+        inputs.BId=m.B.observations['surface-id'];
+    }
+    const missing=Object.values(inputs).map(row=>row.raw).filter(name=>!files.has(name));
+    if(local&&missing.length){
         $('pick').hidden=false;
-        $('hint').textContent='For any pixel, select '+needed.join(' and ')+' from this run. You can load all outputs together.';
+        $('hint').textContent='For any pixel, select '+missing.join(', ')+' from this run. You can load all outputs together.';
         return;
     }
     try{
         const values={};
-        for(const side of ['A','B']){
-            const row=get(side),name=row.raw;
+        for(const [key,row] of Object.entries(inputs)){
+            const name=row.raw;
             const source=local?files.get(name):await fetch(name);
             const bytes=await source.arrayBuffer();
             if(token!==request)return;
             const hex=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+            if(token!==request)return;
             if(hex!==row.sha256)throw Error('Different input for '+name+'. Select the original pair.');
             const size=run.width*run.height*(name.endsWith('.u64')?8:12);
-            values[side]=new DataView(bytes,bytes.byteLength-size);
+            values[key]=new DataView(bytes,bytes.byteLength-size);
         }
         if(token!==request)return;
         raw=values;
@@ -266,7 +278,8 @@ function selectOutput(){
         if(row.primary!==cfg.primary||row.shadows!==cfg.shadows){
             notices.push(side+' requested '+methods[cfg.primary]+' / '+methods[cfg.shadows]+'.');
         }
-        if(row.fallbacks.length)notices.push(side+' fallback — '+row.fallbacks.join(', ').replaceAll('_',' '));
+        const fallbacks=row.fallbacks.filter(reason=>row.available||reason!==row.reason);
+        if(fallbacks.length)notices.push(side+' fallback — '+fallbacks.join(', ').replaceAll('_',' '));
         if(row.denied_resources.length)notices.push(side+' denied — '+row.denied_resources.join(', ').replaceAll('_',' '));
         if(!row.available){
             notices.push(side+' unavailable — '+(row.reason||'No producer').replaceAll('_',' '));
@@ -281,10 +294,18 @@ function selectOutput(){
     $('notice').textContent=notices.join('\n');
     $('missing').hidden=valid;
     $('missing').textContent=reasons[c.status]||'';
-    stage.hidden=$('metrics').hidden=$('reader').hidden=$('hint').hidden=!valid;
-    for(const button of modes)button.disabled=!valid;
-    if(!valid){
+    const inspectable=valid||c.status==='no_common_hits';
+    stage.hidden=$('reader').hidden=$('hint').hidden=!inspectable;
+    $('metrics').hidden=$('peak').hidden=!valid;
+    for(const button of modes)button.disabled=!inspectable||(!valid&&button.dataset.mode==='diff');
+    if(!inspectable){
         $('wipe').hidden=$('legend').hidden=true;
+        return;
+    }
+    if(!valid){
+        setMode(mode==='diff'?'pair':mode);
+        mark(Math.floor(run.width/2),Math.floor(run.height/2));
+        loadSamples();
         return;
     }
     const ids=output.value==='surface-id';

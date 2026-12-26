@@ -509,10 +509,12 @@ starts a background job. You can keep editing while it runs.
 Choose **Capture → Open last comparison** when the job finishes. Switch
 between side by side, wipe and difference. The report opens on the largest
 numeric difference or the first different ID. For arbitrary pixels in a
-local report, choose **Load raw files** and select the pair named below
-the images. You can select all the run's PFM and U64 files at once. The
+local report, choose **Load raw files** and select the files named below
+the images. You can select all the Run's PFM and U64 files at once. The
 viewer verifies the bytes before displaying samples. Click either image
-and use the arrow keys to step between pixels.
+and use the arrow keys to step between pixels. Depth and surface diagnostics
+use both ID files to mark missing hits and different entities. You can
+still inspect both images when there are no matching foreground pixels.
 
 **Capture → Show experiments folder** opens the local bundles beside
 `settings.ini`. Keep the whole bundle. It may contain unsaved content and
@@ -535,7 +537,8 @@ $scene = '.\cmake-build-clang-development\tests\rendering\Content\Levels\Cornell
 
 Replace `$bundle` in the replay command with an editor bundle to reproduce
 its working state. Choose a new destination for every Run. Add `--validate`
-to request graphics validation. Review `condition_changes` for a changed
+to request GPU validation only for targeted debugging. Shader preparation
+can take minutes and consume substantial memory. Review `condition_changes` for a changed
 executable, shaders, device, driver or validation state. A missing original
 Run is reported. Missing or altered frozen inputs stop replay.
 
