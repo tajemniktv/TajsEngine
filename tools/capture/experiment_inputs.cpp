@@ -3,6 +3,7 @@
 #include "engine/assets/engine_content.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/platform/native_file_transaction.h"
+#include "engine/platform/subprocess.h"
 #include "engine/scene/scene_instances.h"
 
 #include <algorithm>
@@ -31,6 +32,13 @@ void write_bytes(fs::path const& path, std::span<std::uint8_t const> bytes) {
 std::string text_path(fs::path const& path) {
     auto const text = path.generic_u8string();
     return {reinterpret_cast<char const*>(text.data()), text.size()};
+}
+
+fs::path pending_directory(fs::path const& destination, unsigned process) {
+    // A killed worker cannot unwind its publisher. Give the launcher one
+    // exact path to retire without enumerating other captures or replays.
+    auto const target = assets::hash_asset_bytes(bytes_of(text_path(destination.filename())));
+    return destination.parent_path() / std::format(".experiment-pending-{}-{}", process, target.substr(0, 20));
 }
 
 fs::path object_path(fs::path const& directory, std::string const& digest) {
@@ -232,7 +240,7 @@ void publish_directory(fs::path destination, std::function<void(fs::path const&)
         throw std::invalid_argument("Choose a new experiment directory. Existing files are preserved at " + text_path(destination));
     }
     fs::create_directories(destination.parent_path());
-    auto const staging = destination.parent_path() / (".experiment-pending-" + assets::asset_id_string(assets::new_asset_id()));
+    auto const staging = pending_directory(destination, platform::current_process_id());
     if (!fs::create_directory(staging)) {
         throw std::runtime_error("Could not reserve experiment storage.");
     }
@@ -255,6 +263,12 @@ Json read_json(fs::path const& path) {
     return Json::parse(input);
 }
 } // namespace storage
+
+void discard_interrupted_first_run(fs::path const& directory, unsigned completed_process) {
+    if (completed_process) {
+        fs::remove_all(pending_directory(directory / "first", completed_process));
+    }
+}
 
 void preserve_experiment(Experiment const& experiment, assets::AssetDatabase const& database, fs::path const& directory) {
     auto const ids = closure(experiment.scene, database);

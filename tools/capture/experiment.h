@@ -51,6 +51,8 @@ struct PreservedExperiment {
 
 void preserve_experiment(Experiment const& experiment, assets::AssetDatabase const& database, std::filesystem::path const& directory);
 PreservedExperiment load_experiment(std::filesystem::path const& directory);
+// Only for the editor that created the new bundle and observed the child exit.
+void discard_interrupted_first_run(std::filesystem::path const& directory, unsigned completed_process);
 
 // A matched comparison is an observation, never a correctness verdict.
 void run_experiment(std::filesystem::path const& directory, std::filesystem::path const& destination,

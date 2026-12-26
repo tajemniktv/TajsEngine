@@ -5167,6 +5167,9 @@ private:
                     arguments.emplace_back(L"--validate");
                 }
                 auto const process = platform::run_process(executable, arguments, executable.parent_path(), std::chrono::minutes(10));
+                if (process.timed_out || process.exit_code) {
+                    capture::discard_interrupted_first_run(folder, process.completed_process_id);
+                }
                 if (process.timed_out) {
                     throw std::runtime_error("Comparison timed out. The frozen inputs are available in the experiments folder.");
                 }

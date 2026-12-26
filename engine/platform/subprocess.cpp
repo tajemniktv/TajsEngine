@@ -54,6 +54,8 @@ std::wstring quote(std::wstring const& argument) {
 }
 } // namespace
 
+unsigned current_process_id() noexcept { return GetCurrentProcessId(); }
+
 void launch_instance(std::span<std::wstring const> arguments) {
     std::wstring executable(32768, L'\0');
     auto const   length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
@@ -173,6 +175,9 @@ ProcessResult run_process(std::filesystem::path const& executable, std::span<std
     if (!GetExitCodeProcess(process.get(), &code))
         failed("Could not read subprocess exit code");
     result.exit_code = code;
+    if (WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0) {
+        result.completed_process_id = info.dwProcessId;
+    }
     return result;
 }
 } // namespace tajs::platform

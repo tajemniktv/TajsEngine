@@ -6,12 +6,15 @@
 #include <string>
 
 namespace tajs::platform {
+[[nodiscard]] unsigned current_process_id() noexcept;
+
 // Start an independent instance of the current executable. The caller owns
 // the decision to exit only after Windows accepts the launch.
 void launch_instance(std::span<std::wstring const> arguments);
 
 struct ProcessResult {
     unsigned    exit_code = 0;
+    unsigned    completed_process_id = 0;
     bool        timed_out = false;
     bool        output_truncated = false;
     std::string output;
