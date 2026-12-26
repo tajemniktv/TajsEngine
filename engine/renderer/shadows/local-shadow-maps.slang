@@ -2,6 +2,8 @@ module local_shadow_maps;
 
 import emitters.lights;
 import frame.frame_data;
+import diagnostics.shadow_receiver;
+import shadows.receiver_projection;
 
 struct LocalShadowMatrix
 {
@@ -57,7 +59,7 @@ float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
     return receiver <= local_shadow_depth.Load(int4(tap, int(slice), 0)) ? 1.0 : 0.0;
 }
 
-public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal, float3 toward_light,
+float sample_local_visibility(AnalyticLight light, float3 world, float3 normal, float3 toward_light,
         uint filtered, out bool covered, out uint region, out bool deferred)
 {
     region = 0xffffffffu;
@@ -130,4 +132,36 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         }
     }
     return visible / 9.0;
+}
+
+public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal, float3 toward_light,
+        float side, uint filtered, ReceiverProjection projection, inout ShadowEvidence evidence, out bool deferred)
+{
+    float3 receiver = world;
+    float3 direction = toward_light;
+    float visibility = 1.0;
+    deferred = false;
+    [loop] for (uint attempt = 0u; attempt < 2u; ++attempt)
+    {
+        bool covered, dirty;
+        uint region;
+        const float sample = sample_local_visibility(light, receiver, side * normal, direction,
+                filtered, covered, region, dirty);
+        // The corrected point can cross a cube face. A missing or dirty
+        // face cannot replace a covered result from the original point.
+        if (attempt != 0u && (!covered || dirty))
+            break;
+        visibility = sample;
+        deferred = dirty;
+        evidence.origin = receiver;
+        evidence.region = region;
+        evidence.flags |= 1u | (covered ? 2u : 0u) | (dirty ? 16u : 0u) | (attempt != 0u ? 64u : 0u);
+        if (attempt != 0u || !covered || dirty || visibility >= 1.0)
+            break;
+        float distance;
+        if (!project_local_receiver(normal, light, toward_light, projection, evidence.flags, direction, distance))
+            break;
+        receiver = projection.anchor;
+    }
+    return visibility;
 }

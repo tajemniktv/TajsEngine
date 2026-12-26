@@ -3,6 +3,7 @@ module local_shadow_rays;
 import frame.frame_data;
 import emitters.direct_sampling;
 import diagnostics.shadow_receiver;
+import shadows.receiver_projection;
 import transport.ray_query;
 
 Texture2D<uint4> receiver_lights : register(t152);
@@ -26,13 +27,28 @@ public uint2 local_shadow_bit(uint row)
 }
 
 public bool trace_local_blocker(float3 world, float3 geometric_normal, AnalyticLightSample candidate,
-        float bias, inout ShadowEvidence evidence)
+        float bias, inout ShadowEvidence evidence, ReceiverProjection projection)
 {
-    const float3 direction = candidate.direction;
-    evidence.origin = shadow_ray_origin(world, geometric_normal, direction, bias);
-    evidence.direction = direction;
-    evidence.maximum = shadow_ray_maximum(candidate.distance, bias);
-    const bool occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
+    float3 receiver = world;
+    float3 direction = candidate.direction;
+    float distance = candidate.distance;
+    bool occluded = false;
+    [loop] for (uint attempt = 0u; attempt < 2u; ++attempt)
+    {
+        evidence.origin = shadow_ray_origin(receiver, geometric_normal, direction, bias);
+        evidence.bias = evidence.origin - receiver;
+        evidence.direction = direction;
+        evidence.maximum = shadow_ray_maximum(distance, bias);
+        occluded = ray_shadow_witness(evidence.origin, direction, evidence.maximum, evidence.caster);
+        if (attempt != 0u || !occluded || evidence.caster != projection.source)
+            break;
+        if (!project_local_receiver(geometric_normal, candidate.light, candidate.direction,
+                projection, evidence.flags, direction, distance))
+            break;
+        receiver = projection.anchor;
+        bias = world_ray_bias(receiver);
+        evidence.flags |= 64u;
+    }
     evidence.flags |= 4u | (occluded ? 8u : 0u);
     return occluded;
 }

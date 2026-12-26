@@ -6,6 +6,7 @@ import materials.surface_eval;
 import visibility.visibility_surface;
 import emitters.direct_sampling;
 import shadows.local_shadow_rays;
+import shadows.receiver_projection;
 import transport.ray_query;
 import diagnostics.shadow_receiver;
 
@@ -27,6 +28,9 @@ uint2 local_blockers(Surface input, float3 normal)
     const uint4 tile = receiver_tile(input.position.xy);
     DirectLightSampler samples = direct_light_sampler(input.world);
     AnalyticLightSample candidate;
+    ReceiverProjection projection = {};
+    projection.source = local_receiver_source(input.position);
+    locate_receiver(input.world, normal, projection);
     uint2 blockers = 0u;
     [loop] while (next_direct_light(samples, candidate, false, false, tile))
     {
@@ -36,7 +40,7 @@ uint2 local_blockers(Surface input, float3 normal)
         if (!front && !back)
             continue;
         ShadowEvidence evidence = {};
-        if (trace_local_blocker(input.world, normal, candidate, bias, evidence))
+        if (trace_local_blocker(input.world, normal, candidate, bias, evidence, projection))
             blockers |= local_shadow_bit(candidate.row);
     }
     return blockers;

@@ -3,46 +3,23 @@ module surface_visibility;
 import frame.frame_data;
 import transport.ray_query;
 import shadows.directional_cascades;
+import shadows.receiver_projection;
 import emitters.lights;
 import diagnostics.shadow_receiver;
 
-// Search one pixel's world-space width on either side of the camera
-// receiver. A second hit, a back-facing source or a source farther
-// from the camera cannot justify lifting a buried receiver.
 bool project_shadow_receiver(uint source, float3 world, float3 normal, out float3 anchor, inout uint flags)
 {
     anchor = world;
-#if !defined(TAJS_PROJECT_SHADOW_RECEIVER) && !defined(TAJS_SHADOW_RECEIVER)
-    return false;
-#else
-    if (source == 0xffffffffu || (path_options.z & 1u) == 0u ||
-            dot(normal, direction_to_light.xyz) <= 0.0)
+    if (dot(normal, direction_to_light.xyz) <= 0.0)
         return false;
-    const float3 view = surface_view_direction(world);
-    const float3 y = float3(view_projection[0][1], view_projection[1][1], view_projection[2][1]);
-    const float radius = 2.0 * surface_controls.y * mul(float4(world, 1.0), view_projection).w / length(y);
-    if (!isfinite(radius) || radius <= world_ray_bias(world))
+    ReceiverProjection projection = {};
+    projection.source = source;
+    locate_receiver(world, normal, projection);
+    flags |= projection.flags;
+    if (!projection.valid || !(dot(projection.geometric, direction_to_light.xyz) > 0.0))
         return false;
-    float distance;
-    float3 geometric;
-    bool ambiguous;
-    flags |= 32u;
-    if (!ray_project_source(source, world + view * radius, -view, radius * 2.0, distance, geometric, ambiguous))
-    {
-        flags |= ambiguous ? 128u : 0u;
-        return false;
-    }
-    const float lift = radius - distance;
-    if (!(lift > world_ray_bias(world) && lift < radius && dot(geometric, normal) > 0.0 &&
-            dot(geometric, direction_to_light.xyz) > 0.0))
-        return false;
-    const float3 projected = world + view * lift;
-    const float4 clip = mul(float4(projected, 1.0), view_projection);
-    if (!(clip.z >= 0.0 && clip.z <= clip.w))
-        return false;
-    anchor = projected;
+    anchor = projection.anchor;
     return true;
-#endif
 }
 
 public float directional_surface_visibility(float3 world, float3 normal, uint trace_shadows,

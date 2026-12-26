@@ -196,7 +196,7 @@ private:
     [[nodiscard]] std::string lighting_shader(FramePlan const& plan);
     [[nodiscard]] Pipeline& path_pipeline(FramePlan const& plan, bool instrumented);
     Pipeline            receiver_lights_pipeline_;
-    LayoutSet<Pipeline> visibility_local_masks_;
+    LayoutSet<Pipeline> visibility_local_masks_, projected_local_masks_;
     [[nodiscard]] Pipeline& local_mask_pipeline(FramePlan const& plan);
     Pipeline secondary_probes_, secondary_rays_;
     Pipeline ray_reflection_counters_, ray_ao_counters_;
@@ -231,7 +231,7 @@ private:
         std::array<T, 8> general, no_local_rays;
         [[nodiscard]] auto& select(this auto& self, bool trace) { return trace ? self.general : self.no_local_rays; }
     };
-    LightingKernels<Pipeline> primary_lighting_, visibility_lighting_;
+    LightingKernels<Pipeline> primary_lighting_, visibility_lighting_, projected_visibility_lighting_;
     LightingKernels<Variants> tail_lighting_;
     Variants                  surface_pipeline_, shared_surface_pipeline_, material_pipeline_;
     [[nodiscard]] static PrimitivePipelines tail(Variants const& variants) { return {variants[0].Get(), variants[1].Get(), nullptr}; }
@@ -247,5 +247,6 @@ private:
     Pipeline                                receiver_ray_visibility_, projected_map_visibility_;
     Pipeline    receiver_primary_visibility_pipeline_, resolved_map_visibility_, receiver_resolved_map_visibility_;
     LightingSet receiver_visibility_lighting_;
+    Pipeline    projected_resolved_lighting_, projected_compact_lighting_;
 };
 } // namespace tajs::renderer

@@ -688,8 +688,11 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         mask.DSVFormat = DXGI_FORMAT_UNKNOWN;
         mask.pixel = layout_shader("VisibilityLocalShadowMask", i);
         create_pipeline(mask, visibility_local_masks_[i], "Create visibility buffer local shadow mask");
+        mask.pixel = layout_shader("VisibilityLocalShadowMask-projected", i);
+        create_pipeline(mask, projected_local_masks_[i], "Create projected local shadow mask");
     }
-    auto const lighting_set = [&](Description lighting, auto& set, char const* extended, LightingSet* diagnostics, char const* normal) {
+    auto const lighting_set = [&](Description lighting, auto& set, char const* extended, LightingSet* diagnostics, char const* normal,
+                                  bool projected = false) {
         for (unsigned outputs = 0; outputs < set.general.size(); ++outputs) {
             if (!valid_receiver_outputs(outputs)) {
                 continue;
@@ -704,6 +707,8 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
                     stem += responses == diffuse_output ? L"-diffuse" : L"-specular";
                 file.replace_filename(stem + L".dxil");
             }
+            if (projected)
+                file.replace_filename(file.stem().wstring() + L"-projected.dxil");
             lighting.NumRenderTargets = lighting_target_count(outputs);
             for (unsigned slot = 1; slot < 5; ++slot) {
                 lighting.RTVFormats[slot] = DXGI_FORMAT_UNKNOWN;
@@ -791,12 +796,18 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", nullptr, "ShadePrimary.dxil");
     lighting_set(primary, visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", &receiver_visibility_lighting_,
                  "ShadeVisibility.dxil");
+    lighting_set(primary, projected_visibility_lighting_, "ShadeVisibilityScreenDiffuse.dxil", nullptr, "ShadeVisibility.dxil", true);
     auto resolve = primary;
     resolve.pixel = material_shader("ShadeVisibilityCompact.dxil");
     create_pipeline(resolve, compact_lighting_, "Create compact visibility lighting");
     resolve.pixel = material_shader("ShadeResolvedMaterial.dxil");
     create_pipeline(resolve, resolved_lighting_, "Create split visibility lighting");
     entries_.at(&resolved_lighting_).recipe.instrumented = true;
+    resolve.pixel = material_shader("ShadeVisibilityCompact-projected.dxil");
+    create_pipeline(resolve, projected_compact_lighting_, "Create projected compact visibility lighting");
+    resolve.pixel = material_shader("ShadeResolvedMaterial-projected.dxil");
+    create_pipeline(resolve, projected_resolved_lighting_, "Create projected split visibility lighting");
+    entries_.at(&projected_resolved_lighting_).recipe.instrumented = true;
     resolve.NumRenderTargets = 0;
     resolve.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
     resolve.pixel = material_shader("ResolveOpaqueMaterial.dxil");
@@ -947,18 +958,21 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
 }
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {
-    return visibility_local_masks_[walk_index(plan.effective)];
+    return (plan.can_project_receivers() ? projected_local_masks_ : visibility_local_masks_)[walk_index(plan.effective)];
 }
 
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, unsigned mask) {
+    // With a dedicated local blocker mask, the mask pass owns the query.
+    bool const projected = plan.can_project_receivers() && includes(plan.pass(Stage::Lighting).reads, FrameProduct::RayScene);
     if (plan.effective.split_material_resolve)
-        return resolved_lighting_;
+        return projected ? projected_resolved_lighting_ : resolved_lighting_;
     if (plan.compact_material)
-        return compact_lighting_;
+        return projected ? projected_compact_lighting_ : compact_lighting_;
     if (plan.effective.shadow_receiver) {
         return receiver_visibility_lighting_[mask];
     }
-    return visibility_lighting_.select(plan.inline_local_shadows())[mask];
+    auto& family = projected ? projected_visibility_lighting_ : visibility_lighting_;
+    return family.select(plan.inline_local_shadows())[mask];
 }
 
 FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan const& plan, unsigned mask) {

@@ -2540,16 +2540,55 @@ TEST(RendererFramePlan, ShadowMapsConsumeWinningTriangle) {
     // map resolve a consumer of the published ray scene.
     frame.mesh_page_budget_kib = 2048U;
     EXPECT_FALSE(frame_publication(frame).ray_scene);
+    world.has_local_shadow_views = true;
     auto const reads_source = [&] {
         auto const plan = make_frame_plan(frame, world);
         verify_dependencies(plan);
         EXPECT_FALSE(std::ranges::contains(plan.fallback_reasons(), FrameFallback::NonTriangleRayCoverage));
+        EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::RayScene),
+                  includes(plan.pass(Stage::Visibility).reads, Product::RayScene));
         return includes(plan.pass(Stage::Visibility).reads, Product::RayScene);
     };
     world.ray_scene = RaySceneStatus::Populated;
     EXPECT_FALSE(reads_source());
     world.has_receiver_sources = true;
     EXPECT_TRUE(reads_source());
+    world.ray_scene = RaySceneStatus::Empty;
+    EXPECT_FALSE(reads_source());
     world.ray_scene = RaySceneStatus::Unavailable;
     EXPECT_FALSE(reads_source());
+
+    // Neither software-primary material lookup nor an inline local
+    // shadow ray is the optional source lookup. Keep both limitations.
+    world.has_shadow_casting_sun = false;
+    world.ray_scene = RaySceneStatus::Populated;
+    frame.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    auto const primary = make_frame_plan(frame, world);
+    verify_dependencies(primary);
+    EXPECT_TRUE(primary.effective.software_primary());
+    EXPECT_TRUE(includes(primary.pass(Stage::Lighting).reads, Product::LocalShadows | Product::RayScene));
+    EXPECT_TRUE(std::ranges::contains(primary.fallback_reasons(), FrameFallback::NonTriangleRayCoverage));
+    tajs::test::visibility_buffer.apply(frame);
+    frame.technique = Technique::RayTraced;
+    auto const local = make_frame_plan(frame, world);
+    verify_dependencies(local);
+    EXPECT_TRUE(local.inline_local_shadows());
+    EXPECT_TRUE(std::ranges::contains(local.fallback_reasons(), FrameFallback::NonTriangleRayCoverage));
+
+    // Split lighting has no other use for the winning identity. A dedicated
+    // local blocker mask owns the projection for a traced light.
+    world.has_nontriangles = false;
+    frame.split_material_resolve = true;
+    world.local_shadow_mask_supported = true;
+    for (bool traced : {false, true}) {
+        frame.technique = traced ? Technique::RayTraced : Technique::Filtered;
+        EXPECT_EQ(frame_publication(frame).ray_scene, traced);
+        auto const plan = make_frame_plan(frame, world);
+        verify_dependencies(plan);
+        EXPECT_FALSE(plan.executes(Stage::Visibility));
+        ASSERT_TRUE(plan.effective.split_material_resolve);
+        EXPECT_EQ(plan.executes(Stage::LocalShadowMask), traced);
+        EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility), !traced);
+        EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::RayScene), !traced);
+    }
 }

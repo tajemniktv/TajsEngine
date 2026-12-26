@@ -152,7 +152,8 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
     const float visibility = primary_visibility(texel, show_probe_diffuse);
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(texel) : 1.0;
     return shade_surface(input.surface, material, geometric_normal, visibility, openness,
-            trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false);
+            trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false,
+            local_receiver_source(pixel));
 }
 
 float4 ShadeVisibility(float4 pixel : SV_Position) : SV_Target

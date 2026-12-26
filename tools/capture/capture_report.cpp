@@ -103,8 +103,9 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
                        result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F : 0.F, ray ? 1.F : 0.F,
                        shadow_reason(result, report.plan), result.complete_geometry, participant(result.caster),
                        occlusion.at(static_cast<unsigned>(result.ray_result)));
-    if (tested && result.receiver && sample.request.light == 0 && (sample.flags & (MapAttempted | RayIssued))) {
-        out << std::format(R"("geometric_normal": {}, "smooth_normal": {}, )", vector(sample.geometric), vector(sample.smooth_normal));
+    if (tested && result.receiver && (sample.flags & (MapAttempted | RayIssued))) {
+        if (sample.request.light == 0)
+            out << std::format(R"("geometric_normal": {}, "smooth_normal": {}, )", vector(sample.geometric), vector(sample.smooth_normal));
         if (sample.flags & ProjectionAttempted) {
             bool const applied = sample.flags & ReceiverProjected;
             auto const status = applied ? "applied" : (sample.flags & ProjectionAmbiguous) ? "ambiguous" : "declined";
@@ -118,7 +119,7 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
             }
             out << std::format(R"("source_projection": {{"status": "{}", "anchor_m": {}}}, )", status, applied ? vector(anchor) : "null");
         }
-        if (map && sample.comparison.w > 0) {
+        if (sample.request.light == 0 && map && sample.comparison.w > 0) {
             out << std::format(
                 R"("primary_hard_tap": {{"bias_m": {}, "projected_depth": {}, "comparison_depth": {}, "stored_depth": {}}}, )",
                 vector(sample.bias_m), sample.comparison.x, sample.comparison.y, sample.comparison.z);

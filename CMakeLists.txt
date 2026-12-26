@@ -264,8 +264,8 @@ function(tajs_shader source entry stage)
            entry MATCHES "^(ShadeViewLayer|Shade(Primary|Visibility)?(ScreenDiffuse)?)$")
         tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} NO_LOCAL_RAYS)
     endif()
-    # Keep the second mesh walk out of directional shadows when the
-    # camera cannot use a split page cut. Receiver probes cover both.
+    # The source mesh walk is independent of the full scene traversal.
+    # Projected map resolve needs the former even with NO_LOCAL_RAYS.
     if("PROJECT_SOURCES" IN_LIST ARGN)
         string(PREPEND variant "-projected")
         list(APPEND shader_defines "-DTAJS_PROJECT_SHADOW_RECEIVER=1")
@@ -391,6 +391,9 @@ tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeR
 tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeVisibilityCompact fragment)
 tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeVisibility fragment)
 tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ShadeVisibilityScreenDiffuse fragment)
+foreach(receiver IN ITEMS ShadeResolvedMaterial ShadeVisibilityCompact ShadeVisibility ShadeVisibilityScreenDiffuse)
+    tajs_shader("${shader_renderer_dir}/visibility/visibility-lighting.slang" ${receiver} fragment PROJECT_SOURCES)
+endforeach()
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildGpuBvh compute)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildPartitionedBvh compute)
 tajs_shader("${shader_renderer_dir}/transport/gpu_bvh.slang" BuildCompressedBvh compute)
@@ -424,6 +427,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_referenc
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceOpaqueCounters compute)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReferenceThinCounters compute)
 tajs_shader("${shader_frame_dir}/local-shadow-mask.slang" VisibilityLocalShadowMask fragment)
+tajs_shader("${shader_frame_dir}/local-shadow-mask.slang" VisibilityLocalShadowMask fragment PROJECT_SOURCES)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
 tajs_shader("${shader_frame_dir}/lighting.slang" ShadeScreenDiffuse fragment)

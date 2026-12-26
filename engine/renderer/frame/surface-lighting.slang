@@ -11,6 +11,7 @@ import emitters.direct_sampling;
 import emitters.environment;
 import shadows.local_shadow_maps;
 import shadows.local_shadow_rays;
+import shadows.receiver_projection;
 import transport.ray_query;
 import diagnostics.shadow_receiver;
 import indirect.probe_grid;
@@ -52,8 +53,18 @@ uint receiver_view() { return (composable_controls >> 19u) & 7u; }
 
 float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometric_normal, float3 view,
         float visibility, uint trace_local_shadows, uint filter_local_shadows, uint raster_local_shadows,
-        bool selected, out float3 direct_diffuse)
+        bool selected, uint projection_source, out float3 direct_diffuse)
 {
+#ifdef TAJS_PROJECT_SHADOW_RECEIVER
+    // Linked lighting owns either map comparison or inline ray traversal.
+    // The local blocker mask projects in its own pass. Receiver diagnostics
+    // use their separate combined shader and keep both providers.
+#ifdef TAJS_NO_LOCAL_SHADOW_RAYS
+    trace_local_shadows = 0u;
+#else
+    raster_local_shadows = 0u;
+#endif
+#endif
     direct_diffuse = 0.0;
     if (!analytic_lighting_enabled())
         return 0.0;
@@ -77,6 +88,10 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     if (samples.rows.linear && (tile.x & 255u) > 15u)
         samples.rows.cursor = 1u;
     float3 direct = 0.0;
+    ReceiverProjection projection = {};
+    projection.source = projection_source;
+    if (additional && (raster_local_shadows | trace_local_shadows) != 0u)
+        locate_receiver(input.world, geometric_normal, projection);
     [loop] while (true)
     {
         AnalyticLightSample candidate = {};
@@ -122,13 +137,11 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
         if (light.shadows != 0u)
         {
             ShadowEvidence evidence = {};
-            bool covered = false;
             bool deferred = false;
             if (raster_local_shadows != 0u)
             {
-                local_visibility = raster_local_visibility(light, input.world, side * geometric_normal, direction,
-                        filter_local_shadows, covered, evidence.region, deferred);
-                evidence.flags = 1u | (covered ? 2u : 0u) | (deferred ? 16u : 0u);
+                local_visibility = raster_local_visibility(light, input.world, geometric_normal, direction,
+                        side, filter_local_shadows, projection, evidence, deferred);
             }
             // Deferred slices suppress direct light until the dirty map is refreshed.
             evidence.map_value = local_visibility;
@@ -144,7 +157,7 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
 #ifdef TAJS_NO_LOCAL_SHADOW_RAYS
                 const bool occluded = any((local_shadow_mask.Load(int3(int2(input.position.xy), 0)) & local_shadow_bit(index)) != 0u);
 #else
-                const bool occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence);
+                const bool occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence, projection);
 #endif
                 local_visibility = occluded ? 0.0 : 1.0;
             }
@@ -164,7 +177,7 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
 
 public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, float3 geometric_normal,
         float visibility, float openness, uint trace_local_shadows, uint filter_local_shadows,
-        uint raster_local_shadows, uint show_probe_diffuse, bool screen_transmission)
+        uint raster_local_shadows, uint show_probe_diffuse, bool screen_transmission, uint projection_source = 0xffffffffu)
 {
     LightingTargets output = {};
     output.lighting.a = 1.0;
@@ -213,7 +226,7 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
 
     float3 direct_diffuse;
     const float3 direct = shade_analytic(input, material, geometric_normal, view, visibility, trace_local_shadows,
-            filter_local_shadows, raster_local_shadows, selected, direct_diffuse);
+            filter_local_shadows, raster_local_shadows, selected, projection_source, direct_diffuse);
     if (receiver_view() != 0u)
     {
         output.lighting.rgb = direct + ambient * material.ao;

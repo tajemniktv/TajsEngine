@@ -303,6 +303,9 @@ struct FramePlan {
     }
     [[nodiscard]] unsigned guide_mask() const;
     [[nodiscard]] bool inline_local_shadows() const { return trace_local_shadows && !executes(Stage::LocalShadowMask); }
+    [[nodiscard]] bool can_project_receivers() const {
+        return effective.visibility_buffer() && availability.has_receiver_sources && availability.ray_scene == RaySceneStatus::Populated;
+    }
     [[nodiscard]] bool needs_diffuse_response() const {
         // A standalone probe view writes one target. The allocation diagnostic
         // borrows the diffuse pair only when writing probe and base lighting together.

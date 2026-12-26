@@ -89,12 +89,30 @@ bool needs_receiver_correction(uint flags, uint primitive)
     return (flags & 0x80000000u) != 0u && simplified_face(flags, primitive);
 }
 
-public bool proxy_receiver(float4 pixel)
+public bool proxy_receiver(float4 pixel, out uint source)
 {
+    source = 0xffffffffu;
     const uint2 hit = visibility_identity.Load(int3(uint2(pixel.xy), 0));
     if (hit.x == 0u)
         return false;
-    return needs_receiver_correction(visibility_history[hit.x - 1u].has_previous, hit.y & 0x7fffffffu);
+    const SurfaceInstance history = visibility_history[hit.x - 1u];
+    if (!needs_receiver_correction(history.has_previous, hit.y & 0x7fffffffu))
+        return false;
+    source = history.ray_source;
+    return true;
+}
+
+public uint local_receiver_source(float4 pixel)
+{
+#if defined(TAJS_PROJECT_SHADOW_RECEIVER) || defined(TAJS_SHADOW_RECEIVER)
+    // Local shadows use the camera position without the directional
+    // curvature estimate. Split shading needs only the hit identity.
+    uint source;
+    proxy_receiver(pixel, source);
+    return source;
+#else
+    return 0xffffffffu;
+#endif
 }
 
 // Estimate the local radius from the change in vertex normals. The edges

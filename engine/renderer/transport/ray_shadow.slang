@@ -24,7 +24,7 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     float3 world = surface_position(position.xy, depth, geometry);
     uint projection_source = 0xffffffffu;
     float3 projection_origin = world;
-    if (proxy_receiver(position))
+    if (proxy_receiver(position, projection_source))
     {
         RasterSurface input;
         SurfaceDerivatives derivatives;

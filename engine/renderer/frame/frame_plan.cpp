@@ -496,6 +496,10 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
         inputs = static_cast<Product>(static_cast<std::uint64_t>(inputs) & ~static_cast<std::uint64_t>(Product::PrimitiveVisibility));
         inputs = inputs | Product::EvaluatedMaterial;
     }
+    // Local map comparisons can consult an already-linked source. Even
+    // split lighting then needs the winning triangle ID, but no vertex decode.
+    if (local_maps && plan.can_project_receivers())
+        inputs = inputs | Product::PrimitiveVisibility | Product::RayScene;
     schedule(plan, Stage::Lighting, inputs,
              (plan.effective.separate_reflection_source() ? Product::ReflectionSource : Product::None) | Product::Lighting |
                  (diffuse ? Product::ScreenDiffuseInputs : Product::None) |
@@ -977,7 +981,7 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
                 receivers = Product::GeometricNormals | Product::SurfaceNormals;
             else if (resolves_map_visibility(plan.effective)) {
                 receivers = Product::PrimitiveVisibility | (availability.has_nontriangles ? geometry : Product::RasterScene);
-                if (availability.has_receiver_sources && availability.ray_scene == RaySceneStatus::Populated)
+                if (plan.can_project_receivers())
                     receivers = receivers | Product::RayScene;
             }
             source = source | Product::DirectionalShadow | receivers;
@@ -1413,11 +1417,15 @@ std::vector<FrameFallback> FramePlan::fallback_reasons() const {
     if (availability.has_nontriangles) {
         // The guide pass includes native point and line coverage even with a
         // software triangle primary. Secondary and visibility rays have no tail.
-        for (auto stage : {Stage::Reference, Stage::Lighting, Stage::Visibility, Stage::Probes, Stage::Reflections, Stage::Occlusion})
+        for (auto stage : {Stage::Reference, Stage::Lighting, Stage::Visibility, Stage::Probes, Stage::Reflections, Stage::Occlusion}) {
             // The optional projection searches only the linked triangle
-            // mesh. The map still tests all of its native casters.
-            if (includes(pass(stage).reads, Product::RayScene) && !(stage == Stage::Visibility && resolves_map_visibility(effective)))
+            // mesh. The map still tests all of its native casters. A
+            // software primary has a separate ray dependency in Lighting.
+            bool const projects_map =
+                (stage == Stage::Visibility || stage == Stage::Lighting) && can_project_receivers() && maps_shadows(effective.technique);
+            if (includes(pass(stage).reads, Product::RayScene) && !projects_map)
                 add(NonTriangleRayCoverage);
+        }
     }
     if (!integrates_paths() && (pass(Stage::Lighting).required || pass(Stage::Probes).required || pass(Stage::Reflections).required)) {
         if (availability.has_medium_interfaces && effective.participating_media)

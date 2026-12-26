@@ -1833,18 +1833,23 @@ triangles when the three edges and vertex normals agree on local convex
 curvature. This estimates a smooth surface and cannot establish exact
 source correspondence.
 
-When that estimate leaves a simplified receiver in place, the primary
-directional light can query its linked source in a prepared ray scene.
-A shadowed map sample or a shadow ray blocked by that source triggers a
-search along the camera ray, one pixel's world width to each side. Only
-a unique, closer, compatible and light-facing intersection can move the
-shadow receiver. Ambiguous layers, unavailable sources and uncovered map
-retries retain the original result. A corrected receiver tests the full
-caster population again, including its own section. Camera depth, material
-evaluation and the requested cut stay unchanged. Local lights and views
-without a ray scene do not use this correction. A
-[receiver capture](../tests/native/renderer/indirect_route.cpp) keeps the
-original point and reports attempted projection and any applied anchor.
+A simplified receiver with a linked triangle source in a prepared ray
+scene can [locate that surface](../engine/renderer/shadows/receiver-projection.slang)
+along the camera ray, one pixel's world width to each side. Only a unique,
+closer, compatible and light-facing intersection can move the shadow
+receiver. The primary directional light tries this when the curvature
+estimate leaves the receiver in place. Point and spot lights share one
+lookup per pixel within the active local shadow mask or lighting pass.
+
+A shadowed map sample or a ray blocked by the linked source can trigger
+a retry from the corrected point. Local lights check range and cone again
+and recompute the finite segment or map projection, including the cube
+face. The retry tests all casters, including the receiver's own section.
+Ambiguous layers, missing sources, unsupported connections and uncovered
+or deferred map retries retain the original result. Camera depth, material
+evaluation and the requested cut stay unchanged. A
+[receiver capture](../tests/native/renderer/indirect_route.cpp) records
+the original point, projection status and any applied correction.
 
 Command overflow uses the finest resident cut. The CPU
 triangle estimate counts that cut, while GPU counts describe selection.
