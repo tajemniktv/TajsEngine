@@ -381,6 +381,13 @@ scene::RenderWorldSnapshot PreservedExperiment::evaluate() const {
             if (clip.entity != players[i].entity || clip.source != players[i].source) {
                 throw std::runtime_error("The preserved clip belongs to a different player.");
             }
+            if (!players[i].clip_count) {
+                // A bind-pose hierarchy contributes nodes, but has no clock to seek.
+                if (clip.clip || clip.time_seconds != 0 || clip.playing) {
+                    throw std::invalid_argument("A bind pose cannot restore an active clip.");
+                }
+                continue;
+            }
             animation.restore_clock(clip.entity, clip.clip, clip.time_seconds, clip.playing, {});
         }
     }

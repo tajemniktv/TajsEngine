@@ -191,6 +191,18 @@ TEST(RendererCaptureReport, PreservedRunRetainsWorkingPoseVisibilityAndLens) {
          .parent = player,
          .components = {.static_mesh = scene::StaticMeshComponent{.mesh = assets::engine_primitive_id(assets::PrimitiveKind::Box)},
                         .animation_node = scene::AnimationNodeComponent{.index = 0}}});
+    // Imported hierarchies can also contribute a bind pose without any clips.
+    // Replaying the moving box must not attempt to seek that static player.
+    assets::AnimationSetAsset rig;
+    rig.nodes.push_back({.name = "Joint"});
+    auto const skeleton = database.create("Bind pose", rig);
+    auto const still =
+        document.insert({.name = "Rig", .components = {.animation_player = scene::AnimationPlayerComponent{.source = skeleton}}});
+    auto const joint = document.insert(
+        {.name = "Joint",
+         .parent = still,
+         .components = {.static_mesh = scene::StaticMeshComponent{.mesh = assets::engine_primitive_id(assets::PrimitiveKind::Box)},
+                        .animation_node = scene::AnimationNodeComponent{.index = 0}}});
     auto const sky = scene::create_entity(document, database, scene::EntityTemplate::Environment, {});
     document.patch<scene::Environment>(sky, [](auto& value) { value.sky_clock = scene::SkyClock{.hours = 12.F}; });
     auto const          hidden = scene::create_entity(document, database, scene::EntityTemplate::Sphere, {});
@@ -202,7 +214,13 @@ TEST(RendererCaptureReport, PreservedRunRetainsWorkingPoseVisibilityAndLens) {
     draft.width = 32;
     draft.height = 24;
     draft.particle_time = 1250ms;
-    draft.clips = {{.entity = player, .source = animation, .time_seconds = 1.75, .playing = true}};
+    scene::AnimationSystem preview(scene::AnimationSystem::Playback::Manual);
+    preview.evaluate(document, database);
+    preview.seek(player, 1.75F);
+    preview.play(player, true);
+    draft.clips = preview.playback();
+    ASSERT_EQ(draft.clips.size(), 2U);
+    EXPECT_EQ(draft.clips.back().clip_count, 0U);
     draft.sky = scene::SkyClock{.hours = 15.5F};
     draft.camera.position = {11, 12, 13};
     draft.camera.roll = .125F;
@@ -221,12 +239,17 @@ TEST(RendererCaptureReport, PreservedRunRetainsWorkingPoseVisibilityAndLens) {
     auto const visible = std::ranges::find(world.sections, box, &scene::EvaluatedStaticMeshSection::id);
     ASSERT_NE(visible, world.sections.end());
     EXPECT_FLOAT_EQ(visible->transform._41, 3.5F);
+    EXPECT_NE(std::ranges::find(world.sections, joint, &scene::EvaluatedStaticMeshSection::id), world.sections.end());
     EXPECT_EQ(std::ranges::find(world.sections, hidden, &scene::EvaluatedStaticMeshSection::id), world.sections.end());
     ASSERT_TRUE(world.environment.celestial);
     EXPECT_FLOAT_EQ(world.environment.celestial->clock.hours, 15.5F);
     EXPECT_FLOAT_EQ(world.camera.position.y, 12.F);
     EXPECT_FLOAT_EQ(world.camera.roll, .125F);
     EXPECT_FLOAT_EQ(world.camera.vertical_fov_degrees, 53.F);
+
+    auto invalid = capture::load_experiment(root);
+    invalid.definition.clips.back().playing = true;
+    EXPECT_THROW(static_cast<void>(invalid.evaluate()), std::invalid_argument);
 
     auto manifest = capture::storage::read_json(root / "experiment.json");
     manifest["definition"]["camera"]["roll_rad"] = 0.F;
