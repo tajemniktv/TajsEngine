@@ -26,6 +26,15 @@ using assets::AssetRecord;
 using AssetIds = std::unordered_set<AssetId, AssetIdHash>;
 constexpr std::size_t history_limit = 64;
 
+void visit_action_path(auto const& revisions, std::size_t current, std::size_t saved, auto visit) {
+    while (current != saved) {
+        auto&       later = current > saved ? current : saved;
+        auto const& revision = revisions[later - 1];
+        visit(revision);
+        later = revision.parent;
+    }
+}
+
 bool same_path(fs::path const& first, fs::path const& second) { return _wcsicmp(first.c_str(), second.c_str()) == 0; }
 
 bool uses_path(fs::path const& path, ContentRelocation const& paths) {
@@ -306,6 +315,7 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     save_position_.reset();
     save_base_.reset();
     save_successor_.reset();
+    frozen_detaches_.clear();
     project_ = std::move(project);
     startup_ = {project_ ? project_->descriptor().startup_scene : AssetId{}, {}};
     database_ = saved_database_ = std::move(database);
@@ -429,6 +439,9 @@ ProjectAuthoringSession ProjectAuthoringSession::stage_save(SaveDraft draft) con
             next.destinations_.try_emplace(id, path);
     next.settings_ = std::move(draft.settings);
     next.startup_ = std::move(draft.startup);
+    // The writer has no history. Compare the frozen edits to the latest
+    // accepted receipt, including saves that completed after freeze_save.
+    next.frozen_detaches_ = pending_detaches(draft.cursors);
     next.action_cursors_ = std::move(draft.cursors);
     return next;
 }
@@ -668,14 +681,8 @@ std::size_t ProjectAuthoringSession::unsaved_actions() const {
             if (cursor.current == cursor.saved || !dirty({static_cast<DocumentKind>(kind), id})) {
                 continue;
             }
-            auto current = cursor.current;
-            auto saved = cursor.saved;
-            while (current != saved) {
-                auto&       later = current > saved ? current : saved;
-                auto const& revision = action_revisions_[later - 1];
-                actions.insert(revision.action);
-                later = revision.parent;
-            }
+            visit_action_path(action_revisions_, cursor.current, cursor.saved,
+                              [&](auto const& revision) { actions.insert(revision.action); });
         }
     }
     unsaved_actions_ = actions.size();
@@ -684,18 +691,34 @@ std::size_t ProjectAuthoringSession::unsaved_actions() const {
 
 void ProjectAuthoringSession::track_action(Transaction& transaction, DocumentKey key, std::uint64_t action) {
     auto& cursor = action_cursors_[static_cast<unsigned>(key.kind)][key.id];
-    action_revisions_.push_back({action, cursor.current});
+    action_revisions_.push_back({action, cursor.current, transaction.detach});
     transaction.actions.push_back({key, cursor.current, action_revisions_.size()});
 }
 
-SessionChange ProjectAuthoringSession::detach_scene(AssetId scene, EntityId instance) {
-    return commit({.additional_scenes = detach_scene_instance(*database_, scene, instance), .label = "Detach Scene instance"});
+ProjectAuthoringSession::DetachParticipants ProjectAuthoringSession::pending_detaches(ActionCursors const& cursors) const {
+    DetachParticipants participants;
+    constexpr auto     scenes = static_cast<unsigned>(DocumentKind::Scene);
+    for (auto const& [id, cursor] : cursors[scenes]) {
+        auto const saved = action_cursors_[scenes].at(id).saved;
+        visit_action_path(action_revisions_, cursor.current, saved, [&](auto const& revision) {
+            if (revision.detach)
+                participants.emplace_back(revision.action, id);
+        });
+    }
+    return participants;
 }
 
-SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
+SessionChange ProjectAuthoringSession::detach_scene(AssetId scene, EntityId instance) {
+    return commit_edit({.additional_scenes = detach_scene_instance(*database_, scene, instance), .label = "Detach Scene instance"}, true);
+}
+
+SessionChange ProjectAuthoringSession::commit(SessionEdit edit) { return commit_edit(std::move(edit), false); }
+
+SessionChange ProjectAuthoringSession::commit_edit(SessionEdit edit, bool detach) {
     Transaction transaction;
     transaction.label = std::move(edit.label);
     transaction.inline_host = edit.inline_host;
+    transaction.detach = detach && edit.additional_scenes.size() > 1;
     AssetIds                       staged;
     std::shared_ptr<AssetDatabase> catalog;
     auto const                     stage_scene = [&](AssetId id, SceneDocument document) {
@@ -1288,7 +1311,25 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
             plan.include(startup_.scene);
     }
     auto const selected = plan.finish();
-    auto       baseline = replace_records(saved_database_, selected, [&](AssetId id) { return draft->find(id); });
+    // A promoted child can outlive its placement, or the same placement
+    // can be linked again. Neither shape reveals which paths Detach rewrote.
+    // Keep each still-pending remap together, even after Undo history rolls off.
+    auto const validate_detaches = [&](DetachParticipants const& participants) {
+        std::unordered_set<std::uint64_t> included;
+        for (auto const& [action, id] : participants) {
+            if (selected.contains(id))
+                included.insert(action);
+        }
+        for (auto const& [action, id] : participants) {
+            if (included.contains(action) && !selected.contains(id) && authored_changes(saved_database_->find(id), draft->find(id)))
+                throw std::invalid_argument("Save the detached Scene and its containing Scenes together.");
+        }
+    };
+    if (save_base_)
+        validate_detaches(frozen_detaches_);
+    else
+        validate_detaches(pending_detaches(action_cursors_));
+    auto baseline = replace_records(saved_database_, selected, [&](AssetId id) { return draft->find(id); });
     validate_save_targets(selected, *database_, *baseline, *saved_database_);
     // Reserve identities in the persisted source without publishing its unrelated draft.
     AssetIds                                              reservations;

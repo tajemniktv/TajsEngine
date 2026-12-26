@@ -64,6 +64,7 @@ class ProjectAuthoringSession {
         std::size_t current = 0, saved = 0;
     };
     using ActionCursors = std::array<std::unordered_map<assets::AssetId, ActionCursor, assets::AssetIdHash>, 3>;
+    using DetachParticipants = std::vector<std::pair<std::uint64_t, assets::AssetId>>;
     using SceneIds = std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>;
     using SettingsVersion = std::shared_ptr<ProjectRenderSettings const>;
 
@@ -170,6 +171,7 @@ private:
         std::optional<DocumentKey>   inline_host{};
         bool                         discard = false;
         bool                         reordered = false;
+        bool                         detach = false;
 
         [[nodiscard]] bool matches(std::optional<DocumentKey> target) const;
         [[nodiscard]] bool uses_paths_of(Relocation const& move) const;
@@ -178,6 +180,7 @@ private:
     struct ActionRevision {
         std::uint64_t action;
         std::size_t   parent;
+        bool          detach = false;
     };
     struct FirstSceneSave {
         std::optional<Transaction> move;
@@ -193,6 +196,8 @@ private:
     [[nodiscard]] StartupChoice validate_edit(Transaction const& transaction, assets::AssetDatabase const& database, bool forward) const;
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
+    SessionChange commit_edit(SessionEdit edit, bool detach);
+    [[nodiscard]] DetachParticipants pending_detaches(ActionCursors const& cursors) const;
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
     SessionChange apply_relocation(Transaction& transaction, bool forward, bool initial);
     [[nodiscard]] assets::AssetRecord const* pending_deletion(Transaction const& transaction) const;
@@ -210,6 +215,7 @@ private:
     // A worker carries the two ends of that transition across disk I/O.
     mutable SaveTicket                                                     save_position_;
     SaveTicket                                                             save_base_, save_successor_;
+    DetachParticipants                                                     frozen_detaches_;
     AssetCatalog                                                           database_ = std::make_shared<assets::AssetDatabase const>();
     AssetCatalog                                                           saved_database_ = database_;
     SettingsVersion                                                        settings_ = std::make_shared<ProjectRenderSettings const>();

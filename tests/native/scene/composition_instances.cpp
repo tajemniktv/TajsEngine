@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -912,6 +913,159 @@ TEST(SceneCompositionInstances, DetachRemapsIncomingPathsAndOutboundLinksInOneTr
     EXPECT_EQ(child(outer.graph, new_target, "Panel"), panel);
     EXPECT_EQ(outer.graph.get<LayerMembershipComponent>(panel).layer, new_target);
     EXPECT_EQ(saved.active_camera, child(outer.graph, door, "Eye"));
+}
+
+TEST(SceneCompositionInstances, DetachKeepsIncomingEditsTogetherAfterRemovingOrReusingPlacement) {
+    assets::AssetDatabase catalog;
+    SceneDocument         lamp;
+    lamp.insert({.name = "Shade"});
+    auto const    lamp_id = catalog.create("Lamp", assets::SceneAsset{lamp});
+    SceneDocument room;
+    auto const    placement = place_scene_instance(room, catalog, lamp_id);
+    auto const    room_id = catalog.create("Room", assets::SceneAsset{room});
+    SceneDocument campus;
+    auto const    room_root = place_scene_instance(campus, catalog, room_id);
+    auto const    before = resolve_scene_instances(campus, catalog);
+    auto const    shade = lamp_part(before.graph, room_root, "Shade");
+    auto          edit = before.graph;
+    set_entity_name(edit, shade, "Campus shade");
+    ASSERT_TRUE(store_scene_edits(campus, before, edit));
+    auto const        campus_id = catalog.create("Campus", assets::SceneAsset{campus});
+    DocumentKey const owner{DocumentKind::Scene, room_id};
+    DocumentKey const host{DocumentKind::Scene, campus_id};
+
+    for (bool reuse : {false, true}) {
+        SCOPED_TRACE(reuse);
+        test::TestDirectory scratch;
+        auto const          project = scratch.path() / L"Linked.tproject";
+        create_native_project(project, "Linked", catalog, campus_id);
+        ProjectAuthoringSession session;
+        session.reset(std::make_unique<NativeProject>(project));
+        ASSERT_EQ(session.open_scene(session.project()->startup_scene()), campus_id);
+
+        // A plain deletion leaves the saved override intact for the returning member.
+        auto removed = room;
+        remove_entity(removed, placement);
+        session.commit({.scene = room_id, .document = removed});
+        ASSERT_EQ(session.save(owner).documents, std::vector{owner});
+        EXPECT_FALSE(session.dirty(host));
+        ASSERT_EQ(resolve_scene_instances(campus, *session.database()).unresolved.size(), 1U);
+        session.restore(HistoryDirection::Undo, owner);
+        session.save(owner);
+
+        // A single-document edit such as --detach-instance has no transaction
+        // spanning the host. An in-place save still has to protect its path.
+        auto standalone = room;
+        ASSERT_TRUE(detach_scene_instance(standalone, *session.database(), placement));
+        session.commit({.scene = room_id, .document = standalone});
+        ASSERT_THROW(session.save(owner), std::invalid_argument);
+        session.restore(HistoryDirection::Undo, owner);
+
+        ASSERT_EQ(session.detach_scene(room_id, placement).documents.size(), 2U);
+        auto       detached = session.database()->find(room_id)->get<assets::SceneAsset>()->graph;
+        auto const local = child(detached, placement, "Shade");
+        if (reuse) {
+            // The old path would still resolve, but to a different copy of the shade.
+            detached.set<LinkedSceneInstance>(placement, {.source = lamp_id});
+        } else {
+            remove_entity(detached, placement);
+            ASSERT_EQ(child(detached, 0, "Shade"), local);
+        }
+        session.commit({.scene = room_id, .document = detached});
+        if (reuse) {
+            // Run past the bounded Undo history. The unsaved remap still matters.
+            for (int i = 0; i < 70; ++i) {
+                set_entity_name(detached, local, "Local shade " + std::to_string(i));
+                session.commit({.scene = room_id, .document = detached});
+            }
+        }
+        auto queued = session.stage_save(session.freeze_save());
+        ASSERT_THROW(queued.save(owner), std::invalid_argument);
+        ASSERT_THROW(session.save(owner), std::invalid_argument);
+        EXPECT_TRUE(session.dirty(owner));
+        EXPECT_TRUE(session.dirty(host));
+
+        // A successor queued before Save All finishes must see the remap as
+        // published. Later unrelated edits can again be saved independently.
+        auto first = session.freeze_save();
+        set_entity_name(detached, local, "Room shade");
+        session.commit({.scene = room_id, .document = detached});
+        auto later = *session.find_scene(campus_id)->document;
+        set_entity_name(later, room_root, "Unpublished room");
+        session.commit({.scene = campus_id, .document = later});
+        auto       second = session.freeze_save(first.ticket());
+        auto       writer = session.stage_save(std::move(first));
+        auto const published = writer.save_all();
+        session.accept_save(std::move(writer), published);
+        auto       next = session.stage_save(std::move(second));
+        auto const receipt = next.save(owner);
+        session.accept_save(std::move(next), receipt);
+        EXPECT_FALSE(session.dirty(owner));
+        EXPECT_TRUE(session.dirty(host));
+
+        ProjectAuthoringSession reopened;
+        reopened.reset(std::make_unique<NativeProject>(project));
+        ASSERT_EQ(reopened.open_scene(reopened.project()->startup_scene()), campus_id);
+        auto const& saved = *reopened.find_scene(campus_id)->document;
+        EXPECT_EQ(saved.get<NameComponent>(room_root).value, "Room");
+        auto const resolved = resolve_scene_instances(saved, *reopened.database());
+        ASSERT_TRUE(resolved.unresolved.empty());
+        auto const  parent = reuse ? child(resolved.graph, room_root, "Lamp") : room_root;
+        auto const* origin = scene_origin(resolved, child(resolved.graph, parent, "Campus shade"));
+        ASSERT_NE(origin, nullptr);
+        EXPECT_EQ(origin->path, (std::vector<SceneEntityKey>{{room_id, local}}));
+        if (reuse)
+            EXPECT_EQ(lamp_part(resolved.graph, room_root, "Shade"), shade);
+    }
+}
+
+TEST(SceneCompositionInstances, SharedDetachParticipantsDoNotBlockAnIndependentGroup) {
+    assets::AssetDatabase catalog;
+    SceneDocument         lamp;
+    lamp.insert({.name = "Shade"});
+    auto const    lamp_id = catalog.create("Lamp", assets::SceneAsset{lamp});
+    SceneDocument room;
+    auto const    placement = place_scene_instance(room, catalog, lamp_id);
+    auto const    make_room = [&](char const* name) {
+        return DocumentKey{DocumentKind::Scene, catalog.create(name, assets::SceneAsset{room})};
+    };
+    auto const east = make_room("East");
+    auto const west = make_room("West");
+    auto const annex = make_room("Annex");
+    auto const make_host = [&](char const* name, std::initializer_list<DocumentKey> rooms) {
+        SceneDocument host;
+        for (auto key : rooms) {
+            auto const root = place_scene_instance(host, catalog, key.id);
+            auto const before = resolve_scene_instances(host, catalog);
+            auto       edit = before.graph;
+            set_entity_name(edit, lamp_part(before.graph, root, "Shade"), "Custom shade");
+            EXPECT_TRUE(store_scene_edits(host, before, edit));
+        }
+        return DocumentKey{DocumentKind::Scene, catalog.create(name, assets::SceneAsset{host})};
+    };
+    auto const shared = make_host("Campus", {east, west});
+    auto const independent = make_host("Extension", {annex});
+
+    test::TestDirectory scratch;
+    auto const          project = scratch.path() / L"Groups.tproject";
+    create_native_project(project, "Groups", catalog, shared.id);
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(project));
+    ASSERT_EQ(session.open_scene(session.project()->startup_scene()), shared.id);
+    for (auto owner : {east, west, annex}) {
+        ASSERT_EQ(session.detach_scene(owner.id, placement).documents.size(), 2U);
+        auto detached = session.database()->find(owner.id)->get<assets::SceneAsset>()->graph;
+        remove_entity(detached, placement);
+        session.commit({.scene = owner.id, .document = std::move(detached)});
+    }
+    ASSERT_EQ(session.save(std::array{annex, independent}).documents.size(), 2U);
+    ASSERT_THROW(session.save(std::array{east, west}), std::invalid_argument);
+    for (auto owner : {east, west}) {
+        ASSERT_TRUE(session.dirty(owner));
+        EXPECT_THROW(session.save(std::array{owner, shared}), std::invalid_argument);
+    }
+    EXPECT_EQ(session.save(std::array{east, west, shared}).documents.size(), 3U);
+    EXPECT_FALSE(session.dirty());
 }
 
 TEST(SceneCompositionInstances, TargetedSavePreservesSourceOwnership) {
