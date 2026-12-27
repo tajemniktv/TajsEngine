@@ -1,4 +1,6 @@
 #include "tests/support/graphics.h"
+#include "tests/support/primary_cases.h"
+#include "tests/support/render_fixture.h"
 #include "tests/support/tm1_specular.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
@@ -346,6 +348,141 @@ TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
 TEST(RendererTextureSamplingGpu, L0NormalDecodeAndFiltering) {
     graphics::Device device(tajs::test::validation());
     verify(device, tajs::test::shader_assets(), normal_fixture());
+}
+
+TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
+    using namespace renderer;
+    constexpr unsigned size = 192, extent = 512;
+    constexpr double   focal = size / 2., distance = .3125, slope = .375;
+    auto               world = test::world();
+    world.lights.front().properties.shadows = false;
+    auto& box = world.sections.emplace_back(test::section(1));
+    auto  mesh = std::make_shared<assets::MeshAsset>(*box.mesh);
+    for (auto& vertex : mesh->vertices) {
+        vertex.uv1 = {vertex.uv.x, vertex.uv.y + vertex.uv.x - .5F};
+    }
+    mesh->texcoord_mask = 3U;
+    box.mesh = mesh;
+    box.transform._13 = slope;
+    world.bounds = box.bounds = test::bounds(box);
+    world.camera.position = {0, 0, -.5F - distance};
+    world.camera.vertical_fov_degrees = 90;
+    box.material.roughness = 1.F;
+    auto& binding = box.material.metallic_roughness_texture;
+    binding.texcoord = 1;
+    // V contributes to the oblique footprint even though the signal only
+    // varies in U. Aligned reductions of these linear bytes are all integral.
+    auto const                green = [](unsigned x) { return 8U + 12U * (x % 16U) + 48U * (x % 2U); };
+    std::vector<std::uint8_t> pixels(extent * extent * 4U, 255);
+    for (unsigned i = 0; i < extent * extent; ++i) {
+        pixels[i * 4 + 1] = static_cast<std::uint8_t>(green(i % extent));
+    }
+    binding.image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({extent, extent, std::move(pixels)})});
+    // Integrate the original columns directly. No product, sampler or
+    // visibility helper supplies the expected texels or interpolation weights.
+    auto const sample = [&](double u, double lod) {
+        auto const level = [&](unsigned mip) {
+            unsigned const count = 1U << mip;
+            auto const     at = [&](unsigned column) {
+                unsigned sum = 0;
+                for (unsigned i = 0; i < count; ++i) {
+                    sum += green(column * count + i);
+                }
+                return sum / (255. * count);
+            };
+            double const texel_x = u * extent / count - .5;
+            auto const   left = static_cast<unsigned>(texel_x);
+            return std::lerp(at(left), at(left + 1), texel_x - left);
+        };
+        auto const low = static_cast<unsigned>(lod);
+        return std::lerp(level(low), level(low + 1), lod - low);
+    };
+
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(size, size);
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
+    auto const   camera_at = [&](unsigned phase) {
+        auto camera = world.camera;
+        camera.position.x = static_cast<float>(phase * .25 * distance / focal);
+        return camera;
+    };
+    std::array<platform::LinearImage, 5> pinned;
+    view.set_world(world, false);
+    for (unsigned phase = 0; phase < pinned.size(); ++phase) {
+        view.draw(camera_at(phase), frame);
+        ASSERT_EQ(view.material_mips().streamed, 0U);
+        pinned[phase] = view.capture_linear(Output::Normals);
+    }
+    frame.material_mip_upload_kib = 64;
+    view.set_interactive_world(world, frame);
+    for (unsigned base : {3U, 2U, 1U, 0U}) {
+        SCOPED_TRACE(base);
+        if (base < 3) {
+            // Admit exactly one level, then hold the suffix fixed throughout
+            // the same five quarter-pixel poses as the pinned control.
+            frame.material_mip_upload_kib = 4U * (extent >> base) * (extent >> base) / 1024U;
+            device.set_optional_resources_enabled(true);
+            view.prepare(world.camera, frame);
+            ASSERT_EQ(view.material_mips().pending, 1U);
+            device.wait_idle();
+        }
+        device.set_optional_resources_enabled(false);
+        unsigned wrong = 0, changed = 0;
+        double   worst = 0;
+        for (unsigned phase = 0; phase < pinned.size(); ++phase) {
+            SCOPED_TRACE(phase);
+            auto const camera = camera_at(phase);
+            view.draw(camera, frame);
+            ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+            ASSERT_EQ(view.material_mips().streamed, 1U);
+            ASSERT_EQ(view.material_mips().requested_mip, 0U);
+            ASSERT_EQ(view.material_mips().resident_mip, base);
+            ASSERT_EQ(view.material_mips().pending, 0U);
+            auto const hits = view.capture_source_hits();
+            auto const image = view.capture_linear(Output::Normals);
+            // Intersect a pixel ray with the front plane z = -.5 + slope*x.
+            // Its chart is (x + .5, x - y + .5). Use the two actual quad
+            // centers for dx. The depth is constant down a screen column.
+            auto const world_x = [&](unsigned column) {
+                double const ray = (column + .5 - focal) / focal;
+                return (camera.position.x + ray * distance) / (1. - slope * ray);
+            };
+            for (unsigned y : {40U, 96U, 152U}) {
+                for (unsigned x = 32; x < 160; ++x) {
+                    auto const index = y * size + x;
+                    ASSERT_EQ(hits.at(index).entity, 1U);
+                    double const position = world_x(x);
+                    double const dx = world_x(x | 1U) - world_x(x & ~1U);
+                    double const dv = dx * (1. + slope * (y + .5 - focal) / focal);
+                    double const dy = (distance + slope * position) / focal;
+                    double const lod = std::log2(extent * std::max(std::hypot(dx, dv), dy));
+                    // For powers of two the product-space LOD is the original
+                    // footprint clamped to the first resident product level.
+                    double const value = image.pixels.at(4 * index + 3);
+                    double const wanted = sample(position + .5, std::max(double(base), lod));
+                    // Allow two 1/256 filter-weight steps and FP16 storage.
+                    ASSERT_NEAR(value, wanted, .008) << x << "," << y << " lod=" << lod;
+                    worst = std::max(worst, std::abs(value - wanted));
+                    // A source-sized derivative applied to a suffix adds its
+                    // offset twice. At full residency challenge a base read.
+                    wrong += std::abs(value - sample(position + .5, base ? lod + base : 0.)) > .025;
+                    double const reference = pinned[phase].pixels.at(4 * index + 3);
+                    changed += std::abs(value - reference) > .025;
+                    if (!base) {
+                        ASSERT_NEAR(value, reference, .001);
+                    }
+                }
+            }
+        }
+        std::cout << "Perspective roughness base=" << base << " worst=" << worst << " wrong_lod=" << wrong << " vs_pinned=" << changed
+                  << '\n';
+        EXPECT_GT(wrong, 100U);
+        if (base == 3) {
+            EXPECT_GT(changed, 100U);
+        }
+    }
 }
 
 TEST(RendererTextureSamplingGpu, SignedDirectionAndTraceFootprint) {

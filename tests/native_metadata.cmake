@@ -45,7 +45,7 @@ string(JOIN "|" qualification_tests
     "RendererReferencePathGpu[.]Contracts"
     "RendererScatteringTransportGpu[.]Contracts"
     "RendererTextureSamplingGpu[.](L0NormalDecodeAndFiltering|L1ProductsAtEveryMip|L1IndependentBC5Selectors)"
-    "RendererTextureSamplingGpu[.](MetricBumpRamp|MovingNormalFootprint|NormalXYHardwareControl|SignedDirectionAndTraceFootprint)"
+    "RendererTextureSamplingGpu[.](MetricBumpRamp|MovingNormalFootprint|NormalXYHardwareControl|PerspectiveRoughnessAcrossMipPromotions|SignedDirectionAndTraceFootprint)"
 )
 # Label the slow tail from the Development suite and opt-in studies whose full
 # workloads the ordinary run did not time. This is a scheduling hint.
