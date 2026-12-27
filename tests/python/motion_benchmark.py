@@ -21,7 +21,7 @@ from motion import page_quality_metrics, transport_rates, linear_grid, verify_ex
 
 
 class QualificationTests(unittest.TestCase):
-    def test_paired_snapshot_links_only_verified_private_packs(self):
+    def test_snapshot_links_only_verified_private_packs(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)
             project = base / "test.tproject"
@@ -44,10 +44,33 @@ class QualificationTests(unittest.TestCase):
             self.assertTrue((private.parent / "Packs" / name).samefile(cache / name))
             hashes = {}
             self.assertEqual(asset_digest(private.parent, hashes), asset_digest(base))
+            (cache / name).write_bytes(b"changed")
+            for prior in (None, {}):
+                with self.assertRaisesRegex(ValueError, "Pack content"):
+                    asset_digest(private.parent, prior)
             (cache / name).write_bytes(b"changed payload")
             with self.assertRaisesRegex(ValueError, "Pack content"):
                 asset_digest(private.parent, hashes)
             self.assertEqual((source / name).read_bytes(), b"example")
+
+    def test_single_imported_route_can_replay_private_packs_without_geometry_pair_overrides(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            exe = folder / "test.exe"
+            exe.touch()
+            (folder / "assets").mkdir()
+            cache = folder / "cache"
+            command = ["motion", "--route", "moon", "--exe", str(exe), "--out", root, "--pack-cache", str(cache),
+                       "--instrumentation", "timing", "--setting", "gpu_frustum_culling", "false"]
+            result = dict(gpu_ms=dict(p50=1, p95=1, p99=1), provider_changes=[])
+            with (patch.object(sys, "argv", command), patch("motion.LAB", exe),
+                  patch("motion.build_fingerprint", return_value={}), patch("motion.run_route", return_value=result) as run,
+                  patch("builtins.print")):
+                self.assertEqual(main(), 0)
+                options = run.call_args.args[0]
+                self.assertEqual(options.pack_cache, cache)
+                self.assertFalse(options.geometry_pairs)
+                self.assertEqual(dict(options.setting)["gpu_frustum_culling"], "false")
 
     def test_partial_detail_is_subset_of_degraded_without_stale_counts(self):
         def sample(partial, degraded, unfunded, full=False):

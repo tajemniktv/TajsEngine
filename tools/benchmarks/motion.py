@@ -349,9 +349,9 @@ def asset_digest(directory, cache=None):
                 value = cache.get(key) if cache is not None else None
                 if value is None:
                     value = sha256(path)
+                    if path.suffix == ".pack" and path.stem != value:
+                        raise ValueError(f"Pack content does not match its identity: {path}")
                     if cache is not None:
-                        if path.suffix == ".pack" and path.stem != value:
-                            raise ValueError(f"Pack content does not match its identity: {path}")
                         cache[key] = value
                 digest.update(bytes.fromhex(value))
     return digest.hexdigest()
@@ -1026,8 +1026,8 @@ def main():
         args.interactive_publication = True
     if args.limits and (args.geometry_pairs or not args.route):
         parser.error("--limits requires a single unpaired --route.")
-    if args.pack_cache and not args.geometry_pairs:
-        parser.error("--pack-cache requires paired geometry runs")
+    if args.pack_cache and args.route not in GEOMETRY:
+        parser.error("--pack-cache requires an imported Lab route")
     if args.geometry_control and not args.geometry_pairs:
         parser.error("--geometry-control requires --geometry-pairs.")
     if args.geometry_pairs:

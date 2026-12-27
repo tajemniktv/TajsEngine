@@ -1343,8 +1343,8 @@ on cache misses. The group also reports referenced vertices, reuse by
 placement and draw times. The worst chart build and worst draw can occur on
 different poses. Check both against `capture.json` before assigning a cost.
 
-For repeated paired runs, `--pack-cache PATH` accepts a separate copy of the
-Lab Packs directory on the output volume. Each snapshot uses a private
+For single or paired imported Lab runs, point `--pack-cache PATH` at a separate
+copy of Lab Packs on the output volume. Each snapshot uses a private
 database and links only the immutable cached packs. The benchmark checks
 pack names against their content hashes and rehashes the set at completion.
 Keep the cache unchanged for the duration of a run.
