@@ -4115,7 +4115,34 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
     auto const&        mesh = *world.sections.at(1).mesh;
     auto               z = [&](unsigned corner) { return mesh.vertices[mesh.indices[triangle * 3 + corner]].position.z; };
     float const        depth = .5F * z(0) + .25F * (z(1) + z(2));
-    auto segment = [&](float end) { return view.trace_shadow_segment({20.03125F, .015625F, -1}, {20.03125F, .015625F, end}); };
+    auto               check_offscreen_ray = [&](scene::EntityId offscreen) {
+        float const x = (offscreen == 2 ? 20.F : 0.F) + .03125F;
+        auto        segment = [&](float end) { return view.trace_shadow_segment({x, .015625F, -1}, {x, .015625F, end}); };
+        ASSERT_EQ(segment(depth - .0001F).status, ShadowSegmentStatus::Clear);
+        auto const hit = segment(depth + .0001F);
+        ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(hit.entity, offscreen);
+        EXPECT_EQ(hit.primitive, 17U);
+        EXPECT_EQ(hit.source_triangle, triangle);
+    };
+    auto check_reuse = [&] {
+        EXPECT_FALSE(view.frame_plan().executes(Stage::LocalShadows));
+        EXPECT_EQ(view.local_shadow_pages().updated_pages, 0U);
+        auto const completed = view.latest_completed_frame();
+        ASSERT_TRUE(completed && completed->frame_id == view.last_recorded_frame_id());
+        EXPECT_EQ(completed->geometry_updates.repacks, 0U);
+        EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
+        // Uploads describe the last publication. Do not count them again
+        // on a frame which drew the same publication.
+        if (completed->geometry_updates.publications) {
+            auto const& uploads = completed->workload.uploads;
+            EXPECT_EQ(uploads.ray_blas_builds, 0U);
+            EXPECT_EQ(uploads.ray_blas_refits, 0U);
+            EXPECT_FALSE(uploads.ray_blas_uploaded);
+            EXPECT_FALSE(uploads.ray_tlas_rebuilt);
+            EXPECT_FALSE(uploads.ray_tlas_refitted);
+        }
+    };
 
     FrameOptions frame;
     frame.technique = Technique::Hard;
@@ -4155,12 +4182,7 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
             ASSERT_TRUE(plan.executes(Stage::LocalShadows));
             ASSERT_GT(view.local_shadow_pages().updated_pages, 0U);
         } else {
-            EXPECT_FALSE(plan.executes(Stage::LocalShadows));
-            EXPECT_EQ(view.local_shadow_pages().updated_pages, 0U);
-            auto const completed = view.latest_completed_frame();
-            ASSERT_TRUE(completed);
-            EXPECT_EQ(completed->geometry_updates.repacks, 0U);
-            EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
+            ASSERT_NO_FATAL_FAILURE(check_reuse());
             EXPECT_EQ(pages.preparation.assemble_ms, 0.);
             EXPECT_TRUE(pages.preparation.page_patch || !pages.preparation.publish_ms);
         }
@@ -4221,12 +4243,67 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
                 EXPECT_GT(pages.over_budget, 0U);
             EXPECT_NE(actual.depth, truth.depth);
         }
-        ASSERT_EQ(segment(depth - .0001F).status, ShadowSegmentStatus::Clear);
-        auto const hit = segment(depth + .0001F);
-        ASSERT_EQ(hit.status, ShadowSegmentStatus::Blocked);
-        EXPECT_EQ(hit.entity, 2U);
-        EXPECT_EQ(hit.primitive, 17U);
-        EXPECT_EQ(hit.source_triangle, triangle);
+        ASSERT_NO_FATAL_FAILURE(check_offscreen_ray(2));
+    }
+
+    // Pivot between the two sheets. At 12 degrees vertical FOV even
+    // the outer rays hit the selected sheet inside its 16 x 8 m bounds.
+    // Force the reduced cut at the same pose and budget as recovery.
+    // Collapsing the camera pages into the source can change instance
+    // slots but must leave the fixed casters and ray triangles intact.
+    enum class Cut { Funded, Recovered, Reduced };
+    struct Turn {
+        scene::EntityId target;
+        Cut             cut;
+    };
+    auto camera = world.camera;
+    camera.position = {10, 0, -12};
+    camera.vertical_fov_degrees = 12.F;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.shadow_receiver = ShadowReceiverRequest{64, 40, 1};
+    for (auto [target, cut] : {Turn{1, Cut::Funded}, Turn{1, Cut::Recovered}, Turn{2, Cut::Recovered}, Turn{2, Cut::Reduced},
+                               Turn{1, Cut::Reduced}, Turn{1, Cut::Recovered}, Turn{1, Cut::Funded}}) {
+        SCOPED_TRACE(std::format("target={} cut={}", target, static_cast<int>(cut)));
+        camera.yaw = std::atan2(target == 1 ? -10.F : 10.F, 12.F);
+        frame.mesh_page_budget_kib = cut == Cut::Funded ? 32768U : 1U;
+        frame.recover_mesh_detail = cut != Cut::Reduced;
+        auto const revision = view.world_revision();
+        view.draw(camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(plan.available() && plan.effective.gpu_geometry);
+        ASSERT_TRUE(plan.pass(Stage::LocalShadows).required && plan.pass(Stage::Probes).required);
+        ASSERT_NO_FATAL_FAILURE(check_reuse());
+        ASSERT_NO_FATAL_FAILURE(check_offscreen_ray(target == 1 ? 2 : 1));
+        auto const invalidation = view.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
+        EXPECT_FALSE(invalidation.full);
+        EXPECT_EQ(invalidation.count, 0U);
+        auto const receiver = view.shadow_receiver(*frame.shadow_receiver);
+        ASSERT_TRUE(receiver && receiver->receiver);
+        EXPECT_EQ(receiver->receiver->entity, target);
+        EXPECT_EQ(receiver->source, ReceiverSource::Map);
+        auto const& pages = view.mesh_lods().paging;
+        EXPECT_EQ(pages.routing.recovered > 0, cut == Cut::Recovered);
+        EXPECT_EQ(pages.recovery_growth_bytes, 0U);
+        EXPECT_EQ(pages.unmet_pages > 0, cut == Cut::Reduced);
+        EXPECT_EQ(pages.resident > 0, cut == Cut::Funded);
+        auto const trace = view.capture_geometry_trace();
+        for (auto const& row : trace.rows) {
+            if (row.winning_pixels) {
+                EXPECT_EQ(row.key.entity, target);
+                EXPECT_EQ(row.key.page == 0, cut == Cut::Recovered);
+            }
+        }
+        GeometryTruth const actual{view.capture_visibility().depth, view.capture_source_hits()};
+        ASSERT_EQ(actual.hits.size(), 128U * 80U);
+        ASSERT_TRUE(std::ranges::all_of(actual.hits, [&](auto const& hit) { return hit.entity == target && hit.primitive == 17; }));
+        exact.draw(camera, control);
+        GeometryTruth const expected{exact.capture_visibility().depth, exact.capture_source_hits()};
+        if (cut == Cut::Reduced) {
+            EXPECT_TRUE(std::ranges::any_of(actual.hits, [](auto const& hit) { return hit.triangle == ~0U; }));
+            EXPECT_NE(actual.depth, expected.depth);
+        } else {
+            check_geometry_truth(expected, actual);
+        }
     }
     device.wait_idle();
 }

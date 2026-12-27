@@ -658,10 +658,18 @@ PackedRayGeometry::PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> co
     }
 }
 
+void RayAcceleration::swap_instance_rows(RayAcceleration& other) noexcept {
+    sources_.swap(other.sources_);
+    instances_.swap(other.instances_);
+    tlas_leaves_.swap(other.tlas_leaves_);
+}
+
 RayAcceleration::Transaction::~Transaction() {
     if (!target_ || !started_)
         return;
-    if (replaced_) {
+    if (rows_only_) {
+        target_->swap_instance_rows(*replaced_);
+    } else if (replaced_) {
         *target_ = std::move(*replaced_);
         return;
     }
@@ -707,8 +715,16 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         tlas_method_ = tlas_method;
         return {.blas_changed = had_geometry, .instances_changed = true};
     }
-    bool const topology_changed = !std::ranges::equal(
-        inputs, sources_, [](auto const& a, auto const& b) { return a.blas == b.blas && a.key == b.key && a.deformed == b.deformed; });
+    // Leaves address physical material rows. A camera cut may resize a suffix
+    // with no BLAS, but moving even one active row invalidates those addresses.
+    auto const previous = std::span<RayInstanceInput const>(sources_);
+    auto const common = std::min(inputs.size(), previous.size());
+    bool const resized = inputs.size() != previous.size();
+    auto const tail = (inputs.size() > previous.size() ? inputs : previous).subspan(common);
+    bool const topology_changed =
+        (resized && (tlas_nodes_.empty() || std::ranges::any_of(tail, [](auto const& row) { return row.blas != nullptr; }))) ||
+        !std::ranges::equal(inputs.first(common), previous.first(common),
+                            [](auto const& a, auto const& b) { return a.blas == b.blas && a.key == b.key && a.deformed == b.deformed; });
     // Standalone CPU queries build their own immutable atlases. GPU publications
     // provide both, so they never copy static geometry when only a pose changes.
     if (!geometry && !poses) {
@@ -755,7 +771,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         };
         std::vector<Change>      changes;
         std::vector<std::size_t> shadow_changes;
-        for (std::size_t index = 0U; index < inputs.size(); ++index) {
+        for (std::size_t index = 0U; index < common; ++index) {
             if (!inputs[index].blas)
                 continue;
             if (inputs[index].blas != sources_[index].blas || inputs[index].deformed != sources_[index].deformed ||
@@ -772,7 +788,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
                 for (std::size_t index = 0U; index < inputs.size(); ++index) {
                     if (inputs[index].blas) {
                         auto const root = atlas(inputs[index])->root(*inputs[index].blas);
-                        if (transaction && root != instances_[index].blas_root)
+                        if (transaction && !resized && root != instances_[index].blas_root)
                             transaction->roots_.emplace_back(index, instances_[index].blas_root);
                         instances_[index].blas_root = root;
                     }
@@ -841,6 +857,20 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
                     auto const index = update.index;
                     transaction->nodes_.push_back({index, tlas_nodes_[index], tlas_info_[index].subtree_cost});
                 }
+            }
+            if (resized) {
+                RayAcceleration next;
+                next.sources_.assign(inputs.begin(), inputs.end());
+                next.instances_.resize(inputs.size());
+                next.tlas_leaves_.resize(inputs.size(), no_node);
+                std::copy_n(instances_.begin(), common, next.instances_.begin());
+                std::copy_n(tlas_leaves_.begin(), common, next.tlas_leaves_.begin());
+                swap_instance_rows(next);
+                if (transaction) {
+                    transaction->replaced_.emplace(std::move(next));
+                    transaction->rows_only_ = true;
+                }
+            } else if (transaction) {
                 transaction->rows_.reserve(changes.size() + shadow_changes.size());
                 auto const save = [&](std::size_t index) { transaction->rows_.push_back({index, sources_[index], instances_[index]}); };
                 for (auto const& entry : changes)
@@ -859,7 +889,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
             publish_instance_fields();
             return {.blas_changed = geometry_changed,
                     .tlas_refitted = !changes.empty(),
-                    .instances_changed = geometry_changed || !changes.empty() || !shadow_changes.empty()};
+                    .instances_changed = resized || geometry_changed || !changes.empty() || !shadow_changes.empty()};
         }
     }
 

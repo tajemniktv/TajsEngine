@@ -668,6 +668,85 @@ TEST(RendererGpuBvhGpu, RigidDetailRevisitsReuseAtlas) {
     EXPECT_EQ(constrained.update.retained_bytes, 0U);
 }
 
+TEST(RendererGpuBvhCpu, CameraPageSlotsPreserveRayLeaves) {
+    std::array meshes{build_mesh(*make_mesh(1)), build_mesh(*make_mesh(1))};
+    auto const atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    auto const placement = [&](unsigned mesh, float x) {
+        RayInstanceInput row{.blas = meshes[mesh], .key = mesh + 1U};
+        DirectX::XMStoreFloat4x4(&row.local_to_world, DirectX::XMMatrixTranslation(x, 0.F, 0.F));
+        return row;
+    };
+    auto const  acceleration = std::make_shared<RayAcceleration>();
+    std::vector placements{placement(0U, 0.F), RayInstanceInput{}, placement(1U, 4.F)};
+    ASSERT_TRUE(acceleration->set_instances(placements, atlas).tlas_rebuilt);
+    auto const* nodes = acceleration->tlas_nodes().data();
+    auto const  ray = [](float x) { return RayQuery{{x + .25F, .25F, -1.F}, {0.F, 0.F, 1.F}, 0.F, 3.F}; };
+    auto const  check_hit = [&](float x, unsigned row, unsigned triangle) {
+        auto const hit = acceleration->trace_nearest(ray(x));
+        ASSERT_TRUE(hit);
+        EXPECT_EQ(hit->instance, row);
+        EXPECT_EQ(hit->triangle, triangle);
+    };
+    auto const stage = [&](RayAcceleration::Transaction& transaction, auto const& packed) {
+        return acceleration->set_instances(placements, packed, {}, scene::RayBuildSettings{}.instance_build, 0.F, &transaction);
+    };
+    for (auto count : {5U, 3U}) {
+        SCOPED_TRACE(count);
+        auto const before = acceleration->instances();
+        placements.resize(count);
+        for (bool commit : {false, true}) {
+            // The first publication is abandoned. Retry from the exact previous table.
+            ASSERT_EQ(acceleration->instances().data(), before.data());
+            ASSERT_EQ(acceleration->instances().size(), before.size());
+            RayAcceleration::Transaction transaction(acceleration);
+            auto const                   update = stage(transaction, atlas);
+            EXPECT_TRUE(update.instances_changed);
+            EXPECT_FALSE(update.blas_changed || update.tlas_rebuilt || update.tlas_refitted);
+            ASSERT_EQ(acceleration->instances().size(), count);
+            EXPECT_EQ(acceleration->tlas_nodes().data(), nodes);
+            EXPECT_FALSE(acceleration->has_blas(1U));
+            for (auto row = 3U; row < count; ++row)
+                EXPECT_FALSE(acceleration->has_blas(row));
+            check_hit(4.F, 2U, 1U);
+            if (commit)
+                transaction.commit();
+        }
+        EXPECT_EQ(acceleration->instances().size(), count);
+    }
+
+    // Both the BLAS offsets and the bounds can change while a camera suffix grows.
+    auto const reversed = std::make_shared<PackedRayGeometry const>(std::array{meshes[1], meshes[0]});
+    placements.resize(5);
+    placements[2] = placement(1U, 8.F);
+    placements[2].casts_shadows = false;
+    auto const* original_rows = acceleration->instances().data();
+    {
+        RayAcceleration::Transaction rejected(acceleration);
+        auto const                   update = stage(rejected, reversed);
+        EXPECT_TRUE(update.blas_changed && update.tlas_refitted);
+        EXPECT_FALSE(update.tlas_rebuilt);
+        EXPECT_EQ(acceleration->instances()[0].blas_root, 1U);
+        EXPECT_EQ(acceleration->instances()[2].casts_shadows, 0U);
+        EXPECT_FALSE(acceleration->trace_any(ray(4.F)));
+        check_hit(8.F, 2U, 0U);
+    }
+    EXPECT_EQ(acceleration->atlas(), atlas.get());
+    EXPECT_EQ(acceleration->instances().data(), original_rows);
+    ASSERT_EQ(acceleration->instances().size(), 3U);
+    EXPECT_EQ(acceleration->instances()[0].blas_root, 0U);
+    EXPECT_EQ(acceleration->instances()[2].casts_shadows, 1U);
+    EXPECT_FALSE(acceleration->trace_any(ray(8.F)));
+    check_hit(4.F, 2U, 1U);
+    ASSERT_TRUE(acceleration->set_instances(placements, reversed).tlas_refitted);
+    check_hit(8.F, 2U, 0U);
+
+    // Removing an interior hole shifts a live material row even though the
+    // discarded last slot is empty and the set of meshes is identical.
+    placements.erase(placements.begin() + 1);
+    ASSERT_TRUE(acceleration->set_instances(placements, reversed).tlas_rebuilt);
+    check_hit(8.F, 1U, 0U);
+}
+
 TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
     graphics::Device         device(test::validation());
     RenderResources          resources(device);

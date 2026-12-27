@@ -108,7 +108,7 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
                                               scene::RayBuildMethod              method = scene::RayBuildSettings{}.build);
 
 struct RayInstanceInput {
-    // Empty BLAS reserves a source/material row for zero-area point/line geometry.
+    // Empty BLAS reserves a source/material row for raster-only pages or point/line geometry.
     std::shared_ptr<RayBlas const> blas;
     DirectX::XMFLOAT4X4            local_to_world{};
     std::uint64_t                  key = 0; // Optional stable entity identity for detecting order changes.
@@ -220,6 +220,7 @@ public:
 
 private:
     [[nodiscard]] std::optional<RayHit> trace(RayQuery const& ray, bool first_hit, HitFilter const* accept = nullptr) const;
+    void swap_instance_rows(RayAcceleration& other) noexcept;
 
     struct TlasNodeInfo {
         double        subtree_cost = 0.0;
@@ -238,8 +239,8 @@ private:
     double                                   tlas_build_cost_ = 0.0;
 };
 
-// A staged refit journals only overwritten rows and ancestors. A rebuild
-// hands off the previous storage wholesale until the upload has succeeded.
+// A staged refit journals overwritten rows and ancestors. A resize hands off
+// the row tables and a rebuild hands off all storage until the upload succeeds.
 class RayAcceleration::Transaction {
 public:
     explicit Transaction(std::shared_ptr<RayAcceleration> target) : target_(std::move(target)) {}
@@ -268,5 +269,6 @@ private:
     std::vector<Node>                                  nodes_;
     std::vector<std::pair<std::size_t, std::uint32_t>> roots_;
     bool                                               started_ = false;
+    bool                                               rows_only_ = false;
 };
 } // namespace tajs::renderer
