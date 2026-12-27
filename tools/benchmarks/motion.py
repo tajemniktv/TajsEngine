@@ -414,6 +414,15 @@ def geometry_observations(captures, warmups):
                                                      "requested_bytes", "deferred", "pressure_reduced", "pending_bytes",
                                                      "gpu_budget_blocked", "gpu_admission_blocked", "coarser_than_requested")}
         material["memory_pressure"] = flag(mips, "memory_pressure")
+        # Matching totals can conceal a coverage alias or an ineligible
+        # product on just one arm. Missing reasons are unknown, even when
+        # both captures omitted them.
+        pins = mips.get("pin_counts")
+        if pins is not None and (not isinstance(pins, dict)
+                                 or any(not key or type(n) is not int or n <= 0 for key, n in pins.items())
+                                 or sum(pins.values()) != material["pinned"]):
+            raise ValueError(f"Invalid pin counts at pose {pose_index}.")
+        material["pin_counts"] = pins
         if (material["coarser_than_requested"] is not None and material["streamed"] is not None
                 and material["coarser_than_requested"] > material["streamed"]):
             raise ValueError(f"Too many coarse products at pose {pose_index}.")

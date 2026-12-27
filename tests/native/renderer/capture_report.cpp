@@ -465,6 +465,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     auto frame = frame_options(settings);
     frames.emplace_back().plan = make_frame_plan(frame, {.interactive_materials = true});
     frames.back().material_mips = {.streamed = 1,
+                                   .pinned = 1,
                                    .chart_builds = 2,
                                    .chart_cache_hits = 7,
                                    .chart_vertices = 240,
@@ -474,10 +475,12 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
                                    .coarser_than_requested = 1};
     // Both resources start at subresource zero. Only the first exposes
     // a coarse suffix of a larger product with a pending refinement.
+    frames.back().material_mips.pin_counts[static_cast<unsigned>(MaterialMipPin::Coverage)] = 1;
     auto& payloads = report.scenes.front().footprints.textures;
     payloads.emplace_back().slot = 1U;
     payloads.back().stream = MaterialTextures::TextureFootprint::Stream{0U, 2U, 3U};
     payloads.emplace_back().slot = 2U;
+    payloads.back().pin = MaterialMipPin::Coverage;
 
     settings.shadows_enabled = settings.diffuse_indirect_enabled = settings.specular_indirect_enabled = true;
     settings.reconstruction_enabled = true;
@@ -500,6 +503,8 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     auto const& mips = disabled.at("material_mips");
     EXPECT_EQ(mips.at("mip_policy"), "projected");
     EXPECT_TRUE(mips.at("full_chain_reader").is_null());
+    EXPECT_EQ(mips.at("pin_counts").size(), 1U);
+    EXPECT_EQ(mips.at("pin_counts").at("coverage"), 1U);
     auto const& textures = data.at("scenes").at(0).at("texture_payloads");
     ASSERT_EQ(textures.size(), 2U);
     EXPECT_EQ(textures.at(0).at("first_mip"), 0U);
@@ -510,6 +515,8 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(mips.at("admitted_mip"), 2U);
     EXPECT_EQ(mips.at("coarser_than_requested"), 1U);
     EXPECT_TRUE(textures.at(1).at("stream").is_null());
+    EXPECT_TRUE(textures.at(0).at("pin_reason").is_null());
+    EXPECT_EQ(textures.at(1).at("pin_reason"), "coverage");
     EXPECT_EQ(mips.at("chart_builds"), 2);
     EXPECT_EQ(mips.at("chart_cache_hits"), 7);
     EXPECT_EQ(mips.at("chart_vertices"), 240);

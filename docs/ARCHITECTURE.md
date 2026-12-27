@@ -2037,6 +2037,15 @@ consumer blocking a streaming request, even if admission denies the output.
 The completed pass list identifies what actually executed. A streaming
 policy alone establishes neither a promotion nor a particular sampled level.
 
+Each published texture slot also stores its reason for staying complete.
+A fixed view sets the reason for the whole publication. In a projected
+view, the [material owner](../engine/renderer/materials/material_textures.cpp)
+merges all uses of each product before assigning streaming work. Coverage
+takes priority over mip generation, sampler and encoding restrictions
+and other unsupported bindings. The result is independent of traversal
+order. A complete coarse tail needs no promotion. The per-frame counts
+charge each pinned product once, even when several materials reference it.
+
 The frame's finest requested, merged, admitted and resident mips can refer
 to different products. Count products below the view's requested detail
 separately. Admission records the view's own claim, including unfinished

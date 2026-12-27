@@ -75,7 +75,11 @@ public:
         std::map<unsigned, StreamView> streams;
         std::vector<Footprint>         footprints;
         MaterialMipStats               traffic;
-        using Slots = std::unordered_map<RenderTextureKey, unsigned, RenderTextureKeyHash>;
+        struct Slot {
+            unsigned       index = 0;
+            MaterialMipPin pin = MaterialMipPin::None;
+        };
+        using Slots = std::unordered_map<RenderTextureKey, Slot, RenderTextureKeyHash>;
         std::vector<std::shared_ptr<RenderTexture const>>                                         entries;
         Slots                                                                                     slots;
         std::unordered_map<RenderMaterialBindingKey, std::uint32_t, RenderMaterialBindingKeyHash> bindings;
@@ -106,6 +110,7 @@ public:
         unsigned              slot, width, height, format, levels, first_mip, mapped_tiles;
         std::size_t           encoded_bytes, payload_bytes, fallback_bytes;
         std::optional<Stream> stream{}; // Absent for pinned products.
+        MaterialMipPin        pin = MaterialMipPin::None;
     };
     [[nodiscard]] std::vector<TextureFootprint> footprints() const;
     [[nodiscard]] MaterialMipStats const& mip_stats() const { return mip_stats_; }

@@ -1336,8 +1336,15 @@ view's request. Each of the finest mip ranges aggregates across products.
 For individual slots inspect the Scene's `texture_payloads` at the endpoint.
 `first_mip` is a resource offset. A newly allocated coarse suffix can start
 at zero. Its `stream` record names the requested, admitted and bound base
-in product mip indices. A pinned product has no stream. Use a known texel
-pattern or a sampling diagnostic to determine which levels a pixel read.
+in product mip indices. A pinned product has a null `stream` and a
+`pin_reason`. Check the frame's `material_mips.pin_counts` against its
+total pinned products. Under `view_policy`, consult `mip_policy` and
+`full_chain_reader`. Under projected detail, the GPU panel breaks down
+individual restrictions. For example, `linear_base_color` identifies a
+color binding outside the current sRGB streamable set and `coverage`
+includes any coverage alias. A `complete_tail` already contains every
+level. Use a known texel pattern or a sampling diagnostic to determine
+which levels a pixel read.
 
 For hitches during page changes, inspect `material_charts`. It separates
 warmups, measured poses with a geometry publication and other measured

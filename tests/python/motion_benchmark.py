@@ -383,6 +383,12 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(dense["missing"]["geometry_provider"], 1)
         self.assertEqual(dense["missing"]["page_levels"], 1)
         self.assertEqual(dense["missing"]["mip_policy"], 1)
+        self.assertEqual(dense["missing"]["material_mips.pin_counts"], 1)
+        for invalid in ([], {"coverage": 1}, {"coverage": 3, "view_policy": -1}, {"coverage": True, "base_sampler": 1}):
+            self.captures[1]["material_mips"]["pin_counts"] = invalid
+            with self.assertRaisesRegex(ValueError, "pin counts at pose 1"):
+                exposure()
+        del self.captures[1]["material_mips"]["pin_counts"]
         sample = self.captures[2]["route_sample"]["geometry_sections"]
         sample["recovered"] = 3
         self.assertEqual(exposure()["page_routing"], "recovery_only")
@@ -471,7 +477,7 @@ class MotionBenchmarkTests(unittest.TestCase):
                                  mesh_residency=dict(levels=[1, 0, 0]), shadow_work=dict(draw_regions=0, requests=[]),
                                  frame_generation_inputs=dict(effective=False), artifacts={}, linear_product=None,
                                  effective_settings=dict(gpu_geometry=enabled, primary_material_sampling="raster_gradients"),
-                                 material_mips=dict(mip_policy="projected", full_chain_reader=None,
+                                 material_mips=dict(mip_policy="projected", full_chain_reader=None, pin_counts={"coverage": 2},
                                                     streamed=1, pinned=2, resident_bytes=100, pending_bytes=0, effective_kib=64,
                                                     requested_bytes=100, requests=1, deferred=0, pressure_reduced=0,
                                                     requested_mip=0, merged_mip=0, admitted_mip=0, resident_mip=2-i,
@@ -575,6 +581,19 @@ class MotionBenchmarkTests(unittest.TestCase):
         changes = denied["comparison"]["first_differences"]
         self.assertEqual(set(changes), {"geometry_sections", "detail_pages", "material_footprint_requests", "stages"})
         self.assertEqual(changes["stages"], {"pose": 2, "control": {"shadow": "executed"}, "candidate": {"shadow": "inactive"}})
+
+    def test_matching_pin_totals_can_hide_a_different_usage_at_one_pose(self):
+        def change(frames, pair, enabled):
+            if enabled:
+                frames[1]["material_mips"]["pin_counts"] = {"coverage": 1, "linear_base_color": 1}
+
+        trial = self.simulate_pairs(change, 1)["pairs"][0]
+        self.assertEqual(trial["endpoint_difference"]["changed_pixels"], 0)
+        self.assertEqual(trial["comparison"]["scope"], "configuration")
+        self.assertEqual(trial["comparison"]["first_differences"], {
+            "material_mips": {"pose": 1, "control": {"pin_counts": {"coverage": 2}},
+                              "candidate": {"pin_counts": {"coverage": 1, "linear_base_color": 1}}}
+        })
 
     def test_paired_counter_replays_use_the_timed_culling_controls(self):
         with tempfile.TemporaryDirectory() as root:

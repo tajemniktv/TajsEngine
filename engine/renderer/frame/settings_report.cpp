@@ -221,6 +221,33 @@ ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view k
     return nullptr;
 }
 
+MaterialMipPinLabel material_mip_pin_label(MaterialMipPin pin) {
+    switch (pin) {
+        case MaterialMipPin::ViewPolicy:
+            return {"view_policy", L"view policy"};
+        case MaterialMipPin::CompleteTail:
+            return {"complete_tail", L"already complete"};
+        case MaterialMipPin::Binding:
+            return {"binding", L"other material uses"};
+        case MaterialMipPin::LinearColor:
+            return {"linear_base_color", L"linear base color"};
+        case MaterialMipPin::SrgbData:
+            return {"srgb_data", L"sRGB data maps"};
+        case MaterialMipPin::Hdr:
+            return {"hdr", L"HDR maps"};
+        case MaterialMipPin::BaseSampler:
+            return {"base_sampler", L"base-only sampler"};
+        case MaterialMipPin::NoMipmaps:
+            return {"no_mipmaps", L"no mipmaps"};
+        case MaterialMipPin::Coverage:
+            return {"coverage", L"alpha coverage"};
+        case MaterialMipPin::None:
+        case MaterialMipPin::Count:
+            return {};
+    }
+    return {};
+}
+
 MaterialMipPolicy material_mip_policy(FramePlan const& plan) {
     if (!plan.requested.material_mip_upload_kib) {
         return {"disabled", L"Full textures · streaming off"};
@@ -229,7 +256,7 @@ MaterialMipPolicy material_mip_policy(FramePlan const& plan) {
         return {"fixed_publication", L"Full textures · fixed publication"};
     }
     if (plan.effective.material_mip_upload_kib) {
-        return {"projected", L"Projected detail · coverage pinned"};
+        return {"projected", L"Projected camera detail"};
     }
     if (plan.full_material_reader) {
         return {"ray_shading", L"Full textures · shaded rays", plan.full_material_reader};

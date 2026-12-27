@@ -173,13 +173,23 @@ void write_residency(std::ostream& out, FrameReport const& report) {
     auto const& mips = report.material_mips;
     auto const  policy = material_mip_policy(report.plan);
     auto const  reader = policy.full_chain_reader ? json_string(stages.at(static_cast<unsigned>(*policy.full_chain_reader)).key) : "null";
+    std::string pins;
+    for (unsigned i = 1; i < mips.pin_counts.size(); ++i) {
+        if (!mips.pin_counts[i]) {
+            continue;
+        }
+        if (!pins.empty()) {
+            pins += ',';
+        }
+        pins += std::format("{}:{}", json_string(material_mip_pin_label(static_cast<MaterialMipPin>(i)).id), mips.pin_counts[i]);
+    }
     out << std::format(
-        "         \"material_mips\": {{\"mip_policy\": {}, \"full_chain_reader\": {}, \"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
+        "         \"material_mips\": {{\"mip_policy\": {}, \"full_chain_reader\": {}, \"pin_counts\": {{{}}}, \"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
         "\"pinned\": {}, \"pinned_bytes\": {}, \"cpu_chain_bytes\": {}, \"requested_bytes\": {}, \"gpu_budget_bytes\": {}, \"cpu_budget_bytes\": {}, \"gpu_over_budget_bytes\": {}, \"cpu_over_budget_bytes\": {}, \"gpu_evictions\": {}, \"cpu_evictions\": {}, \"cpu_reloads\": {}, \"gpu_budget_blocked\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
         "\"gpu_admission_blocked\": {}, \"chart_builds\": {}, \"chart_vertices\": {}, \"chart_build_ms\": {}, \"chart_cache_hits\": {}, "
         "\"requested_mip\": {}, \"merged_mip\": {}, \"admitted_mip\": {}, \"resident_mip\": {}, \"coarser_than_requested\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
         "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"memory_pressure\": {}, \"pressure_reduced\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
-        json_string(policy.id), reader, report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib,
+        json_string(policy.id), reader, pins, report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib,
         mips.streamed, mips.pinned, mips.pinned_bytes, mips.cpu_chain_bytes, mips.requested_bytes, mips.gpu_budget_bytes,
         mips.cpu_budget_bytes, mips.gpu_over_budget_bytes, mips.cpu_over_budget_bytes, mips.gpu_evictions, mips.cpu_evictions,
         mips.cpu_reloads, mips.gpu_budget_blocked, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale,
@@ -665,9 +675,9 @@ void write_scene(std::ostream& out, const SceneReport& report) {
                                                    t.stream->admitted, t.stream->resident)
                                      : "null";
         out << std::format(
-            R"({{"slot":{},"width":{},"height":{},"dxgi_format":{},"levels":{},"first_mip":{},"mapped_tiles":{},"encoded_bytes":{},"payload_bytes":{},"fallback_bytes":{},"stream":{}}})",
+            R"({{"slot":{},"width":{},"height":{},"dxgi_format":{},"levels":{},"first_mip":{},"mapped_tiles":{},"encoded_bytes":{},"payload_bytes":{},"fallback_bytes":{},"stream":{},"pin_reason":{}}})",
             t.slot, t.width, t.height, t.format, t.levels, t.first_mip, t.mapped_tiles, t.encoded_bytes, t.payload_bytes, t.fallback_bytes,
-            stream);
+            stream, t.pin == renderer::MaterialMipPin::None ? "null" : json_string(renderer::material_mip_pin_label(t.pin).id));
     }
     out << "],";
 

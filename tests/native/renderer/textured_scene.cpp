@@ -1043,8 +1043,10 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     EXPECT_GT(view.material_mips().pinned_bytes, 256U * 256U * 4U);
     auto const mixed = view.footprints().textures;
     ASSERT_EQ(mixed.size(), 2U);
-    for (auto const& texture : mixed)
+    for (auto const& texture : mixed) {
         EXPECT_EQ(texture.stream.has_value(), texture.encoded_bytes != shared_bytes) << texture.slot;
+        EXPECT_EQ(texture.pin, texture.encoded_bytes == shared_bytes ? MaterialMipPin::Binding : MaterialMipPin::None);
+    }
     // The independent metallic input must contribute its own footprint.
     // The 32-pixel receiver minifies the full charts. A 1/8-scale metallic
     // chart covers just 32 of 256 texels and needs mip zero.
@@ -1081,6 +1083,59 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     EXPECT_EQ(view.material_mips().resident_mip, 0U);
     EXPECT_EQ(view.material_mips().uploaded_bytes - cold, 256U * 256U + 128U * 128U);
     device.wait_idle();
+
+    // A pin belongs to one interpreted product, even through different
+    // samplers. A later alias cannot obscure a coverage dependency.
+    auto const pinned = [&](Renderer& reader, MaterialMipPin reason) {
+        reader.set_interactive_world(world, frame);
+        auto const stats = reader.material_mips();
+        ASSERT_EQ(stats.pinned, 1U);
+        ASSERT_EQ(stats.streamed, 0U);
+        EXPECT_EQ(stats.pin_counts.at(static_cast<unsigned>(reason)), 1U);
+        unsigned total = 0;
+        for (auto n : stats.pin_counts) {
+            total += n;
+        }
+        EXPECT_EQ(total, 1U);
+        auto const textures = reader.footprints().textures;
+        ASSERT_EQ(textures.size(), 1U);
+        EXPECT_FALSE(textures.front().stream);
+        EXPECT_EQ(textures.front().pin, reason);
+    };
+    auto mask = test::section(1);
+    mask.material.base_color_texture.image = image(168);
+    mask.material.alpha_cutoff = .5F;
+    mask.bounds = test::bounds(mask);
+    auto alias = test::section(2);
+    alias.material.base_color_texture.image = mask.material.base_color_texture.image;
+    alias.material.base_color_texture.sampling.mipmaps = assets::TextureMipFilter::None;
+    alias.bounds = test::bounds(alias);
+    world.sections = {mask, alias};
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::Coverage));
+    std::ranges::reverse(world.sections);
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::Coverage));
+    world.sections.pop_back();
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::BaseSampler));
+    auto& color = world.sections.front().material.base_color_texture;
+    color.generate_mips = false;
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::NoMipmaps));
+    color = mask.material.base_color_texture;
+    color.color_space = assets::TextureColorSpace::Linear;
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::LinearColor));
+    color = mask.material.base_color_texture;
+    color.max_dimension = 64;
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::CompleteTail));
+    Renderer peer(device, test::shader_assets(), resources);
+    peer.resize(width, height);
+    ASSERT_NO_FATAL_FAILURE(pinned(peer, MaterialMipPin::CompleteTail));
+    EXPECT_EQ(peer.material_mips().uploaded_bytes, 0U);
+    color.max_dimension = 0;
+    view.set_interactive_world(world, frame);
+    EXPECT_EQ(view.material_mips().streamed, 1U);
+    EXPECT_EQ(view.material_mips().pinned, 0U);
+    EXPECT_EQ(view.footprints().textures.at(0).pin, MaterialMipPin::None);
+    frame.material_mip_upload_kib = 0;
+    ASSERT_NO_FATAL_FAILURE(pinned(view, MaterialMipPin::ViewPolicy));
 }
 
 TEST(RendererTexturedSceneGpu, PartialChartRetainsVisibleNormalStripes) {

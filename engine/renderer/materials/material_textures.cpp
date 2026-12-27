@@ -18,7 +18,6 @@
 #include <cmath>
 #include <format>
 #include <limits>
-#include <unordered_set>
 #include <stdexcept>
 #include <utility>
 
@@ -162,6 +161,30 @@ RenderTextureKey texture_key(assets::TextureBinding const& binding, TextureColor
             .max_dimension = binding.max_dimension};
 }
 
+MaterialMipPin mip_pin(assets::SurfaceMaterial const& material, assets::TextureBinding const& binding, RenderTextureKey const& key) {
+    bool const color = &binding == &material.base_color_texture;
+    if (color && (!(material.alpha_cutoff <= 0.F) || material.alpha_blend)) {
+        return MaterialMipPin::Coverage;
+    }
+    if (!key.mipmaps) {
+        return MaterialMipPin::NoMipmaps;
+    }
+    if (binding.sampling.mipmaps == assets::TextureMipFilter::None) {
+        return MaterialMipPin::BaseSampler;
+    }
+    if (platform::is_hdr_image(binding.image->bytes())) {
+        return MaterialMipPin::Hdr;
+    }
+    if (color) {
+        return key.color_space == TextureColorSpace::SRgb ? MaterialMipPin::None : MaterialMipPin::LinearColor;
+    }
+    if (&binding == &material.normal_texture || &binding == &material.metallic_roughness_texture ||
+        &binding == &material.metallic_texture || &binding == &material.occlusion_texture) {
+        return key.color_space == TextureColorSpace::Linear ? MaterialMipPin::None : MaterialMipPin::SrgbData;
+    }
+    return MaterialMipPin::Binding;
+}
+
 RenderMaterialBindingKey binding_key(assets::TextureBinding const& binding, TextureColorSpace const fallback) {
     return {.texture = texture_key(binding, fallback),
             .texcoord = binding.texcoord,
@@ -267,8 +290,8 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     std::vector<Request> requests;
     Publication          publication;
     publication.streaming = streaming;
-    std::unordered_set<RenderTextureKey, RenderTextureKeyHash> pinned;
-    auto const add = [&](assets::TextureBinding const& binding, TextureColorSpace const color_space, bool const normal) {
+    auto const add = [&](assets::SurfaceMaterial const& material, assets::TextureBinding const& binding,
+                         TextureColorSpace const color_space, bool const normal) {
         if (binding.image == nullptr) {
             return;
         }
@@ -276,12 +299,15 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         if (key.compression == assets::TextureCompression::BC5 && (!normal || key.color_space != TextureColorSpace::Linear)) {
             throw std::invalid_argument("BC5 requires a linear normal-map binding.");
         }
-        if (auto& requested_slot = publication.slots[key]; requested_slot == 0U) {
+        auto const [position, inserted] = publication.slots.try_emplace(key);
+        auto&      pin = position->second.pin;
+        auto const reason = streaming ? mip_pin(material, binding, key) : MaterialMipPin::ViewPolicy;
+        pin = std::max(pin, reason);
+        if (inserted) {
             if (requests.size() == slot_count - 1U) {
                 auto const message = std::format("The bindless heap reserves {} material texture views per scene.", slot_count - 1U);
                 throw std::length_error(message);
             }
-            requested_slot = slot_count;
             requests.push_back({.image = binding.image, .key = key});
         }
     };
@@ -297,19 +323,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             if ((binding.compression == assets::TextureCompression::BC4 && &binding != &material.occlusion_texture) ||
                 (binding.compression == assets::TextureCompression::BC5MetallicRoughness && !metallic_roughness))
                 throw std::invalid_argument("Incompatible packed material channels.");
-            add(binding, space, normal);
-            if (streaming) {
-                // A single incompatible use pins this interpretation for all receivers.
-                auto const key = texture_key(binding, space);
-                bool const color = &binding == &material.base_color_texture && material.alpha_cutoff <= 0.F && !material.alpha_blend &&
-                                   key.color_space == TextureColorSpace::SRgb;
-                bool const data = (&binding == &material.normal_texture || &binding == &material.metallic_roughness_texture ||
-                                   &binding == &material.metallic_texture || &binding == &material.occlusion_texture) &&
-                                  key.color_space == TextureColorSpace::Linear && !platform::is_hdr_image(binding.image->bytes());
-                if ((!color && !data) || !key.mipmaps || binding.sampling.mipmaps == assets::TextureMipFilter::None) {
-                    pinned.insert(key);
-                }
-            }
+            add(material, binding, space, normal);
         });
     }
 
@@ -319,7 +333,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         if (old) {
             if (auto const match = publication.slots.find(old->key); match != publication.slots.end()) {
                 publication.entries[index] = old;
-                match->second = index;
+                match->second.index = index;
             }
         }
     }
@@ -332,14 +346,14 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     std::vector<Pending> pending;
     unsigned             free_slot = 1U;
     for (auto const& request : requests) {
-        auto& slot = publication.slots.at(request.key);
-        if (slot == slot_count) {
+        auto& [slot, pin] = publication.slots.at(request.key);
+        if (slot == 0U) {
             while (publication.entries[free_slot]) {
                 ++free_slot;
             }
             slot = free_slot++;
         }
-        bool const stream = streaming && !pinned.contains(request.key);
+        bool const stream = pin == MaterialMipPin::None;
         if (stream) {
             if (auto shared = resources_.find_stream(request.key)) {
                 auto const old = current_.streams.find(slot);
@@ -357,6 +371,9 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             bool const full_only = request.key.compression != assets::TextureCompression::None &&
                                    ((desc.Width / 2) % 4 || (desc.Height / 2) % 4 || desc.Width < 8 || desc.Height < 8);
             if (!stream || full_only || (desc.Width <= coarse_material_extent && desc.Height <= coarse_material_extent)) {
+                if (stream) {
+                    pin = MaterialMipPin::CompleteTail;
+                }
                 publication.entries[slot] = std::move(shared);
                 continue;
             }
@@ -420,6 +437,9 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             auto const first = coarse_material_mip(product);
             // A complete suffix needs neither demand tracking nor a retained CPU product.
             upload.stream = first != 0;
+            if (!upload.stream) {
+                publication.slots.at(upload.request.key).pin = MaterialMipPin::CompleteTail;
+            }
             auto&      levels = suffixes.emplace_back(product.mips.begin() + first, product.mips.end());
             auto const offset = levels.front().offset;
             for (auto& level : levels) {
@@ -475,7 +495,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             auto const [position, inserted] =
                 publication.bindings.try_emplace(key, static_cast<std::uint32_t>(publication.gpu_bindings.size()));
             if (!publication.streams.empty()) {
-                auto const slot = publication.slots.at(key.texture);
+                auto const slot = publication.slots.at(key.texture).index;
                 if (publication.streams.contains(slot))
                     publication.footprints.push_back(
                         {static_cast<unsigned>(&instance - instances.data()), slot, position->second, binding.transform.scale});
@@ -488,7 +508,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             // Translation and positive axis scaling change the footprint
             // while preserving tangent directions and handedness.
             bool const changes_frame = key.transform.rotation != 0.F || key.transform.scale[0] <= 0.F || key.transform.scale[1] <= 0.F;
-            GpuTextureBinding gpu{.texture = publication.slots.at(key.texture),
+            GpuTextureBinding gpu{.texture = publication.slots.at(key.texture).index,
                                   .sampler = key.sampler,
                                   .flags = (binding.texcoord == 1U ? 1U : 0U) |
                                            (binding.compression == assets::TextureCompression::BC5 ? 2U : 0U) | (changes_frame ? 4U : 0U),
@@ -578,6 +598,7 @@ void MaterialTextures::publish(Publication publication) {
         mip_stats_.mapped_tiles = mip_stats_.pressure_reduced = 0;
     }
     mip_stats_.pinned = mip_stats_.requests = mip_stats_.shared = mip_stats_.pending = mip_stats_.deferred = 0;
+    mip_stats_.pin_counts = {};
     mip_stats_.chart_builds = mip_stats_.chart_cache_hits = 0;
     mip_stats_.chart_vertices = 0;
     mip_stats_.chart_build_ms = 0;
@@ -594,6 +615,7 @@ void MaterialTextures::publish(Publication publication) {
         auto const stream = publication.streams.find(slot);
         if (stream == publication.streams.end()) {
             ++mip_stats_.pinned;
+            ++mip_stats_.pin_counts[static_cast<unsigned>(publication.slots.at(entry->key).pin)];
             mip_stats_.pinned_bytes += entry->payload_bytes;
         } else {
             mip_stats_.cpu_chain_bytes += stream->second.stream->product.bytes.size();
@@ -625,7 +647,7 @@ std::vector<MaterialTextures::TextureFootprint> MaterialTextures::footprints() c
         }
         result.push_back({slot, static_cast<unsigned>(desc.Width), desc.Height, static_cast<unsigned>(tex.srv_format), tex.mip_levels,
                           tex.first_mip, tex.mapped_tiles, entry->source ? entry->source->bytes().size() : 0, entry->payload_bytes,
-                          fallback, stream});
+                          fallback, stream, current_.slots.at(entry->key).pin});
     }
     return result;
 }

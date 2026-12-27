@@ -2,9 +2,27 @@
 
 #include "engine/graphics/memory/gpu_memory.h"
 
+#include <array>
 #include <cstdint>
 
 namespace tajs::renderer {
+// A projected publication reports one reason per distinct product. For
+// aliases prefer the last applicable reason in this list, independently
+// of the order in which the contributing bindings were discovered.
+enum class MaterialMipPin : std::uint8_t {
+    None,
+    ViewPolicy,
+    CompleteTail,
+    Binding,
+    LinearColor,
+    SrgbData,
+    Hdr,
+    BaseSampler,
+    NoMipmaps,
+    Coverage,
+    Count
+};
+
 // Bytes are tight payloads, excluding D3D12 alignment. Source and product
 // account for whole encoded inputs and prepared chains, even on a DDC hit.
 // Transfer counters and stale completions accumulate for this view's lifetime.
@@ -12,7 +30,8 @@ namespace tajs::renderer {
 // several views and must not be summed to estimate device allocation.
 struct MaterialMipStats {
     unsigned streamed = 0, pinned = 0, requests = 0, shared = 0, pending = 0, deferred = 0;
-    unsigned stale = 0;
+    std::array<unsigned, static_cast<unsigned>(MaterialMipPin::Count)> pin_counts{};
+    unsigned                                                           stale = 0;
     // CPU work partitioning immutable meshes into UV islands this prepare.
     // A hit is one placement reusing a partition. Count each referenced
     // vertex once per build. Projection and transfers are outside the timer.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/renderer/materials/material_mip_stats.h"
 
 #include <optional>
 #include <string>
@@ -30,6 +31,11 @@ struct MaterialMipPolicy {
     std::optional<Stage> full_chain_reader{};
 };
 [[nodiscard]] MaterialMipPolicy material_mip_policy(FramePlan const& plan);
+struct MaterialMipPinLabel {
+    std::string_view  id;
+    std::wstring_view label;
+};
+[[nodiscard]] MaterialMipPinLabel material_mip_pin_label(MaterialMipPin pin);
 [[nodiscard]] FrameSettingsReport settings_report(FramePlan const& plan);
 [[nodiscard]] ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view key);
 [[nodiscard]] std::wstring_view effective_method_label(FramePlan const& plan, std::string_view key);
