@@ -1305,10 +1305,21 @@ algorithm.
 Check `exposure.provider_fallbacks`, `fallback_reasons` and `denied_resources`
 even when both arms match. The cooking count includes the draw that
 publishes the final result. `first_differences.stages` distinguishes cached,
-inactive and executed stages. `material_footprint_requests` counts camera
+inactive and executed stages. Check nominal `mesh_lod` and `page_levels`
+against `geometry_updates`, `geometry_submissions` and `shadow_work`.
+Only separate instrumented runs supply `geometry_intervals` for pipeline
+statistics. `material_footprint_requests` counts camera
 requests before merging. Compare `material_mips` for residency and pressure,
 and `material_transfers` for upload, copy, reuse and stale work since the
 preceding draw. With no warmup the first transfer delta is unknown.
+
+Use `coarser_mip_frames` for draws with at least one product behind the
+view's request. Each of the finest mip ranges aggregates across products.
+For individual slots inspect the Scene's `texture_payloads` at the endpoint.
+`first_mip` is a resource offset. A newly allocated coarse suffix can start
+at zero. Its `stream` record names the requested, admitted and bound base
+in product mip indices. A pinned product has no stream. Use a known texel
+pattern or a sampling diagnostic to determine which levels a pixel read.
 
 For hitches during page changes, inspect `material_charts`. It separates
 warmups, measured poses with a geometry publication and other measured

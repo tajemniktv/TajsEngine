@@ -329,7 +329,14 @@ class MotionBenchmarkTests(unittest.TestCase):
         self.assertEqual(dense["page_routing"], "none")
         self.assertEqual((dense["dense_frames"], dense["pinned_frames"], dense["streamed_frames"]), (2, 2, 0))
         self.assertIsNone(dense["finest_resident_mip_range"])
+        self.assertIsNone(dense["finest_admitted_mip_range"])
+        self.assertIsNone(dense["coarser_mip_frames"])
+        self.captures[1]["material_mips"]["coarser_than_requested"] = 1
+        with self.assertRaisesRegex(ValueError, "Too many coarse products at pose 1"):
+            exposure()
+        del self.captures[1]["material_mips"]["coarser_than_requested"]
         self.assertEqual(dense["missing"]["geometry_provider"], 1)
+        self.assertEqual(dense["missing"]["page_levels"], 1)
         self.assertEqual(dense["missing"]["mip_policy"], 1)
         sample = self.captures[2]["route_sample"]["geometry_sections"]
         sample["recovered"] = 3
@@ -405,19 +412,23 @@ class MotionBenchmarkTests(unittest.TestCase):
                     sample["geometry_sections"].update(dense=0, recovered=int(i == 0), admission=0)
                     sample.update(geometry_demand=dict(provider="virtualized" if enabled else "fixed_pages",
                                   camera="projected_error", shadows="exact_source", rays="inactive"),
+                                  mesh_lod=dict(rendered_triangles=112, coarsened_sections=0),
                                   geometry_updates=dict(publications=0, repacks=0, upload_bytes=0, gpu_copy_bytes=0, peak_overlap_bytes=0),
                                   detail_pages=dict(pending_sources=0, partial_pages=0, degraded=0, pages=1, requested=1,
                                                     admitted=1, resident=1, over_budget=0, unmet_pages=0, fully_resident=True,
                                                     feedback_overflow=False, backing_denied=0, row_denied=0, device_denied=0,
                                                     recovery_growth_bytes=0),
-                                  detailed_gpu=False, geometry_submissions={}, pixel_samples=1, ray_instrumented=False, ray_queries=None)
+                                  detailed_gpu=False, geometry_submissions={}, geometry_intervals=[],
+                                  pixel_samples=1, ray_instrumented=False, ray_queries=None)
                     frame.update(transport=dict(effective="composable", reference_override=False),
+                                 mesh_residency=dict(levels=[1, 0, 0]), shadow_work=dict(draw_regions=0, requests=[]),
                                  frame_generation_inputs=dict(effective=False), artifacts={}, linear_product=None,
                                  effective_settings=dict(gpu_geometry=enabled, primary_material_sampling="raster_gradients"),
                                  material_mips=dict(mip_policy="projected", full_chain_reader=None,
                                                     streamed=1, pinned=2, resident_bytes=100, pending_bytes=0, effective_kib=64,
                                                     requested_bytes=100, requests=1, deferred=0, pressure_reduced=0,
-                                                    requested_mip=0, merged_mip=0, resident_mip=2-i, pending=0, gpu_budget_blocked=0,
+                                                    requested_mip=0, merged_mip=0, admitted_mip=0, resident_mip=2-i,
+                                                    coarser_than_requested=int(i < 2), pending=0, gpu_budget_blocked=0,
                                                     gpu_admission_blocked=0, uploaded_bytes=100*i + 10*enabled, copied_bytes=0,
                                                     reused_bytes=0, stale=0, memory_pressure=False),
                                  upscaling=dict(render_size=[1, 1], display_size=[1, 1], provider=""),
@@ -435,12 +446,19 @@ class MotionBenchmarkTests(unittest.TestCase):
                         transient["route_sample"]["geometry_demand"]["rays"] = "exact_source"
                         transient["route_sample"]["detail_pages"]["pending_sources"] = 1
                         transient["material_mips"].update(mip_policy="ray_shading", full_chain_reader="probes",
-                                                          streamed=0, effective_kib=0)
+                                                          streamed=0, effective_kib=0, coarser_than_requested=0)
                         transient["material_mips"]["uploaded_bytes"] += 5
                         transient["providers"]["visibility"]["effective"] = "ray_traced_shadows"
                     if pair == 4:
                         frames[0]["route_sample"]["detail_pages"]["pending_sources"] = 2
                         frames[1]["stages"]["shadow"].update(cached=False, executed=True, milliseconds=1)
+                        # The same page counts can hide another nominal cut,
+                        # a new draw and a shadow update.
+                        frames[1]["route_sample"]["mesh_lod"] = dict(rendered_triangles=84, coarsened_sections=1)
+                        frames[1]["route_sample"]["geometry_submissions"] = dict(shadow=dict(direct=3, gpu_commands=None))
+                        frames[1]["route_sample"]["geometry_updates"]["publications"] = 1
+                        frames[1].update(ray_atlas_update=dict(action="reuse"), ray_pose_atlas_update=dict(action="none"))
+                        frames[1]["shadow_work"] = dict(draw_regions=2, requests=[])
                     if pair == 6:
                         frames[1]["route_sample"]["geometry_sections"]["admission"] = 1
                         frames[1]["route_sample"]["detail_pages"].update(device_denied=1, feedback_overflow=True,
@@ -465,6 +483,8 @@ class MotionBenchmarkTests(unittest.TestCase):
             self.assertEqual(matched["comparison"]["scope"], "matched_reported_controls")
             self.assertEqual(matched["candidate"]["exposure"]["recovered_frames"], 0)
             self.assertEqual(matched["candidate"]["exposure"]["finest_resident_mip_range"], [0, 1])
+            self.assertEqual(matched["candidate"]["exposure"]["finest_admitted_mip_range"], [0, 0])
+            self.assertEqual(matched["candidate"]["exposure"]["coarser_mip_frames"], 1)
             self.assertEqual(matched["candidate"]["exposure"]["denied_resources"], {"secondary": 2})
             self.assertEqual(matched["candidate"]["exposure"]["fallback_reasons"], {"unsupported_media": 2})
             self.assertEqual(matched["candidate"]["configuration_trace"][0]["configuration"]["fallback_reasons"], ["warmup"])
@@ -485,6 +505,11 @@ class MotionBenchmarkTests(unittest.TestCase):
             self.assertIn("candidate had pending geometry cooks", transition["comparison"]["reasons"])
             self.assertEqual(transition["comparison"]["first_differences"]["stages"],
                              {"pose": 1, "control": {"shadow": "cached"}, "candidate": {"shadow": "executed"}})
+            work = transition["comparison"]["first_differences"]
+            self.assertEqual(work["mesh_lod"]["candidate"]["rendered_triangles"], 84)
+            self.assertEqual(work["geometry_submissions"]["candidate"]["shadow"]["direct"], 3)
+            self.assertEqual(work["geometry_updates"]["candidate"], {"publications": 1})
+            self.assertEqual(work["shadow_work"]["candidate"], {"draw_regions": 2})
             self.assertEqual(fallback["comparison"]["first_differences"], {})
             self.assertEqual(fallback["comparison"]["scope"], "configuration")
             self.assertEqual(fallback["candidate"]["exposure"]["provider_fallbacks"],

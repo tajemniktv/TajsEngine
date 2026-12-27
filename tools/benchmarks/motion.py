@@ -409,11 +409,14 @@ def geometry_observations(captures, warmups):
         pages.update({key: flag(detail, key) for key in ("fully_resident", "feedback_overflow")})
         material = {key: count(mips, key) for key in ("effective_kib", "streamed", "pinned", "pending", "resident_bytes",
                                                      "requested_bytes", "deferred", "pressure_reduced", "pending_bytes",
-                                                     "gpu_budget_blocked", "gpu_admission_blocked")}
+                                                     "gpu_budget_blocked", "gpu_admission_blocked", "coarser_than_requested")}
         material["memory_pressure"] = flag(mips, "memory_pressure")
+        if (material["coarser_than_requested"] is not None and material["streamed"] is not None
+                and material["coarser_than_requested"] > material["streamed"]):
+            raise ValueError(f"Too many coarse products at pose {pose_index}.")
         # With no stream, zeroed level fields do not establish any sampled mip.
         if material["streamed"]:
-            material.update({key: count(mips, key) for key in ("requested_mip", "merged_mip", "resident_mip")})
+            material.update({key: count(mips, key) for key in ("requested_mip", "merged_mip", "admitted_mip", "resident_mip")})
         # These counters include publication. Pose zero has no prior sample to subtract.
         previous = captures[pose_index - 1]["material_mips"] if pose_index else {}
         transfers = {}
@@ -430,6 +433,13 @@ def geometry_observations(captures, warmups):
             "shadows": demand.get("shadows"), "rays": demand.get("rays"), "geometry_sections": routing,
             "detail_pages": pages, "material_mips": material, "material_transfers": transfers,
             "material_footprint_requests": count(mips, "requests"), "stages": stages,
+            # Selection, submission and optional pipeline statistics are
+            # different observations. Never infer a GPU draw from a page.
+            "mesh_lod": sample.get("mesh_lod"), "page_levels": frame.get("mesh_residency", {}).get("levels"),
+            "geometry_updates": sample.get("geometry_updates"),
+            "geometry_submissions": sample.get("geometry_submissions"),
+            "geometry_intervals": sample.get("geometry_intervals"),
+            "shadow_work": {k: v for k, v in frame["shadow_work"].items() if k != "requests"} if frame.get("shadow_work") else None,
             "material_sampling_policy": {**(effective.get("material_sampling_policy") or {}),
                                          "mip_policy": mips.get("mip_policy"), "full_chain_reader": mips.get("full_chain_reader")},
             "primary_material_sampling": effective.get("primary_material_sampling"),
@@ -468,7 +478,9 @@ def geometry_exposure(observations, cooking):
               "dense_frames": active("geometry_sections", "dense"), "streamed_frames": active("material_mips", "streamed"),
               "pinned_frames": active("material_mips", "pinned"), "pending_mip_frames": active("material_mips", "pending"),
               "cooking_frames": cooking["measured_pending_frames"] + finished, "deferred_mip_frames": active("material_mips", "deferred"),
-              "finest_requested_mip_range": levels("requested_mip"), "finest_resident_mip_range": levels("resident_mip"),
+              "coarser_mip_frames": active("material_mips", "coarser_than_requested"),
+              "finest_requested_mip_range": levels("requested_mip"), "finest_admitted_mip_range": levels("admitted_mip"),
+              "finest_resident_mip_range": levels("resident_mip"),
               "geometry_demand": [], "mip_policy": [], "full_chain_readers": [], "missing": {}}
     for key in ("fallback_reasons", "denied_resources"):
         result[key] = dict(Counter(reason for row in observations for reason in row[key]))
@@ -492,8 +504,10 @@ def geometry_exposure(observations, cooking):
         for key, value in fields.items():
             if not value:
                 result["missing"].setdefault(key, row["pose"])
-        if row["material_footprint_requests"] is None:
-            result["missing"].setdefault("material_footprint_requests", row["pose"])
+        for key in ("material_footprint_requests", "mesh_lod", "page_levels", "geometry_updates",
+                    "geometry_submissions", "geometry_intervals", "shadow_work"):
+            if row[key] is None:
+                result["missing"].setdefault(key, row["pose"])
         for group in ("geometry_sections", "detail_pages", "material_mips", "material_transfers"):
             for key, value in row[group].items():
                 if value is None:
