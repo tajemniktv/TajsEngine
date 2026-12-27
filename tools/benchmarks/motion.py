@@ -381,6 +381,9 @@ def geometry_settings(control, enabled):
     return settings
 
 
+RAY_COUNTS = ("ray_queries", "ray_any_hit_queries", "ray_blockers")
+
+
 def geometry_observations(captures, warmups):
     """Keep enough evidence to compare the same measured pose across both processes."""
     for pose_index, frame in enumerate(captures[warmups:], warmups):
@@ -439,7 +442,12 @@ def geometry_observations(captures, warmups):
             "geometry_updates": sample.get("geometry_updates"),
             "geometry_submissions": sample.get("geometry_submissions"),
             "geometry_intervals": sample.get("geometry_intervals"),
-            "shadow_work": {k: v for k, v in frame["shadow_work"].items() if k != "requests"} if frame.get("shadow_work") else None,
+            "ray_instrumented": flag(sample, "ray_instrumented"), "ray_counter_stage": sample.get("ray_counter_stage"),
+            **{key: count(sample, key) for key in RAY_COUNTS},
+            # Equal map counts can hide different missing lights, faces or page masks.
+            "shadow_work": frame.get("shadow_work"),
+            "shadow_lights": {key: flag(frame.get("capabilities", {}), key)
+                              for key in ("has_shadow_casting_sun", "has_local_shadow_lights")},
             "material_sampling_policy": {**(effective.get("material_sampling_policy") or {}),
                                          "mip_policy": mips.get("mip_policy"), "full_chain_reader": mips.get("full_chain_reader")},
             "primary_material_sampling": effective.get("primary_material_sampling"),
@@ -448,8 +456,8 @@ def geometry_observations(captures, warmups):
         }
 
 
-def geometry_exposure(observations, cooking):
-    """Count publication routes, not GPU invocations, winning pixels or per-texture samples."""
+def geometry_exposure(observations, cooking, instrumentation="timing"):
+    """Keep publication routes separate from instrumented pipeline and depth counts."""
     def active(group, *keys):
         if any(row[group][key] is None for row in observations for key in keys):
             return None
@@ -482,6 +490,31 @@ def geometry_exposure(observations, cooking):
               "finest_requested_mip_range": levels("requested_mip"), "finest_admitted_mip_range": levels("admitted_mip"),
               "finest_resident_mip_range": levels("resident_mip"),
               "geometry_demand": [], "mip_policy": [], "full_chain_readers": [], "missing": {}}
+    result["shadow_stages"] = {
+        name: dict(Counter(row["stages"].get(name, "unknown") for row in observations))
+        for name in ("visibility", "shadow", "local_shadows", "local_shadow_mask")
+    }
+    result["sun_frames"] = active("shadow_lights", "has_shadow_casting_sun")
+    result["local_shadow_light_frames"] = active("shadow_lights", "has_local_shadow_lights")
+    if instrumentation == "geometry":
+        counters = result["geometry_counters"] = {}
+        for row in observations:
+            measured = set()
+            for record in row["geometry_intervals"] or []:
+                stage = record["stage"]
+                if row["stages"].get(stage) != "executed":
+                    raise ValueError(f"Geometry interval for inactive {stage} at pose {row['pose']}.")
+                totals = counters.setdefault(stage, dict(intervals=0, frames=0, primitives=0, passing_samples=0))
+                totals["intervals"] += 1
+                totals["frames"] += stage not in measured
+                measured.add(stage)
+                for key in ("primitives", "passing_samples"):
+                    value = record[key]
+                    if type(value) is not int or value < 0:
+                        raise ValueError(f"Invalid {stage} {key} at pose {row['pose']}.")
+                    totals[key] += value
+            if row["providers"].get("primary", {}).get("effective") == "raster" and "depth_prepass" not in measured:
+                result["missing"].setdefault("geometry_intervals.depth_prepass", row["pose"])
     for key in ("fallback_reasons", "denied_resources"):
         result[key] = dict(Counter(reason for row in observations for reason in row[key]))
     fallbacks = {}
@@ -508,7 +541,7 @@ def geometry_exposure(observations, cooking):
                     "geometry_submissions", "geometry_intervals", "shadow_work"):
             if row[key] is None:
                 result["missing"].setdefault(key, row["pose"])
-        for group in ("geometry_sections", "detail_pages", "material_mips", "material_transfers"):
+        for group in ("geometry_sections", "detail_pages", "material_mips", "material_transfers", "shadow_lights"):
             for key, value in row[group].items():
                 if value is None:
                     result["missing"].setdefault(f"{group}.{key}", row["pose"])
@@ -525,6 +558,10 @@ def geometry_comparison(pair, observations, control):
         exposure = pair[role]["exposure"]
         if exposure["missing"]:
             reasons.append(f"{role} has incomplete observations")
+        counters = exposure.get("geometry_counters", {})
+        if "depth_prepass" in counters and not any(counters.get(stage, {}).get("passing_samples")
+                                                   for stage in ("depth_prepass", "occlusion_culling")):
+            reasons.append(f"{role} had no passing camera depth samples")
         if (role == "candidate" or control == "paged") and exposure["page_routing"] != "throughout":
             reasons.append(f"{role} page routing is {exposure['page_routing']}")
         if exposure["recovered_frames"]:
@@ -573,19 +610,31 @@ def paired_geometry(args, directory, name, project, relative_scene):
             folder.mkdir()
             run = measure_route(args, folder, name, project, relative_scene, asset_cache=cache,
                                 pair_observations=observations[role])
-            identity = {key: run[key] for key in ("assets_sha256", "route_sha256", "scene_manifest", "adapter_luid")}
+            identity = {key: run[key] for key in ("assets_sha256", "route_sha256", "scene_manifest", "adapter_luid", "fixed_camera")}
             identity["settings"] = {k: v for k, v in run["project_render_settings"].items() if k not in changes}
+            if args.instrumentation == "rays":
+                identity["ray_counter_stage"] = run["throughput"]["ray_counter_stage"]
             if baseline is None:
                 baseline = identity
-            if identity != baseline or any(run["project_render_settings"][k] != v for k, v in changes.items()):
-                raise ValueError(f"{folder} differs outside the selected geometry provider")
+            for key, value in identity.items():
+                if value != baseline[key]:
+                    raise ValueError(f"{folder} differs outside the selected geometry provider ({key})")
+            if any(run["project_render_settings"][k] != v for k, v in changes.items()):
+                raise ValueError(f"{folder} did not retain the requested geometry settings")
             if run["effective_gpu_geometry"] != [enabled]:
                 raise ValueError(f"{folder} did not retain the selected GPU geometry setting throughout measurement")
-            run["exposure"] = geometry_exposure(observations[role], run["geometry_cooking"])
+            run["exposure"] = geometry_exposure(observations[role], run["geometry_cooking"], args.instrumentation)
+            run["instrumentation"] = args.instrumentation
             pair[role] = run
             (folder / "summary.json").write_text(json.dumps(run, indent=2, allow_nan=False), encoding="utf-8")
-            print(f"{folder.name} GPU p99 {run['gpu_ms']['p99']:.3f} ms, draw p99 {run['draw_wait_ms']['p99']:.3f} ms, "
-                  f"page routing {run['exposure']['page_routing']}, mip policy {run['exposure']['mip_policy']}", flush=True)
+            if args.instrumentation == "geometry":
+                work = f"geometry counters {run['exposure']['geometry_counters']}"
+            elif args.instrumentation == "rays":
+                work = f"{run['throughput']['ray_counter_stage']} ray queries {run['throughput']['ray_queries']}"
+            else:
+                work = f"GPU p99 {run['gpu_ms']['p99']:.3f} ms, draw p99 {run['draw_wait_ms']['p99']:.3f} ms"
+            print(f"{folder.name} {work}, page routing {run['exposure']['page_routing']}, "
+                  f"mip policy {run['exposure']['mip_policy']}", flush=True)
         comparison = geometry_comparison(pair, observations, args.geometry_control)
         pair["comparison"] = comparison
         if comparison["scope"] == "configuration":
@@ -598,6 +647,9 @@ def paired_geometry(args, directory, name, project, relative_scene):
         pairs.append(pair)
     if asset_digest(project.parent) != baseline["assets_sha256"]:
         raise ValueError("Geometry assets changed during paired runs")
+    if args.instrumentation != "timing":
+        return {"control_method": args.geometry_control, "pairs": pairs, "diagnostic_only": True,
+                "timing_scope": "Diagnostic counters only. Instrumented draws are excluded from paired timing statistics."}
     return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs),
             "timing_scope": "Whole-route deltas only. Page counts describe routed sections. Mip ranges describe stream demand "
                             "and residency. Matching reported controls cannot establish identical work or image quality."}
@@ -718,6 +770,7 @@ def verify_route_products(frames):
     product = "raw_path_radiance" if endpoint["transport"]["effective"] == "path" else "composited_scene_radiance"
     if not endpoint["artifacts"]["linear"] or not endpoint["artifacts"]["display"] or endpoint["linear_product"] != product:
         raise ValueError(f"Expected display and {product} endpoint artifacts.")
+    return lens
 
 
 def configuration_trace(captures):
@@ -744,19 +797,42 @@ def transport_rates(frames, instrumentation):
     if any(type(n) is not int or n < 0 or (f["transport"]["effective"] == "path" and n == 0)
            for f, n in zip(frames, counts, strict=True)):
         raise ValueError("Invalid pixel sample count for the active transport.")
-    recorded = [s["ray_instrumented"] for s in samples]
-    if instrumentation in ("timing", "geometry") and any(recorded):
-        raise ValueError("Unexpected ray instrumentation.")
-    queries = [s["ray_queries"] for s in samples]
-    if any(q is not None and (not active or type(q) is not int or q < 0) for active, q in zip(recorded, queries, strict=True)):
-        raise ValueError("Invalid ray query count or inactive counter.")
-    valid = all(recorded) and all(q is not None for q in queries)
+    # A submission owns a single counter buffer. Changing its owner mid-route
+    # invalidates a rate even when the total happens to stay the same.
+    owners = set()
+    totals = dict.fromkeys(RAY_COUNTS, 0)
+    complete = True
+    for index, (frame, sample) in enumerate(zip(frames, samples, strict=True)):
+        stage = sample.get("ray_counter_stage")
+        active = sample["ray_instrumented"]
+        values = [sample.get(key) for key in RAY_COUNTS]
+        if type(active) is not bool or not active and (stage is not None or any(v is not None for v in values)):
+            raise ValueError(f"Invalid ray instrumentation at measured frame {index}.")
+        if not active:
+            complete = False
+            continue
+        if instrumentation in ("timing", "geometry"):
+            raise ValueError("Unexpected ray instrumentation.")
+        if (stage not in ("reference", "reflections", "ao", "visibility")
+                or not frame["stages"].get(stage, {}).get("executed")
+                or (stage == "reference") != (frame["transport"]["effective"] == "path")):
+            raise ValueError(f"Missing or invalid ray counter stage at measured frame {index}.")
+        owners.add(stage)
+        if all(v is None for v in values):
+            complete = False
+            continue
+        if any(type(v) is not int or v < 0 for v in values) or not values[0] >= values[1] >= values[2]:
+            raise ValueError(f"Invalid ray query or blocker count at measured frame {index}.")
+        for key, value in zip(RAY_COUNTS, values, strict=True):
+            totals[key] += value
+    valid = complete and len(owners) == 1
     if instrumentation == "rays" and not valid:
-        raise ValueError("Missing or overflowed ray counters.")
+        raise ValueError("Missing, overflowed or mixed-stage ray counters.")
     return {"scope": "sum of scene GPU intervals", "gpu_ms": elapsed,
             "pixel_samples": sum(counts), "msamples_per_second": sum(counts) / (1000 * elapsed),
-            "ray_instrumented": any(recorded), "ray_queries": sum(queries) if valid else None,
-            "rays_per_second": sum(queries) * 1000 / elapsed if valid else None}
+            "ray_instrumented": bool(owners), "ray_counter_stage": next(iter(owners)) if len(owners) == 1 else None,
+            **(totals if valid else dict.fromkeys(RAY_COUNTS)),
+            "rays_per_second": totals["ray_queries"] * 1000 / elapsed if valid else None}
 
 
 def atlas_metrics(captures, warmups):
@@ -824,7 +900,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
     if pair_observations is not None:
         pair_observations.extend(geometry_observations(report["captures"], args.warmups))
-    verify_route_products(report["captures"])
+    summary["fixed_camera"] = verify_route_products(report["captures"])
     build = record["build"]
     if not build["commit"] or not build["configuration"]:
         raise ValueError("Motion benchmarks require a binary built with source identity.")
@@ -845,13 +921,13 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     summary["page_quality"] = page_quality_metrics(report["captures"], args.warmups)
     summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
     summary["material_charts"] = chart_metrics(report["captures"], args.warmups)
-    if args.instrumentation == "timing":
+    if args.instrumentation in ("timing", "rays"):
         for frame in report["captures"]:
             sample = frame["route_sample"]
             if sample["detailed_gpu"] or sample.get("geometry_intervals") or any(
                     stage["gpu_commands"] is not None for stage in sample["geometry_submissions"].values()):
-                raise ValueError("Unexpected GPU instrumentation during timing run.")
-    if args.instrumentation == "geometry" and not summary["geometry_intervals"]:
+                raise ValueError(f"Unexpected GPU instrumentation during {args.instrumentation} run.")
+    if args.instrumentation == "geometry" and not summary["geometry_intervals"] and pair_observations is None:
         raise ValueError("No pipeline statistics were recorded for the measured route.")
     summary["scene_manifest"] = manifest
     if name in GEOMETRY or fixed_poses is not None:
@@ -956,8 +1032,8 @@ def main():
         parser.error("--geometry-control requires --geometry-pairs.")
     if args.geometry_pairs:
         args.geometry_control = args.geometry_control or "paged"
-        if args.geometry_pairs < 1 or args.route not in GEOMETRY or args.compare or args.instrumentation != "timing":
-            parser.error("Use positive --geometry-pairs with an imported route, --instrumentation timing and no --compare.")
+        if args.geometry_pairs < 1 or args.route not in GEOMETRY or args.compare or args.instrumentation == "project":
+            parser.error("Use positive --geometry-pairs with an imported route, timing, geometry or rays instrumentation and no --compare.")
         controlled = geometry_settings(args.geometry_control, True)
         if any(key in controlled for key, _ in args.setting or []):
             parser.error(f"--geometry-pairs controls {', '.join(controlled)}.")
@@ -1018,10 +1094,11 @@ def main():
                 report["limits"] = json.loads(args.limits.read_text(encoding="utf-8"))
                 check_limits(result, report["limits"])
             if args.geometry_pairs:
-                for key in ("gpu_ms.p99", "draw_wait_ms.p99"):
-                    metric = result["statistics"][key]
-                    print(f"{name} {key} median paired delta {metric['median_delta']:.3f} ms "
-                          f"({metric['improved_pairs']}/{args.geometry_pairs} lower candidate times)")
+                if args.instrumentation == "timing":
+                    for key in ("gpu_ms.p99", "draw_wait_ms.p99"):
+                        metric = result["statistics"][key]
+                        print(f"{name} {key} median paired delta {metric['median_delta']:.3f} ms "
+                              f"({metric['improved_pairs']}/{args.geometry_pairs} lower candidate times)")
                 print(result["timing_scope"])
                 continue
             gpu = result["gpu_ms"]

@@ -415,9 +415,13 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   The viewport sample readout identifies the mode of the completed frame.
 
   Enable ray counters for a separate draw to check work. The counted pass is
-  Path integration, ray reflections or ray AO, in that priority order. To count
-  AO with ray reflections enabled, isolate the Occlusion output. Counters use
-  the general traversal shader even with compressed mesh data. A compressed
+  Path integration, ray reflections, ray AO or directional ray visibility,
+  in that priority order. To count AO with ray reflections enabled, isolate
+  the Occlusion output. For directional visibility use a raster camera and
+  a shadow-casting sun. Disable the higher priority readers and the single
+  receiver diagnostic. Local lights and view layers issue separate queries
+  outside this count. Counters use the general traversal shader even with
+  compressed mesh data. A compressed
   group tests two sets of four child bounds. Direction-reordered groups count
   first choices that differ from ascending physical slot order. Any-hit
   blockers count queries that accepted a blocker, including the last candidate.
@@ -1290,6 +1294,17 @@ before interpreting the median. Use `--geometry-control source` to compare
 against unsimplified indexed meshes with paging and cluster draws off.
 The default paired control retains conventional paging. Use ordinary single
 runs for `--compare`.
+
+To confirm the work, keep `--geometry-pairs`, the control, camera and render
+settings unchanged. Replay one pair with `--instrumentation geometry` and
+another with `--instrumentation rays` when a supported reader is active.
+These diagnostic pairs omit timing deltas. Inspect `exposure.geometry_counters`
+for depth samples and primitives, including recovered depth. Check
+`throughput.ray_counter_stage` before using query counts. A ray run requires
+one executed counter owner across measured frames and arms. For a fixed sun,
+require `visibility` with positive `ray_any_hit_queries`. Projecting a receiver
+can add nearest queries and retries. `ray_blockers` counts accepted blockers
+per attempt. Count fields are null on missing or overflowed readback.
 
 Each arm's `exposure` in `motion.json` reports measured frames with routed
 pages, exact recovery, streaming, pins and pending uploads. Check
