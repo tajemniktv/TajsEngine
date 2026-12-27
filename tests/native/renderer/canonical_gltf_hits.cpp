@@ -5,6 +5,7 @@
 #include "tests/support/render_fixture.h"
 #include "engine/assets/canonical_mesh.h"
 #include "engine/renderer/geometry/render_resources.h"
+#include "engine/scene/geometry_fixture.h"
 
 #include <array>
 #include <cmath>
@@ -146,27 +147,91 @@ void check_paint(Renderer& view, scene::RenderWorldSnapshot const& world, test::
             }
         }
     }
+}
 
+void check_paint_shadows(Renderer& view, scene::Camera const& camera, test::PrimaryCase provider, unsigned hole, FrameOptions frame) {
     // In 1/32 m units the point light is (69,0,-30). Projecting the
     // two front probes onto z=40 gives (69,-35) and (20,42), both
     // directly visible outside the chart's [-32,32] vertical range.
     for (auto method : {Technique::Hard, Technique::RayTraced}) {
         SCOPED_TRACE(static_cast<int>(method));
-        FrameOptions frame{.technique = method, .ambient_occlusion = false};
+        frame.technique = method;
+        frame.ambient_occlusion = false;
         provider.apply(frame);
         frame.debug_light = 1;
         select_frame_output(frame, Output::ShadowVisibility);
-        ASSERT_NO_FATAL_FAILURE(check_draw(view, world.camera, frame, provider));
+        ASSERT_NO_FATAL_FAILURE(check_draw(view, camera, frame, provider));
+        ASSERT_EQ(view.frame_plan().effective.gpu_geometry, frame.gpu_geometry);
         ASSERT_EQ(view.frame_plan().visibility.effective,
                   method == Technique::Hard ? FrameProvider::HardShadows : FrameProvider::RayTracedShadows);
         ASSERT_EQ(view.frame_plan().trace_local_shadows, method == Technique::RayTraced);
         auto const visibility = view.capture_linear(frame.output);
+        auto const hits = frame.gpu_geometry ? view.capture_source_hits() : std::vector<Renderer::SourceHit>{};
         for (auto const& probe : posed) {
-            if (!probe.covered)
+            if (!probe.covered) {
                 continue;
+            }
             auto const receiver =
                 probe.triangle == 0 ? (height / 2 + 35) * width + width / 2 + 69 : (height / 2 - 42) * width + width / 2 + 20;
+            if (frame.gpu_geometry) {
+                auto const& hit = hits.at(receiver);
+                EXPECT_EQ(hit.entity, backing);
+                EXPECT_EQ(hit.triangle == ~0U, frame.mesh_page_budget_kib == 1U);
+            }
             EXPECT_NEAR(visibility.pixels.at(4 * receiver), covered_by_paint(probe, hole) ? 0.F : 1.F, .01F) << probe.name;
+        }
+    }
+}
+
+// Put the posed chart after a paged receiver. Expanding pages can move
+// the chart's physical row without changing its material or source faces.
+void check_paged_cutout(Renderer& view, scene::RenderWorldSnapshot const& first, scene::RenderWorldSnapshot const& next) {
+    auto relief = scene::geometry_fixture("geo-relief").sections.front();
+    relief.id = backing;
+    relief.primitive = 17;
+    // Stay within 2.5 mm of the original receiver, moving the shadow
+    // probes by less than .1 pixel. Offset XY by 1/16 of a grid cell so
+    // every camera probe lands inside that cell's first triangle.
+    test::set_scale(relief, {1, 1, 1 / 32.F});
+    test::set_translation(relief, {-1 / 128.F, -1 / 256.F, backing_z});
+    FrameOptions frame{.technique = Technique::Off, .output = Output::Uv0, .ambient_occlusion = false};
+    frame.mesh_cluster_culling = frame.gpu_geometry = true;
+    frame.static_mesh_lod_error_pixels = .00001F;
+    frame.recover_mesh_detail = false;
+    for (unsigned hole : {3U, 2U}) {
+        SCOPED_TRACE(hole);
+        auto world = hole == 3 ? first : next;
+        world.sections = {relief, world.sections.front()};
+        test::publish(view, world, true);
+        auto const& chart = world.sections.back();
+        // Change just the mask between the two fully funded draws.
+        for (bool reduced : {hole == 3, hole != 3}) {
+            SCOPED_TRACE(reduced);
+            frame.mesh_page_budget_kib = reduced ? 1U : 32768U;
+            ASSERT_NO_FATAL_FAILURE(check_draw(view, world.camera, frame, test::visibility_buffer));
+            ASSERT_TRUE(view.frame_plan().effective.gpu_geometry);
+            auto const& pages = view.mesh_lods().paging;
+            ASSERT_EQ(pages.routing.paged, 1U);
+            ASSERT_EQ(pages.routing.material, 1U);
+            ASSERT_EQ(pages.unmet_pages > 0, reduced);
+            auto const hits = view.capture_source_hits();
+            auto const uv = view.capture_linear(Output::Uv0);
+            for (auto const& probe : posed) {
+                SCOPED_TRACE(probe.name);
+                bool const  covered = covered_by_paint(probe, hole);
+                auto const& hit = hits.at(probe.pixel());
+                EXPECT_EQ(hit.entity, covered ? chart.id : backing);
+                EXPECT_EQ(hit.primitive, covered ? chart.primitive : relief.primitive);
+                // The 128 x 128 grid spans 16 x 8 m with 4 x 2 pixels
+                // per cell. Both UV components are affine in screen XY.
+                auto const cell = static_cast<unsigned>(128 * (64 + probe.y32 / 2) + (256 + probe.x32) / 4);
+                EXPECT_EQ(hit.triangle, covered ? probe.triangle : reduced ? ~0U : 2 * cell);
+                float const u = covered ? .875F : (256.25F + probe.x32) / 512.F;
+                float const v = covered ? (probe.triangle == 0 ? .25F : .75F) : (128.125F + probe.y32) / 256.F;
+                EXPECT_NEAR(uv.pixels.at(4 * probe.pixel()), u, .0006F);
+                EXPECT_NEAR(uv.pixels.at(4 * probe.pixel() + 1), v, .0006F);
+            }
+            ASSERT_NO_FATAL_FAILURE(check_paint_shadows(view, world.camera, test::visibility_buffer, hole, frame));
         }
     }
 }
@@ -261,10 +326,13 @@ TEST(RendererCanonicalGltfGpu, TexturedCutoutAcrossReimport) {
     for (auto provider : test::primary_cases) {
         SCOPED_TRACE(provider.label);
         ASSERT_NO_FATAL_FAILURE(check_paint(retained, first, provider, 3));
+        ASSERT_NO_FATAL_FAILURE(check_paint_shadows(retained, first.camera, provider, 3, {}));
         ASSERT_NO_FATAL_FAILURE(check_paint(view, next, provider, 2));
+        ASSERT_NO_FATAL_FAILURE(check_paint_shadows(view, next.camera, provider, 2, {}));
     }
     ASSERT_NO_FATAL_FAILURE(check_reflected_paint(retained, first, 3));
     ASSERT_NO_FATAL_FAILURE(check_reflected_paint(view, next, 2));
+    ASSERT_NO_FATAL_FAILURE(check_paged_cutout(view, first, next));
 
     // Selecting UV0 instead would miss both holes, a positive control
     // against accidentally proving only the vertex alpha mask.
