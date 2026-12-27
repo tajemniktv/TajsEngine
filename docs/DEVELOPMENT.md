@@ -1346,6 +1346,19 @@ includes any coverage alias. A `complete_tail` already contains every
 level. Use a known texel pattern or a sampling diagnostic to determine
 which levels a pixel read.
 
+Inspect `mip_gaps` in each motion summary for consecutive measured draws
+behind the camera's request. The inclusive pose indices count warmups.
+`previous_products` can reveal an existing backlog on the first measured
+draw. It is null at the start of the capture or across a configuration,
+mip policy or stream count change. Compare `entry_motion` with the route
+before interpreting an unfinished interval at the endpoint.
+`pressure_or_denial_frames` counts affected draws with memory pressure,
+GPU admission or budget denials, or over-budget payload. A `zero_gap_pose`
+means the products met that draw's demand. The camera may have moved or
+demand fallen. Hold the pose and inputs fixed to measure promotion delay.
+A null interval list indicates missing evidence. An empty list means no
+reported shortfall, which is also possible when all products were pinned.
+
 For hitches during page changes, inspect `material_charts`. It separates
 warmups, measured poses with a geometry publication and other measured
 poses. `build_ms` times CPU partitioning of indexed meshes into UV islands

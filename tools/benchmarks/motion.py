@@ -140,6 +140,60 @@ def page_quality_metrics(captures, warmups):
     }
 
 
+def mip_gap_inputs(mips, index):
+    row = {key: mips.get(key) for key in ("streamed", "coarser_than_requested", "gpu_budget_blocked",
+                                          "gpu_admission_blocked", "gpu_over_budget_bytes", "memory_pressure")}
+    for key, value in row.items():
+        expected = bool if key == "memory_pressure" else int
+        if value is not None and (type(value) is not expected or value < 0):
+            raise ValueError(f"Invalid {key} at pose {index}.")
+    if (row["coarser_than_requested"] is not None and row["streamed"] is not None
+            and row["coarser_than_requested"] > row["streamed"]):
+        raise ValueError(f"Too many coarse products at pose {index}.")
+    return row
+
+
+def mip_gaps(captures, warmups, trace):
+    """Track intervals trailing the current view request. Demand can change while a gap closes."""
+    changes = {event["pose"] for event in trace}
+    gaps = []
+    previous = None
+    active = None
+    for index in range(max(0, warmups - 1), len(captures)):
+        mips = captures[index]["material_mips"]
+        row = mip_gap_inputs(mips, index)
+        if None in row.values() or not mips.get("mip_policy"):
+            return None
+        configuration = (mips["mip_policy"], row["streamed"])
+        count = row["coarser_than_requested"]
+        if previous is not None and (index in changes or previous[0] != configuration):
+            if active:
+                active["end"] = "configuration_change"
+                active = None
+            previous = None
+        if active and not count:
+            active.update(end="zero_gap", zero_gap_pose=index)
+            active = None
+        if index >= warmups and count:
+            if active is None:
+                motion = None
+                if index:
+                    old, new = captures[index - 1]["camera"], captures[index]["camera"]
+                    motion = dict(translation_m=math.dist(new["position_m"], old["position_m"]),
+                                  yaw_rad=new["yaw_rad"] - old["yaw_rad"], pitch_rad=new["pitch_rad"] - old["pitch_rad"])
+                active = dict(first_pose=index, first_products=count, previous_products=previous[1] if previous else None,
+                              entry_motion=motion, end="route_end", zero_gap_pose=None,
+                              peak_products=count, peak_pose=index, pressure_or_denial_frames=0)
+                gaps.append(active)
+            active.update(last_pose=index, last_products=count)
+            if count > active["peak_products"]:
+                active.update(peak_pose=index, peak_products=count)
+            active["pressure_or_denial_frames"] += any(row[key] for key in (
+                "memory_pressure", "gpu_budget_blocked", "gpu_admission_blocked", "gpu_over_budget_bytes"))
+        previous = configuration, count
+    return gaps
+
+
 def cooking_metrics(captures, warmups, initial):
     samples = [frame["route_sample"] for frame in captures]
     pending = [s["detail_pages"]["pending_sources"] for s in samples]
@@ -410,10 +464,9 @@ def geometry_observations(captures, warmups):
                  ("pending_sources", "pages", "requested", "admitted", "resident", "partial_pages", "degraded", "over_budget",
                   "unmet_pages", "recovery_growth_bytes", "backing_denied", "row_denied", "device_denied")}
         pages.update({key: flag(detail, key) for key in ("fully_resident", "feedback_overflow")})
-        material = {key: count(mips, key) for key in ("effective_kib", "streamed", "pinned", "pending", "resident_bytes",
-                                                     "requested_bytes", "deferred", "pressure_reduced", "pending_bytes",
-                                                     "gpu_budget_blocked", "gpu_admission_blocked", "coarser_than_requested")}
-        material["memory_pressure"] = flag(mips, "memory_pressure")
+        material = mip_gap_inputs(mips, pose_index)
+        material.update({key: count(mips, key) for key in ("effective_kib", "pinned", "pending", "resident_bytes",
+                                                          "requested_bytes", "deferred", "pressure_reduced", "pending_bytes")})
         # Matching totals can conceal a coverage alias or an ineligible
         # product on just one arm. Missing reasons are unknown, even when
         # both captures omitted them.
@@ -423,9 +476,6 @@ def geometry_observations(captures, warmups):
                                  or sum(pins.values()) != material["pinned"]):
             raise ValueError(f"Invalid pin counts at pose {pose_index}.")
         material["pin_counts"] = pins
-        if (material["coarser_than_requested"] is not None and material["streamed"] is not None
-                and material["coarser_than_requested"] > material["streamed"]):
-            raise ValueError(f"Too many coarse products at pose {pose_index}.")
         # With no stream, zeroed level fields do not establish any sampled mip.
         if material["streamed"]:
             material.update({key: count(mips, key) for key in ("requested_mip", "merged_mip", "admitted_mip", "resident_mip")})
@@ -928,6 +978,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
         frame["material_mips"]["resident_bytes"] + frame["material_mips"]["pending_bytes"]
         for frame in report["captures"][args.warmups:])
     summary["page_quality"] = page_quality_metrics(report["captures"], args.warmups)
+    summary["mip_gaps"] = mip_gaps(report["captures"], args.warmups, summary["configuration_trace"])
     summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
     summary["material_charts"] = chart_metrics(report["captures"], args.warmups)
     if args.instrumentation in ("timing", "rays"):

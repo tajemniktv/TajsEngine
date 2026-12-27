@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from lab import capture, scale_benchmark, validate_product, validate_stage_timings
 from lab_direct import check_device_failure, measure, survey_settings, validate_stationary_route
-from motion import asset_digest, chart_metrics, geometry_exposure, geometry_observations, main, measure_route, paired_geometry, verify_route_products
+from motion import asset_digest, chart_metrics, geometry_exposure, geometry_observations, main, measure_route, mip_gaps, paired_geometry, verify_route_products
 from lab import snapshot
 from motion import page_quality_metrics, transport_rates, linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
@@ -418,6 +418,44 @@ class MotionBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uploaded_bytes at pose 2"):
             list(geometry_observations(self.captures, 1))
 
+    def test_mip_gaps_distinguish_a_warmup_backlog_from_a_new_turn_and_a_changed_reader(self):
+        def draw(behind, yaw=0.5):
+            return dict(camera=dict(position_m=[0, 0, 1], yaw_rad=yaw, pitch_rad=0.1),
+                        material_mips=dict(mip_policy="projected", streamed=8, coarser_than_requested=behind,
+                                           gpu_budget_blocked=0, gpu_admission_blocked=0, gpu_over_budget_bytes=0,
+                                           memory_pressure=False))
+
+        # A final snapshot with four missing products hides an earlier
+        # zero. The first interval began before the measured draws.
+        frames = [draw(8), draw(3), draw(5), draw(0), draw(4, 0)]
+        frames[1]["material_mips"].update(gpu_budget_blocked=2, memory_pressure=True)
+        first, turn = mip_gaps(frames, 1, [{"pose": 0}])
+        self.assertEqual((first["first_pose"], first["last_pose"], first["zero_gap_pose"]), (1, 2, 3))
+        self.assertEqual((first["previous_products"], first["peak_products"], first["peak_pose"]), (8, 5, 2))
+        self.assertEqual(first["pressure_or_denial_frames"], 1)
+        self.assertEqual((turn["first_pose"], turn["previous_products"], turn["last_products"]), (4, 0, 4))
+        self.assertEqual(turn["entry_motion"], dict(translation_m=0, yaw_rad=-0.5, pitch_rad=0))
+        self.assertIsNone(turn["zero_gap_pose"])
+        self.assertEqual(turn["end"], "route_end")
+        # Switching to a pinned reader cannot clear an existing request.
+        frames[3]["material_mips"].update(mip_policy="ray_shading", streamed=0)
+        switched, resumed = mip_gaps(frames, 0, [{"pose": 0}])
+        self.assertEqual(switched["end"], "configuration_change")
+        self.assertIsNone(switched["previous_products"])
+        self.assertIsNone(switched["zero_gap_pose"])
+        self.assertIsNone(resumed["previous_products"])
+        # Even with identical totals, a provider change splits the run.
+        before, after = mip_gaps(frames[:3], 1, [{"pose": 0}, {"pose": 2}])
+        self.assertEqual(before["end"], "configuration_change")
+        self.assertEqual(after["first_pose"], 2)
+        self.assertIsNone(after["previous_products"])
+        self.assertEqual(mip_gaps([draw(0)], 0, []), [])
+        frames[2]["material_mips"]["coarser_than_requested"] = True
+        with self.assertRaisesRegex(ValueError, "coarser_than_requested at pose 2"):
+            mip_gaps(frames, 1, [])
+        del frames[2]["material_mips"]["coarser_than_requested"]
+        self.assertIsNone(mip_gaps(frames, 1, []))
+
     def test_chart_work_separates_initial_partitions_republication_and_ordinary_draws(self):
         for i, frame in enumerate(self.captures):
             frame["route_sample"]["geometry_updates"] = dict(publications=int(i == 0))
@@ -483,7 +521,7 @@ class MotionBenchmarkTests(unittest.TestCase):
                                                     requested_mip=0, merged_mip=0, admitted_mip=0, resident_mip=2-i,
                                                     coarser_than_requested=int(i < 2), pending=0, gpu_budget_blocked=0,
                                                     gpu_admission_blocked=0, uploaded_bytes=100*i + 10*enabled, copied_bytes=0,
-                                                    reused_bytes=0, stale=0, memory_pressure=False),
+                                                    reused_bytes=0, stale=0, memory_pressure=False, gpu_over_budget_bytes=0),
                                  upscaling=dict(render_size=[1, 1], display_size=[1, 1], provider=""),
                                  authored_settings={}, view_overrides={}, requested_settings={}, inactive_settings=[],
                                  capabilities=dict(has_shadow_casting_sun=True, has_local_shadow_lights=False),
@@ -543,6 +581,8 @@ class MotionBenchmarkTests(unittest.TestCase):
         matched, mixed, missing, transition, fallback, denied = result["pairs"]
         self.assertEqual(matched["comparison"]["scope"], "matched_reported_controls")
         self.assertEqual(matched["candidate"]["exposure"]["recovered_frames"], 0)
+        self.assertEqual(matched["candidate"]["mip_gaps"][0]["zero_gap_pose"], 2)
+        self.assertEqual(mixed["candidate"]["mip_gaps"], [])
         self.assertEqual(matched["candidate"]["exposure"]["finest_resident_mip_range"], [0, 1])
         self.assertEqual(matched["candidate"]["exposure"]["finest_admitted_mip_range"], [0, 0])
         self.assertEqual(matched["candidate"]["exposure"]["coarser_mip_frames"], 1)
