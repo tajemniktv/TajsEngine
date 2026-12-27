@@ -1876,8 +1876,10 @@ have raster coverage only.
 Cutouts retain source triangles because a positional error tolerance cannot
 bound coverage at an alpha cutoff. Ordered, transmissive, medium and hair
 surfaces also retain source triangles and stay out of placement regrouping.
-Repeated opaque and cutout placements are grouped in first-seen mesh order before
-publication. When placement counts exceed 4,096 but unique
+GPU geometry groups repeated opaque and cutout placements in first-seen
+mesh order before publication. Fixed camera geometry keeps source order.
+The first submission at an exactly equal depth can therefore win a
+different surface identity after grouping. When placement counts exceed 4,096 but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. The camera chooses a range per placement at
 draw time. Mapped shadows and rays use the original mesh, even for these

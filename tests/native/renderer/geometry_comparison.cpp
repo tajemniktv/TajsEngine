@@ -15,6 +15,7 @@
 #include "engine/renderer/geometry/render_resources.h"
 #include "tests/support/graphics.h"
 #include "tests/support/gpu_gate.h"
+#include "tests/support/mesh_grid.h"
 #include "tests/support/render_fixture.h"
 
 #include <algorithm>
@@ -5046,6 +5047,83 @@ TEST(RendererGeometryComparisonGpu, RepeatedOpaqueMeshesShareCommandsAndPreserve
         EXPECT_EQ(grouped.capture_linear().pixels, control.capture_linear().pixels);
         EXPECT_EQ(grouped.capture_linear(Output::MotionVectors).pixels, control.capture_linear(Output::MotionVectors).pixels);
     }
+
+    // Keep both meshes exact but too large for the direct singleton fallback.
+    // Publish A alone first so B cannot join its immutable buffer allocation.
+    auto const grid_a = test::grid(16);
+    auto       grid_b = std::make_shared<assets::MeshAsset>(*grid_a);
+    ++grid_b->source_primitive_index;
+    ASSERT_GT(grid_a->indices.size(), 96U);
+    ASSERT_LT(grid_a->indices.size() / 3, page_min_triangles);
+    auto indexed = frame;
+    indexed.gpu_geometry = indexed.mesh_cluster_culling = false;
+    indexed.mesh_page_budget_kib = 0;
+    auto draw_pair = [&] {
+        control.set_interactive_world(world, indexed);
+        control.draw(world.camera, indexed);
+        grouped.set_interactive_world(world, frame);
+        grouped.draw(world.camera, frame);
+    };
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = 12.F;
+    world.camera.orthographic_height_m = 8.F;
+    world.sections.clear();
+    for (unsigned i = 0; i < 32; ++i) {
+        auto& row = world.sections.emplace_back(test::section(i + 1));
+        row.mesh = i % 2 ? grid_b : grid_a;
+        row.primitive = static_cast<unsigned>(row.mesh->source_primitive_index);
+        test::set_scale(row, {.0625F, .0625F, .0625F});
+        test::set_translation(row, {(float(i % 8) - 3.5F) * 1.5F, 3.F - 2.F * float(i / 8), 0});
+        row.bounds = test::bounds(row);
+        if (!i)
+            draw_pair();
+    }
+    auto caster = world.sections.front();
+    caster.id = 33;
+    caster.readers.camera = false;
+    caster.transform._43 = -1.F;
+    caster.bounds = test::bounds(caster);
+    world.sections.push_back(caster);
+    draw_pair();
+    auto check_depth = [](Renderer& view, unsigned calls) {
+        auto const completed = view.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        auto const& draws = completed->workload.submissions[static_cast<unsigned>(Stage::DepthPrepass)];
+        EXPECT_EQ(draws.direct, 0U);
+        EXPECT_EQ(draws.bindings, calls);
+        EXPECT_EQ(draws.indirect, calls);
+        EXPECT_EQ(draws.candidates, 32U);
+    };
+    check_depth(control, 32);
+    check_depth(grouped, 2);
+    EXPECT_EQ(grouped.mesh_lods().paging.routing.small_meshes, 32U);
+    EXPECT_EQ(grouped.mesh_lods().paging.routing.fixed_only, 1U);
+    auto const hits = grouped.capture_source_hits();
+    EXPECT_EQ(hits, control.capture_source_hits());
+    for (unsigned i = 0; i < 32; ++i) {
+        // Each section is centered in one of eight columns and four rows.
+        auto const  x = (i % 8) * width / 8 + width / 16;
+        auto const  y = (i / 8) * height / 4 + height / 8;
+        auto const& hit = hits.at(y * width + x);
+        EXPECT_EQ(hit.entity, i + 1);
+        EXPECT_EQ(hit.primitive, world.sections[i].primitive);
+        EXPECT_LT(hit.triangle, grid_a->indices.size() / 3);
+    }
+
+    // Strict LESS resolves ties within a publication. Which source should
+    // win across a change of publication order remains an open choice.
+    world.sections.resize(3);
+    for (auto& row : world.sections) {
+        test::set_translation(row, {row.id == 1 ? 100.F : 0.F, 0, 0});
+        row.bounds = test::bounds(row);
+    }
+    draw_pair();
+    constexpr auto center = height / 2 * width + width / 2;
+    auto const     source_id = control.capture_source_hits().at(center).entity;
+    auto const     grouped_id = grouped.capture_source_hits().at(center).entity;
+    EXPECT_TRUE(source_id == 2 || source_id == 3);
+    EXPECT_TRUE(grouped_id == 2 || grouped_id == 3);
+    std::cout << "Coplanar winner indexed=" << source_id << " grouped=" << grouped_id << '\n';
     device.wait_idle();
 }
 
