@@ -214,6 +214,71 @@ TEST(RendererMaterialCoverageGpu, BlendedCastersHaveIndependentCoverage) {
     EXPECT_NEAR(fraction(0), .5, .025);
     EXPECT_NEAR(fraction(.5F), .75, .025);
 
+    // Both half-opaque placements have the same low 32 entity bits. Moving
+    // their physical rows must preserve the independent patterns above, even
+    // when a different renderer has to draw the shifted publication from scratch.
+    {
+        ASSERT_TRUE(view.frame_plan().executes(Stage::Shadow));
+        auto const original = view.capture_linear(frame.output);
+        auto const check_rows = [&](Renderer& reader, unsigned first) {
+            // Read the published rows in a camera pass without touching the map.
+            reader.draw(world.camera, {.technique = Technique::Off, .output = Output::SurfaceId, .gpu_frustum_culling = false});
+            ASSERT_FALSE(reader.frame_plan().pass(Stage::Shadow).required);
+            auto const trace = reader.capture_geometry_trace();
+            ASSERT_EQ(trace.rows.size(), first + 2U);
+            EXPECT_EQ(trace.rows[first].key.entity, front);
+            EXPECT_EQ(trace.rows[first + 1U].key.entity, emitter);
+            EXPECT_TRUE(trace.rows[first].logical.readers.caster && trace.rows[first + 1U].logical.readers.caster);
+            if (first) {
+                EXPECT_FALSE(trace.rows.front().logical.readers.caster);
+                EXPECT_GT(trace.rows.front().winning_pixels, 0U);
+            }
+        };
+        ASSERT_NO_FATAL_FAILURE(check_rows(view, 0U));
+        auto shifted = world;
+        auto camera_only = world.sections.front();
+        camera_only.id = paint;
+        camera_only.material = {};
+        camera_only.readers = {.camera = true, .caster = false, .rays = false};
+        shifted.sections.insert(shifted.sections.begin(), camera_only);
+        auto const revision = view.world_revision();
+        test::publish(view, shifted, false);
+        view.draw(world.camera, frame);
+        auto const dirty = view.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
+        EXPECT_FALSE(dirty.full || dirty.count);
+        ASSERT_TRUE(view.frame_plan().pass(Stage::Shadow).required);
+        EXPECT_FALSE(view.frame_plan().executes(Stage::Shadow));
+        EXPECT_TRUE(view.capture_linear(frame.output).pixels == original.pixels);
+        ASSERT_NO_FATAL_FAILURE(check_rows(view, 1U));
+
+        Renderer fresh(device, test::shader_assets());
+        fresh.resize(side, side);
+        test::publish(fresh, shifted, false);
+        fresh.draw(world.camera, frame);
+        ASSERT_TRUE(fresh.frame_plan().executes(Stage::Shadow));
+        auto const redrawn = fresh.capture_linear(frame.output);
+        ASSERT_NO_FATAL_FAILURE(check_rows(fresh, 1U));
+        ASSERT_EQ(redrawn.pixels.size(), original.pixels.size());
+        unsigned changed = 0;
+        for (std::size_t i = 0; i < original.pixels.size(); i += 4)
+            changed += redrawn.pixels[i] != original.pixels[i];
+        EXPECT_EQ(changed, 0U) << "Camera-only row insertion changed the redrawn shadow texels";
+    }
+
+    // Independent primitives or foliage placements can share the same
+    // entity and local face numbers. Neither pair may collapse to one mask.
+    world.sections[1].id = front;
+    world.sections[1].primitive = 1U;
+    EXPECT_NEAR(fraction(.5F), .75, .025);
+    EXPECT_TRUE(view.frame_plan().executes(Stage::Shadow));
+    world.sections[1].primitive = 0U;
+    world.sections[0].foliage_owner = 0x100000009ULL;
+    world.sections[1].foliage_owner = 0x200000009ULL;
+    EXPECT_NEAR(fraction(.5F), .75, .025);
+    EXPECT_TRUE(view.frame_plan().executes(Stage::Shadow));
+    world.sections[0].foliage_owner = world.sections[1].foliage_owner = 0;
+    world.sections[1].id = emitter;
+
     // Both sides of one box cast into the same texels with the same source row.
     auto& box = world.sections[0];
     box.mesh = assets::primitive_mesh(assets::PrimitiveKind::Box);
@@ -240,7 +305,14 @@ TEST(RendererMaterialCoverageGpu, BlendedFacesHaveIndependentPathCoverage) {
     box.material.unlit = true;
     box.material.base_color = {1, 1, 1};
     box.bounds = world.bounds = test::bounds(box);
+    auto shifted = world;
+    auto extra = test::section(2);
+    test::set_translation(extra, {3, 0, 0});
+    shifted.sections.insert(shifted.sections.begin(), extra);
+    Renderer reordered(device, test::shader_assets());
+    reordered.resize(side, side);
     test::publish(view, world, true);
+    test::publish(reordered, shifted, true);
     for (auto const& primary : test::primary_cases) {
         SCOPED_TRACE(primary.label);
         FrameOptions frame;
@@ -258,6 +330,13 @@ TEST(RendererMaterialCoverageGpu, BlendedFacesHaveIndependentPathCoverage) {
         // Two independent half-opaque faces over black. Five standard
         // deviations at 256 squared samples are less than .009.
         EXPECT_NEAR(sum / (side * side), .75, .01);
+
+        // A new placement outside the orthographic footprint changes the
+        // physical row but cannot change which faces this sample accepts.
+        reordered.draw(world.camera, frame);
+        ASSERT_TRUE(primary.matches(reordered.frame_plan()));
+        ASSERT_TRUE(reordered.frame_plan().executes(Stage::Reference));
+        EXPECT_TRUE(reordered.capture_linear().pixels == image.pixels);
     }
 }
 

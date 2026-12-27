@@ -2370,6 +2370,9 @@ a [BSDF](../engine/renderer/materials/pbr.slang). A guide that already carries
 painted roughness supplies it directly. Coverage uses the same opacity and
 cutoff across representations. Stochastic coverage uses the sample domain
 of the consumer, so individual camera, shadow-map and ray samples can differ.
+For a fixed consumer and sample, blended coverage uses the entity, foliage
+owner, primitive and face. Moving the same section to a different physical
+row preserves its pattern. This assumes unchanged face order.
 
 [Analytic lights](../engine/renderer/emitters/lights.slang) supply a unit
 direction from receiver to emitter, distance in meters and scene-linear

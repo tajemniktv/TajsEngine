@@ -22,7 +22,8 @@ public struct GpuAdvancedMaterial
     public float4 anisotropy_glossiness;
     public uint4 maps;
     public float4 scatter_retroreflection; // Scatter, phase g, retroreflection, bump height in metres.
-    public float4 multiscatter_color;
+    public float3 multiscatter_color;
+    public uint coverage_seed;
     public uint4 scatter_maps; // Strength A, color RGB, retroreflection R, height R.
     public float4 medium_inside_absorption;
     public float4 medium_inside_scattering;

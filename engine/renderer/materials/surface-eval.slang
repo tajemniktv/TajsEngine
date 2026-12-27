@@ -35,7 +35,7 @@ public void require_coverage(Coverage input, bool front_face)
 }
 
 // Separate overlapping placements and faces within one placement. Nest
-// the dimensions so matching row and triangle numbers cannot cancel.
+// the dimensions so matching placement and triangle numbers cannot cancel.
 public void require_sampled_coverage(Coverage input, uint primitive, uint sample_index)
 {
     if (coverage_blended(input))
@@ -43,7 +43,8 @@ public void require_sampled_coverage(Coverage input, uint primitive, uint sample
         const float opacity = saturate(input.opacity * sample_alpha(input.texture_index,
                 texture_uv(input.texture_index, input.uv)));
         const uint2 pixel = uint2(input.position.xy);
-        const uint face = coverage_hash(primitive ^ coverage_hash(input.source_row));
+        const uint placement = advanced_materials[input.source_row].coverage_seed;
+        const uint face = coverage_hash(primitive ^ coverage_hash(placement));
         const uint seed = pixel.x ^ coverage_hash(pixel.y ^ coverage_hash(sample_index ^ face));
         if (opacity <= coverage_sample(seed))
         {

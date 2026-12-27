@@ -533,7 +533,42 @@ TEST(RendererViewLayersGpu, BlendedShadowRaysDuringMipPromotion) {
         viewer.prepare(world.camera, frame);
         device.wait_idle();
     }
-    check(1U, 0U);
+    ASSERT_NO_FATAL_FAILURE(check(1U, 0U));
+
+    // Rays see half-opaque texels behind a fixed binary mask. A camera-only
+    // insertion moves the caster to another instance slot without changing
+    // any world-space segment, material or sample index.
+    caster.material.opacity = .5F;
+    auto shifted = world;
+    auto extra = caster;
+    extra.id = 4;
+    extra.material = {};
+    extra.readers = {.camera = true, .caster = false, .rays = false};
+    shifted.sections.insert(shifted.sections.begin(), extra);
+    auto const shadowed = [&](scene::RenderWorldSnapshot const& snapshot) {
+        test::publish(viewer, snapshot, true);
+        viewer.draw(world.camera, frame);
+        EXPECT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+        EXPECT_TRUE(viewer.frame_plan().executes(Stage::Visibility));
+        EXPECT_TRUE(viewer.frame_plan().executes(Stage::ViewLayers));
+        return viewer.capture_linear();
+    };
+    auto const before = shadowed(world);
+    auto const after = shadowed(shifted);
+    unsigned   blocked = 0, samples = 0, changed = 0;
+    for (unsigned y = 32; y < 96; ++y) {
+        for (unsigned x = 0; x < side; ++x) {
+            auto const pixel = 4U * (y * side + x);
+            if ((x + 1U) % 2U == (y / 32U) % 2U) {
+                ++samples;
+                blocked += before.pixels.at(pixel + 1U) < .25F;
+            }
+            changed += before.pixels.at(pixel) != after.pixels.at(pixel) || before.pixels.at(pixel + 1U) != after.pixels.at(pixel + 1U);
+        }
+    }
+    ASSERT_EQ(samples, 4096U);
+    EXPECT_NEAR(double(blocked) / samples, .5, .04);
+    EXPECT_EQ(changed, 0U);
 }
 
 TEST(RendererViewLayersGpu, LayerQueriesRequireInstrumentation) {

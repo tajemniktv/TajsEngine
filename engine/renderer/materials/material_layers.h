@@ -28,7 +28,8 @@ struct GpuAdvancedMaterial {
     DirectX::XMFLOAT4             anisotropy_glossiness{}; // Strength, rotation, glossiness, exact float workflow bitset.
     std::array<std::uint32_t, 4U> maps{};
     DirectX::XMFLOAT4             scatter_retroreflection{}; // Scatter strength, phase g, retroreflection, bump height in metres.
-    DirectX::XMFLOAT4             multiscatter_color{};
+    DirectX::XMFLOAT3             multiscatter_color{};
+    std::uint32_t                 coverage_seed{};
     std::array<std::uint32_t, 4U> scatter_maps{};              // Strength A, color RGB, retroreflection R, height R.
     DirectX::XMFLOAT4             medium_inside_absorption{};  // Sigma_a RGB, HG g.
     DirectX::XMFLOAT4             medium_inside_scattering{};  // Sigma_s RGB, oriented relative IOR (zero = legacy).
@@ -48,6 +49,7 @@ static_assert(sizeof(GpuAdvancedMaterial) == 304U && alignof(GpuAdvancedMaterial
 static_assert(offsetof(GpuAdvancedMaterial, maps) == 32U);
 static_assert(offsetof(GpuAdvancedMaterial, scatter_retroreflection) == 48U);
 static_assert(offsetof(GpuAdvancedMaterial, multiscatter_color) == 64U);
+static_assert(offsetof(GpuAdvancedMaterial, coverage_seed) == 76U);
 static_assert(offsetof(GpuAdvancedMaterial, scatter_maps) == 80U);
 static_assert(offsetof(GpuAdvancedMaterial, medium_inside_absorption) == 96U);
 static_assert(offsetof(GpuAdvancedMaterial, medium_inside_scattering) == 112U);

@@ -357,6 +357,19 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
     return data;
 }
 
+// A cached caster and a fresh draw must choose the same stochastic
+// coverage even if unrelated camera rows moved the physical instance.
+std::uint32_t placement_coverage_seed(SceneInstance const& instance) {
+    std::uint32_t seed = 2166136261U;
+    auto const    mix = [&](std::uint32_t word) { seed = (seed ^ word) * 16777619U; };
+    for (auto id : {instance.id, instance.foliage_owner}) {
+        mix(static_cast<std::uint32_t>(id));
+        mix(static_cast<std::uint32_t>(id >> 32U));
+    }
+    mix(instance.primitive);
+    return seed;
+}
+
 GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, MaterialTextures::Publication const& textures) {
     using assets::TextureColorSpace;
     auto const&         material = instance.material;
@@ -370,7 +383,8 @@ GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, Materia
                  textures.binding(material.anisotropy_texture, TextureColorSpace::Linear),
                  textures.binding(material.specular_glossiness_texture, TextureColorSpace::SRgb)},
         .scatter_retroreflection = {material.scatter, material.scatter_anisotropy, material.retroreflection, material.bump_scale},
-        .multiscatter_color = {material.multiscatter_color.x, material.multiscatter_color.y, material.multiscatter_color.z, 0},
+        .multiscatter_color = {material.multiscatter_color.x, material.multiscatter_color.y, material.multiscatter_color.z},
+        .coverage_seed = material.alpha_blend ? placement_coverage_seed(instance) : 0U,
         .scatter_maps = {textures.binding(material.scatter_texture, TextureColorSpace::Linear),
                          textures.binding(material.multiscatter_color_texture, TextureColorSpace::SRgb),
                          textures.binding(material.retroreflection_texture, TextureColorSpace::Linear),

@@ -279,9 +279,12 @@ uint ray_coverage_seed(float3 origin, float3 direction, uint sample_seed)
 
 // Mix the instance before the triangle. XORing both hashed indices into
 // the same seed cancels equal indices and aliases swapped pairs of layers.
-uint instance_coverage_seed(RaySegment world, uint instance_slot)
+uint instance_coverage_seed(RaySegment world, uint instance_slot, RayGpuMaterial material)
 {
-    return coverage_hash(world.coverage_seed ^ coverage_hash(instance_slot + 0x9e3779b9u));
+    if (!material_is_blended(material.layers))
+        return world.coverage_seed;
+    const uint placement = advanced_materials[instance_slot].coverage_seed;
+    return coverage_hash(world.coverage_seed ^ coverage_hash(placement + 0x9e3779b9u));
 }
 
 // The reciprocal slab test and the triangle predicate round independently.
@@ -817,7 +820,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     const float3 origin = mul(float4(world.origin, 1.0), instance.world_to_local).xyz;
     // Do not normalize the transformed direction. The local intersection uses world-ray t.
     const float3 direction = mul(float4(world.direction, 0.0), instance.world_to_local).xyz;
-    const RaySegment ray = ray_segment(origin, direction, world.minimum, instance_coverage_seed(world, instance_slot));
+    const RaySegment ray = ray_segment(origin, direction, world.minimum, instance_coverage_seed(world, instance_slot, material));
     float entry;
     const uint geometry_layout = instance.geometry_layout;
     const RayBvhNode root = ray_blas_node(instance.blas_root, geometry_layout);
@@ -1046,13 +1049,13 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                 {
                     continue;
                 }
+                material = ray_materials[instance_slot];
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
                         mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
-                        instance_coverage_seed(world, instance_slot));
+                        instance_coverage_seed(world, instance_slot, material));
                 // The current BLAS drains before another instance is selected.
                 // This is an accepted blocker on success, without a nearest-hit claim.
                 witness = instance_slot;
-                material = ray_materials[instance_slot];
                 geometry_layout = instance.geometry_layout;
                 blas_stack[blas_pending++] = instance.blas_root;
             }
