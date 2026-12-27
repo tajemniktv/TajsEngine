@@ -1960,6 +1960,9 @@ view can reuse them. Replacing the mesh replaces its charts. Each view
 projects the charts for its own camera and placements. Bindings on the
 same instance share each projection. Each visible component contributes a
 request using its projected bounds and the absolute linear UV transform.
+For large meshes the renderer can split projection into ranges across
+workers. Workers read immutable charts and keep independent minima. The
+render thread combines them before admitting transfers.
 A small UV island can request finer levels even when another spans the
 whole image. Repetition cannot reduce the scale-only estimate. Distortion
 and perspective within a connected component can still hide local detail. An incompatible use of the same
@@ -2016,6 +2019,13 @@ outputs also keep complete products. The GPU panel and the capture's
 consumer blocking a streaming request, even if admission denies the output.
 The completed pass list identifies what actually executed. A streaming
 policy alone establishes neither a promotion nor a particular sampled level.
+
+The frame's finest requested, merged, admitted and resident mips can refer
+to different products. Count products below the view's requested detail
+separately. Admission records the view's own claim, including unfinished
+transfers. A peer can fund a finer level. The endpoint inventory reads
+each view's descriptor, which can still expose an older suffix until
+that view prepares again.
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. Visibility-buffer draws prepend

@@ -582,7 +582,8 @@ void MaterialTextures::publish(Publication publication) {
     mip_stats_.chart_vertices = 0;
     mip_stats_.chart_build_ms = 0;
     mip_stats_.gpu_budget_blocked = mip_stats_.gpu_admission_blocked = 0;
-    mip_stats_.requested_mip = mip_stats_.merged_mip = mip_stats_.resident_mip = 0;
+    mip_stats_.requested_mip = mip_stats_.merged_mip = mip_stats_.admitted_mip = mip_stats_.resident_mip = 0;
+    mip_stats_.coarser_than_requested = 0;
     mip_stats_.resident_bytes = mip_stats_.pending_bytes = mip_stats_.pinned_bytes = mip_stats_.cpu_chain_bytes = 0;
 
     for (unsigned slot = 1U; slot < publication.entries.size(); ++slot) {
@@ -608,17 +609,22 @@ std::vector<MaterialTextures::TextureFootprint> MaterialTextures::footprints() c
         auto const& entry = current_.entries[slot];
         if (!entry)
             continue;
-        auto const& tex = entry->texture;
-        auto const  desc = tex.resource->GetDesc();
-        std::size_t fallback = 0;
+        auto const&                             tex = entry->texture;
+        auto const                              desc = tex.resource->GetDesc();
+        std::size_t                             fallback = 0;
+        std::optional<TextureFootprint::Stream> stream;
         if (auto it = current_.streams.find(slot); it != current_.streams.end()) {
-            auto const& coarse = it->second.stream->coarse;
+            auto const& view = it->second;
+            // A peer may have changed the shared backing since this view
+            // last published its descriptor.
+            stream = TextureFootprint::Stream{view.demand->requested, view.demand->admitted, view.stream->mip(*entry)};
+            auto const& coarse = view.stream->coarse;
             if (coarse != entry)
                 fallback = coarse->payload_bytes;
         }
         result.push_back({slot, static_cast<unsigned>(desc.Width), desc.Height, static_cast<unsigned>(tex.srv_format), tex.mip_levels,
                           tex.first_mip, tex.mapped_tiles, entry->source ? entry->source->bytes().size() : 0, entry->payload_bytes,
-                          fallback});
+                          fallback, stream});
     }
     return result;
 }

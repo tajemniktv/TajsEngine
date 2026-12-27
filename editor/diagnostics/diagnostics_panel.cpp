@@ -1066,6 +1066,11 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",
             std::format(L"{} streamed · {} pinned · {} pending · {} deferred", mips.streamed, mips.pinned, mips.pending, mips.deferred));
+        if (mips.streamed) {
+            row(rows, L"Finest product mips",
+                std::format(L"{} requested · {} admitted · {} resident", mips.requested_mip, mips.admitted_mip, mips.resident_mip));
+            row(rows, L"Below requested detail", std::format(L"{} of {} textures", mips.coarser_than_requested, mips.streamed));
+        }
         if (mips.chart_cache_hits || mips.chart_builds)
             row(rows, L"Texture UV charts",
                 std::format(L"{} reused · {} meshes built · {:.2f} ms CPU", mips.chart_cache_hits, mips.chart_builds, mips.chart_build_ms));

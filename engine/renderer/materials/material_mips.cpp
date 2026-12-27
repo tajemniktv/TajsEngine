@@ -8,6 +8,7 @@
 #include "engine/renderer/materials/texture_product_upload.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -157,6 +158,142 @@ unsigned requested_mip(MaterialMipStream const& stream, unsigned requested, doub
     return 0;
 }
 
+// Placements share each projection across their bindings. Keep the
+// reduction local until a whole range is complete. Another placement
+// or binding of the same stream can only refine the final request.
+struct MipRequest {
+    MaterialTextures::Publication::StreamView const* view;
+    GpuTextureBinding const*                         binding;
+    std::array<float, 2>                             scale;
+    unsigned                                         level;
+};
+using Islands = std::span<MaterialCharts::Island const>;
+void project_charts(unsigned width, unsigned height, Islands islands, DirectX::XMMATRIX const& transform, std::span<MipRequest> requests,
+                    double single_span) {
+    for (auto const& chart : islands) {
+        auto const pixels = single_span > 0. ? single_span : projected_span(chart.bounds, transform, width, height);
+        if (pixels <= 0.)
+            continue;
+        bool needs_detail = false;
+        for (auto& request : requests) {
+            if (!request.level)
+                continue;
+            auto const& binding = *request.binding;
+            auto const  set = binding.flags & 1U;
+            // Repetition must not reduce the existing detail request.
+            auto const u = std::min(1., double(chart.high[set].x) - chart.low[set].x);
+            auto const v = std::min(1., double(chart.high[set].y) - chart.low[set].y);
+            auto const extent = [&](auto const& row) { return std::abs(row.x) * u + std::abs(row.y) * v; };
+            request.level = requested_mip(*request.view->stream, request.level, pixels, {extent(binding.uv_row0), extent(binding.uv_row1)},
+                                          request.scale);
+            needs_detail |= request.level != 0;
+        }
+        if (!needs_detail)
+            break;
+    }
+}
+void merge_requests(std::span<MipRequest const> requests) {
+    for (auto const& request : requests) {
+        auto& desired = request.view->demand->requested;
+        desired = std::min(desired, request.level);
+    }
+}
+
+void project_mip_demand(MaterialTextures::Publication const& publication, MaterialMipStats& stats, std::span<SceneInstance const> instances,
+                        RenderMeshMap const& meshes, scene::Camera const& camera, unsigned width, unsigned height) {
+    auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
+    for (auto const& [slot, view] : publication.streams)
+        view.demand->requested = view.stream->mip(*view.stream->coarse);
+
+    // Batch the long tails across placements. Bounded scratch and a single
+    // join per batch avoid issuing and waiting for jobs on every mesh.
+    struct Range {
+        Islands           islands;
+        DirectX::XMMATRIX transform;
+        std::size_t       first, count;
+    };
+    std::vector<Range>      ranges;
+    std::vector<MipRequest> pending;
+    auto const              finish = [&] {
+        if (ranges.empty())
+            return;
+        std::atomic_size_t next{};
+        auto const         lanes = std::min<std::size_t>(ranges.size(), 4);
+        core::parallel_invoke(static_cast<unsigned>(lanes), [&] {
+            for (;;) {
+                auto const i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= ranges.size())
+                    return;
+                auto const& range = ranges[i];
+                project_charts(width, height, range.islands, range.transform, std::span(pending).subspan(range.first, range.count), 0.);
+            }
+        });
+        merge_requests(pending);
+        ranges.clear();
+        pending.clear();
+    };
+
+    std::vector<MipRequest> requests;
+    auto const              same_instance = [](auto const& a, auto const& b) { return a.instance == b.instance; };
+    for (auto group : publication.footprints | std::views::chunk_by(same_instance)) {
+        auto const& instance = instances[group.front().instance];
+        // Source rows retained for shadow and ray queries can overlap
+        // the camera pages. Their masks were already pinned at publication.
+        if (!instance.readers.camera)
+            continue;
+        auto const span = projected_span(instance.bounds, projection, width, height);
+        if (span <= 0.)
+            continue;
+        requests.clear();
+        for (auto const& footprint : group) {
+            ++stats.requests;
+            auto const& view = publication.streams.at(footprint.slot);
+            if (view.demand->requested)
+                requests.push_back({&view, &publication.gpu_bindings.at(footprint.binding), footprint.scale, view.demand->requested});
+        }
+        if (requests.empty())
+            continue;
+        auto& cache = meshes.at(instance.mesh.get())->material_charts;
+        if (!cache) {
+            // Earlier placements may already require the finest levels.
+            // Resolve those results before partitioning another mesh.
+            if (!ranges.empty()) {
+                finish();
+                for (auto& request : requests)
+                    request.level = request.view->demand->requested;
+                if (std::ranges::none_of(requests, &MipRequest::level))
+                    continue;
+            }
+            auto const start = std::chrono::steady_clock::now();
+            cache = mesh_charts(*instance.mesh);
+            stats.chart_build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            ++stats.chart_builds;
+            stats.chart_vertices += cache->referenced_vertices;
+        } else {
+            ++stats.chart_cache_hits;
+        }
+        auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
+        Islands    islands = cache->islands;
+        // Handle small meshes inline. A nearby large mesh often saturates
+        // every binding in the first few islands. Skip its tail in that case.
+        auto const prefix = islands.size() <= 256 ? islands.size() : 32U;
+        project_charts(width, height, islands.first(prefix), transform, requests, islands.size() == 1 ? span : 0.);
+        merge_requests(requests);
+        if (islands.size() == prefix || std::ranges::none_of(requests, &MipRequest::level))
+            continue;
+        islands = islands.subspan(prefix);
+        while (!islands.empty()) {
+            auto const count = std::min<std::size_t>(2048, islands.size());
+            ranges.push_back({islands.first(count), transform, pending.size(), requests.size()});
+            pending.insert(pending.end(), requests.begin(), requests.end());
+            islands = islands.subspan(count);
+            if (ranges.size() == 256)
+                finish();
+        }
+    }
+    finish();
+}
+
 struct MipDemand {
     unsigned requested;
     unsigned peer_admitted;
@@ -200,9 +337,6 @@ constexpr std::uint64_t excess(std::uint64_t usage, std::uint64_t limit) { retur
 // Retain immutable level metadata for demand estimates. Only staging bytes are evictable.
 // Leave room for another promotion before trimming again. Active transfers are exempt.
 void trim_cpu(MaterialTextures::Publication const& publication, MaterialMipStats& stats) {
-    stats.cpu_chain_bytes = 0;
-    for (auto const& [slot, view] : publication.streams)
-        stats.cpu_chain_bytes += view.stream->product.bytes.size();
     if (stats.cpu_chain_bytes > stats.cpu_budget_bytes) {
         std::vector<MaterialMipStream*> idle;
         for (auto const& [slot, view] : publication.streams) {
@@ -393,73 +527,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
     stats.mapped_tiles = 0;
     stats.pending_bytes = 0;
     stats.requested_mip = stats.merged_mip = stats.resident_mip = std::numeric_limits<unsigned>::max();
-    auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
-    for (auto const& [slot, view] : current_.streams)
-        view.demand->requested = view.stream->mip(*view.stream->coarse);
-
-    // Publication appends each instance's bindings together. Project an island
-    // once for the group, even when the bindings use different UV sets.
-    struct Request {
-        Publication::StreamView const* view;
-        GpuTextureBinding const*       binding;
-        std::array<float, 2>           scale;
-    };
-    std::vector<Request> requests;
-    auto const           same_instance = [](auto const& a, auto const& b) { return a.instance == b.instance; };
-    for (auto group : current_.footprints | std::views::chunk_by(same_instance)) {
-        auto const& instance = instances[group.front().instance];
-        // Source rows retained for shadow and ray queries can overlap
-        // the camera pages. Their masks were already pinned at publication.
-        if (!instance.readers.camera) {
-            continue;
-        }
-        auto const span = projected_span(instance.bounds, projection, width, height);
-        if (span <= 0.)
-            continue;
-        requests.clear();
-        for (auto const& footprint : group) {
-            ++stats.requests;
-            auto const& view = current_.streams.at(footprint.slot);
-            if (view.demand->requested)
-                requests.push_back({&view, &current_.gpu_bindings.at(footprint.binding), footprint.scale});
-        }
-        if (requests.empty())
-            continue;
-        auto& cache = meshes.at(instance.mesh.get())->material_charts;
-        if (!cache) {
-            auto const start = std::chrono::steady_clock::now();
-            cache = mesh_charts(*instance.mesh);
-            stats.chart_build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            ++stats.chart_builds;
-            stats.chart_vertices += cache->referenced_vertices;
-        } else {
-            ++stats.chart_cache_hits;
-        }
-        auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
-        for (auto const& chart : cache->islands) {
-            auto const pixels = cache->islands.size() == 1 ? span : projected_span(chart.bounds, transform, width, height);
-            if (pixels <= 0.)
-                continue;
-            bool needs_detail = false;
-            for (auto const& request : requests) {
-                auto const& view = *request.view;
-                if (!view.demand->requested)
-                    continue;
-                auto const& binding = *request.binding;
-                auto const  set = binding.flags & 1U;
-                // Repetition must not reduce the existing detail request.
-                auto const u = std::min(1., double(chart.high[set].x) - chart.low[set].x);
-                auto const v = std::min(1., double(chart.high[set].y) - chart.low[set].y);
-                auto const extent = [&](auto const& row) { return std::abs(row.x) * u + std::abs(row.y) * v; };
-                auto const mip = requested_mip(*view.stream, view.demand->requested, pixels,
-                                               {extent(binding.uv_row0), extent(binding.uv_row1)}, request.scale);
-                view.demand->requested = mip;
-                needs_detail |= view.demand->requested != 0;
-            }
-            if (!needs_detail)
-                break;
-        }
-    }
+    stats.coarser_than_requested = 0;
+    project_mip_demand(current_, stats, instances, meshes, camera, width, height);
     for (auto const& [slot, view] : current_.streams) {
         auto const& stream = *view.stream;
         view.demand->admitted =
@@ -568,6 +637,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
         stats.mapped_tiles += current->texture.mapped_tiles;
         auto const resident = stream.mip(*current);
         stats.resident_mip = std::min(stats.resident_mip, resident);
+        stats.coarser_than_requested += resident > view.demand->requested;
         stats.pressure_reduced += yield_detail ? view.demand->requested < resident : stats.memory_pressure && merged < resident;
         if (stream.pending || stream.partial_bytes) {
             ++stats.pending;
@@ -630,6 +700,13 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
         }
     }
     stats.gpu_over_budget_bytes = excess(stats.resident_bytes + stats.pending_bytes, stats.gpu_budget_bytes);
+    // A promotion can admit another level and restore an evicted CPU chain.
+    stats.admitted_mip = std::numeric_limits<unsigned>::max();
+    stats.cpu_chain_bytes = 0;
+    for (auto const& [slot, view] : streams) {
+        stats.admitted_mip = std::min(stats.admitted_mip, view.demand->admitted);
+        stats.cpu_chain_bytes += view.stream->product.bytes.size();
+    }
     trim_cpu(current_, stats);
     return changed;
 }

@@ -6,6 +6,7 @@
 #include "engine/scene/render_settings.h"
 
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -93,8 +94,16 @@ public:
     bool update_mips(std::span<SceneInstance const> instances, RenderMeshMap const& meshes, scene::Camera const& camera, unsigned width,
                      unsigned height, unsigned budget_kib, unsigned gpu_mib = 2048, unsigned cpu_mib = 512, bool yield_detail = false);
     struct TextureFootprint {
-        unsigned    slot, width, height, format, levels, first_mip, mapped_tiles;
-        std::size_t encoded_bytes, payload_bytes, fallback_bytes;
+        // Product mip indices for this view. Admission may include pending
+        // work. Resident is the bound suffix base, independent of sampling.
+        struct Stream {
+            unsigned requested, admitted, resident;
+        };
+        // first_mip is the resource offset. A separate coarse allocation
+        // starts at zero even when its first product level is much coarser.
+        unsigned              slot, width, height, format, levels, first_mip, mapped_tiles;
+        std::size_t           encoded_bytes, payload_bytes, fallback_bytes;
+        std::optional<Stream> stream{}; // Absent for pinned products.
     };
     [[nodiscard]] std::vector<TextureFootprint> footprints() const;
     [[nodiscard]] MaterialMipStats const& mip_stats() const { return mip_stats_; }

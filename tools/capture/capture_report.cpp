@@ -177,15 +177,16 @@ void write_residency(std::ostream& out, FrameReport const& report) {
         "         \"material_mips\": {{\"mip_policy\": {}, \"full_chain_reader\": {}, \"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
         "\"pinned\": {}, \"pinned_bytes\": {}, \"cpu_chain_bytes\": {}, \"requested_bytes\": {}, \"gpu_budget_bytes\": {}, \"cpu_budget_bytes\": {}, \"gpu_over_budget_bytes\": {}, \"cpu_over_budget_bytes\": {}, \"gpu_evictions\": {}, \"cpu_evictions\": {}, \"cpu_reloads\": {}, \"gpu_budget_blocked\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
         "\"gpu_admission_blocked\": {}, \"chart_builds\": {}, \"chart_vertices\": {}, \"chart_build_ms\": {}, \"chart_cache_hits\": {}, "
-        "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
+        "\"requested_mip\": {}, \"merged_mip\": {}, \"admitted_mip\": {}, \"resident_mip\": {}, \"coarser_than_requested\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
         "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"memory_pressure\": {}, \"pressure_reduced\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
         json_string(policy.id), reader, report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib,
         mips.streamed, mips.pinned, mips.pinned_bytes, mips.cpu_chain_bytes, mips.requested_bytes, mips.gpu_budget_bytes,
         mips.cpu_budget_bytes, mips.gpu_over_budget_bytes, mips.cpu_over_budget_bytes, mips.gpu_evictions, mips.cpu_evictions,
         mips.cpu_reloads, mips.gpu_budget_blocked, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale,
         mips.gpu_admission_blocked, mips.chart_builds, mips.chart_vertices, mips.chart_build_ms, mips.chart_cache_hits, mips.requested_mip,
-        mips.merged_mip, mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes,
-        mips.mapped_tiles, mips.memory_pressure, mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes, mips.pending_bytes);
+        mips.merged_mip, mips.admitted_mip, mips.resident_mip, mips.coarser_than_requested, mips.source_bytes, mips.product_bytes,
+        mips.uploaded_bytes, mips.copied_bytes, mips.mapped_tiles, mips.memory_pressure, mips.pressure_reduced, mips.reused_bytes,
+        mips.resident_bytes, mips.pending_bytes);
     auto write_atlas = [&](std::string_view key, RayAtlasUpdateStats const& atlas) {
         out << std::format("         \"{}\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
                            "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"cpu_triangle_upload_bytes\": {}, "
@@ -649,9 +650,13 @@ void write_scene(std::ostream& out, const SceneReport& report) {
         if (comma)
             out << ',';
         comma = true;
+        auto const stream = t.stream ? std::format(R"({{"requested_mip":{},"admitted_mip":{},"resident_mip":{}}})", t.stream->requested,
+                                                   t.stream->admitted, t.stream->resident)
+                                     : "null";
         out << std::format(
-            R"({{"slot":{},"width":{},"height":{},"dxgi_format":{},"levels":{},"first_mip":{},"mapped_tiles":{},"encoded_bytes":{},"payload_bytes":{},"fallback_bytes":{}}})",
-            t.slot, t.width, t.height, t.format, t.levels, t.first_mip, t.mapped_tiles, t.encoded_bytes, t.payload_bytes, t.fallback_bytes);
+            R"({{"slot":{},"width":{},"height":{},"dxgi_format":{},"levels":{},"first_mip":{},"mapped_tiles":{},"encoded_bytes":{},"payload_bytes":{},"fallback_bytes":{},"stream":{}}})",
+            t.slot, t.width, t.height, t.format, t.levels, t.first_mip, t.mapped_tiles, t.encoded_bytes, t.payload_bytes, t.fallback_bytes,
+            stream);
     }
     out << "],";
 

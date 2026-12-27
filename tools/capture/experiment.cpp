@@ -181,7 +181,7 @@ Json capture_variant(graphics::Device& device, fs::path const& shaders, fs::path
     scene_report.gpu_memory = device.gpu_memory_snapshot();
     scene_report.footprints = renderer.footprints();
     for (auto const& texture : scene_report.footprints.textures) {
-        if (texture.first_mip != 0) {
+        if (texture.first_mip != 0 || (texture.stream && texture.stream->resident != 0)) {
             throw std::runtime_error("A full-resolution material texture could not be retained for the experiment.");
         }
     }

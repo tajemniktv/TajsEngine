@@ -909,6 +909,39 @@ TEST(RendererTexturedSceneGpu, FragmentedMaterialDemand) {
     EXPECT_EQ(view.material_mips().chart_builds, 1U);
     EXPECT_EQ(view.material_mips().chart_cache_hits, 0U);
     EXPECT_EQ(view.material_mips().requested_mip, 2U);
+    // Exactly one of 4097 islands spans a texel across almost three
+    // pixels. Its request must survive every other island, including
+    // when it is the uneven tail of the work.
+    for (unsigned narrow : {0U, 1024U, 2048U, 4096U}) {
+        SCOPED_TRACE(narrow);
+        auto       islands = std::make_shared<assets::MeshAsset>(*mesh);
+        auto const first = static_cast<unsigned>(islands->vertices.size());
+        islands->vertices.insert(islands->vertices.end(), mesh->vertices.begin(), mesh->vertices.begin() + 3);
+        islands->indices.insert(islands->indices.end(), {first, first + 2, first + 1});
+        auto const start = narrow == 4096U ? first : 3 * narrow;
+        islands->vertices[start + 1].uv.x = 1.F / 256;
+        islands->vertices[start + 2].uv.y = 1.F / 256;
+        box.mesh = islands;
+        view.set_interactive_world(world, frame);
+        view.prepare(camera, frame);
+        EXPECT_EQ(view.material_mips().chart_vertices, 3U * 4097);
+        EXPECT_EQ(view.material_mips().requested_mip, 0U);
+        if (narrow == 4096) {
+            // A second, uncached mesh uses the already saturated products.
+            // Resolve the first placement's tail before building its charts.
+            auto  repeated = world;
+            auto& second = repeated.sections.emplace_back(test::section(2));
+            second.mesh = mesh;
+            second.material = box.material;
+            second.bounds = test::bounds(second);
+            view.set_interactive_world(repeated, frame);
+            view.prepare(camera, frame);
+            EXPECT_EQ(view.material_mips().requests, 8U);
+            EXPECT_EQ(view.material_mips().chart_cache_hits, 1U);
+            EXPECT_EQ(view.material_mips().chart_builds, 0U);
+            EXPECT_EQ(view.material_mips().requested_mip, 0U);
+        }
+    }
     // Points and lines use one chart. A stray first vertex must not
     // turn the two referenced texels into a full-width UV range.
     for (auto topology : {assets::MeshTopology::Lines, assets::MeshTopology::Points}) {
@@ -973,6 +1006,21 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     EXPECT_EQ(initial.pending, 1U);
     EXPECT_GT(initial.cpu_chain_bytes, initial.resident_bytes);
     EXPECT_EQ(initial.product_bytes, initial.cpu_chain_bytes);
+    // Both resources start at level zero and hold 64² tails. Only the
+    // 1024² product shared by roughness and occlusion needs an upload.
+    auto const partial = view.footprints().textures;
+    ASSERT_EQ(partial.size(), 2U);
+    auto const shared_bytes = material.occlusion_texture.image->bytes().size();
+    ASSERT_NE(shared_bytes, material.normal_texture.image->bytes().size());
+    for (auto const& texture : partial) {
+        SCOPED_TRACE(texture.slot);
+        bool const shared = texture.encoded_bytes == shared_bytes;
+        EXPECT_EQ(texture.first_mip, 0U);
+        ASSERT_TRUE(texture.stream);
+        EXPECT_EQ(texture.stream->requested, shared ? 0U : 2U);
+        EXPECT_EQ(texture.stream->admitted, shared ? 3U : 2U);
+        EXPECT_EQ(texture.stream->resident, shared ? 4U : 2U);
+    }
     // Even the first 128-square mip needs two updates. Do not expose
     // partially initialized levels or borrow future upload allowances.
     device.wait_idle();
@@ -993,6 +1041,10 @@ TEST(RendererTexturedSceneGpu, LinearMipDemandUsesEachBindingAndProtectsSharedPi
     EXPECT_EQ(view.material_mips().streamed, 1U);
     EXPECT_EQ(view.material_mips().pinned, 1U);
     EXPECT_GT(view.material_mips().pinned_bytes, 256U * 256U * 4U);
+    auto const mixed = view.footprints().textures;
+    ASSERT_EQ(mixed.size(), 2U);
+    for (auto const& texture : mixed)
+        EXPECT_EQ(texture.stream.has_value(), texture.encoded_bytes != shared_bytes) << texture.slot;
     // The independent metallic input must contribute its own footprint.
     // The 32-pixel receiver minifies the full charts. A 1/8-scale metallic
     // chart covers just 32 of 256 texels and needs mip zero.
@@ -2193,6 +2245,18 @@ TEST(RendererTexturedSceneGpu, SharedMipProgressUsesTheFundingView) {
     tight.material_gpu_budget_mib = 1U;
     auto funded = tight;
     funded.material_gpu_budget_mib = 8U;
+    auto const check = [](Renderer const& reader, MaterialTextures::TextureFootprint::Stream expected) {
+        auto const textures = reader.footprints().textures;
+        ASSERT_EQ(textures.size(), 1U);
+        auto const& texture = textures.front();
+        ASSERT_TRUE(texture.stream);
+        EXPECT_EQ(texture.stream->requested, expected.requested);
+        EXPECT_EQ(texture.stream->admitted, expected.admitted);
+        EXPECT_EQ(texture.stream->resident, expected.resident);
+        EXPECT_EQ(texture.levels, 11U - expected.resident);
+        EXPECT_EQ(reader.material_mips().admitted_mip, expected.admitted);
+        EXPECT_EQ(reader.material_mips().coarser_than_requested, expected.requested < expected.resident ? 1U : 0U);
+    };
     close.set_interactive_world(world, tight);
     EXPECT_EQ(middle->set_interactive_world(world, funded).texture_uploads, 0U);
     close.prepare(near_view, tight);
@@ -2201,6 +2265,7 @@ TEST(RendererTexturedSceneGpu, SharedMipProgressUsesTheFundingView) {
     ASSERT_EQ(close.material_mips().requested_mip, 0U);
     ASSERT_EQ(close.material_mips().resident_mip, 2U);
     ASSERT_EQ(close.material_mips().gpu_budget_blocked, 1U);
+    check(close, {.requested = 0, .admitted = 2, .resident = 2});
 
     // The finer request cannot pay for the 512² mip. The middle reader can.
     // Its budget must never be spent on the other reader's 1024² request.
@@ -2210,9 +2275,15 @@ TEST(RendererTexturedSceneGpu, SharedMipProgressUsesTheFundingView) {
     EXPECT_EQ(middle->material_mips().merged_mip, 0U);
     EXPECT_EQ(middle->material_mips().pending, 1U);
     EXPECT_EQ(middle->material_mips().uploaded_bytes - before, 512U * 512U * 4U);
+    check(*middle, {.requested = 1, .admitted = 1, .resident = 2});
     device.wait_idle();
     close.prepare(near_view, tight);
+    // The tight view publishes the peer-funded level first. The uploader
+    // still has its previous descriptor, even for an in-place sparse copy.
+    check(close, {.requested = 0, .admitted = 4, .resident = 1});
+    check(*middle, {.requested = 1, .admitted = 1, .resident = 2});
     middle->prepare(mid_view, funded);
+    check(*middle, {.requested = 1, .admitted = 1, .resident = 1});
     EXPECT_EQ(middle->material_mips().resident_mip, 1U);
     EXPECT_EQ(middle->material_mips().pending, 0U);
     EXPECT_EQ(close.material_mips().resident_mip, 1U);

@@ -26,12 +26,16 @@ struct MaterialMipStats {
     graphics::ResidencyShortfall shortfall{};
     std::uint64_t                requested_bytes = 0;
     std::uint64_t                pinned_bytes = 0, cpu_chain_bytes = 0;
-    unsigned                     requested_mip = 0, merged_mip = 0, resident_mip = 0;
-    std::uint64_t                source_bytes = 0, product_bytes = 0, uploaded_bytes = 0, copied_bytes = 0;
-    std::uint64_t                reused_bytes = 0;
-    unsigned                     mapped_tiles = 0;
-    bool                         memory_pressure = false;
-    unsigned                     pressure_reduced = 0;
-    std::uint64_t                resident_bytes = 0, pending_bytes = 0;
+    // Independent minima across streamed products. Admission is the
+    // view's own claim, including unfinished transfers. A shared product
+    // may already expose finer levels in this view.
+    unsigned      requested_mip = 0, merged_mip = 0, admitted_mip = 0, resident_mip = 0;
+    unsigned      coarser_than_requested = 0;
+    std::uint64_t source_bytes = 0, product_bytes = 0, uploaded_bytes = 0, copied_bytes = 0;
+    std::uint64_t reused_bytes = 0;
+    unsigned      mapped_tiles = 0;
+    bool          memory_pressure = false;
+    unsigned      pressure_reduced = 0;
+    std::uint64_t resident_bytes = 0, pending_bytes = 0;
 };
 } // namespace tajs::renderer
