@@ -371,7 +371,10 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
     constexpr unsigned size = 256;
     paint.image = test::material_trial::texture(size, [](unsigned x, unsigned) {
         using test::material_trial::Texel;
-        return x % 2 ? Texel{0, 0, 255, 255} : Texel{255, 0, 0, 255};
+        // The red/blue pair still distinguishes the one-texel edit. A
+        // four-column period also distinguishes opposite motion directions.
+        constexpr std::array columns{Texel{255, 0, 0, 255}, Texel{0, 0, 255, 255}, Texel{0, 255, 0, 255}, Texel{255, 255, 255, 255}};
+        return columns[x % 4];
     });
     paint.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
     paint.transform.offset = {.5F / size, .5F / size};
@@ -391,7 +394,8 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
         EXPECT_EQ(viewer.material_mips().resident_mip, 2U);
         EXPECT_EQ(viewer.material_mips().requests, 0U);
     };
-    auto const reflected = [&](RGB color) {
+    core::LinearImage image;
+    auto const        reflected = [&](RGB color) {
         frame.specular_indirect = scene::SpecularIndirect::RayTraced;
         viewer.draw(world.camera, frame);
         auto const& plan = viewer.frame_plan();
@@ -400,15 +404,20 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
         ASSERT_EQ(plan.full_material_reader, Stage::Reflections);
         EXPECT_EQ(viewer.material_mips().streamed, 0U);
         EXPECT_EQ(viewer.material_mips().pinned, 1U);
-        // The middle ray reflects straight back at (u,v) = (.5,.5).
-        // Any coarser mip would average the red and blue columns.
-        auto const image = viewer.capture_linear(Output::Reflections);
+        // Current RGBA8 payload from 256² through 1², independent of
+        // cumulative upload traffic across releases and re-publications.
+        constexpr unsigned chain_bytes = 4U * ((4U * size * size - 1U) / 3U);
+        EXPECT_EQ(viewer.material_mips().pinned_bytes, chain_bytes);
+        EXPECT_EQ(viewer.material_mips().resident_bytes, chain_bytes);
+        image = viewer.capture_linear(Output::Reflections);
         EXPECT_GT(image.pixels.at(4 * (side * side / 2) + 3), 0.F);
         check(image, color);
     };
     frame.specular_indirect = scene::SpecularIndirect::Off;
     viewer.set_interactive_world(world, frame);
     ASSERT_NO_FATAL_FAILURE(shadows());
+    // The middle ray reflects straight back at (u,v) = (.5,.5).
+    // Any coarser mip would combine the red and blue columns.
     ASSERT_NO_FATAL_FAILURE(reflected({1, 0, 0}));
     paint.transform.offset[0] += 1.F / size;
     auto const edit = viewer.set_interactive_world(world, frame);
@@ -417,6 +426,51 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
     ASSERT_NO_FATAL_FAILURE(reflected({0, 0, 1}));
     ASSERT_NO_FATAL_FAILURE(shadows());
     ASSERT_NO_FATAL_FAILURE(reflected({0, 0, 1}));
+
+    // Parallel rays reflect along -Z. Neither the finite box depth nor
+    // the ray bias changes X. On the +Z face U=.5-X, and the edited
+    // offset places every sample at a texel center (+1.5 columns).
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    constexpr std::array colors{RGB{1, 0, 0}, RGB{0, 0, 1}, RGB{0, 1, 0}, RGB{1, 1, 1}};
+    for (unsigned footprint : {1U, 4U}) {
+        SCOPED_TRACE(footprint);
+        world.camera.orthographic_width_m = world.camera.orthographic_height_m = float(side * footprint) / size;
+        std::array<RGB, side> previous{};
+        double                error = 0, motion = 0;
+        for (unsigned phase = 0; phase <= 4; ++phase) {
+            SCOPED_TRACE(phase);
+            world.camera.position.x = float(phase) / size;
+            viewer.camera_moved();
+            auto const expected = [&](unsigned x) {
+                unsigned const column = size / 2 + 1 + footprint * (side / 2) - footprint * x - phase;
+                return colors[column % 4];
+            };
+            ASSERT_NO_FATAL_FAILURE(reflected(expected(side / 2)));
+            for (unsigned x = 0; x < side; ++x) {
+                unsigned const pixel = (side / 2) * side + x;
+                ASSERT_GT(image.pixels.at(4 * pixel + 3), 0.F);
+                RGB const base = expected(x);
+                check(image, base, pixel);
+                // At one texel the area integral equals the base sample.
+                // At four it spans one period at every phase, averaging
+                // exactly half in each linear channel. Measure that loss
+                // separately from the current base-level sampling contract.
+                for (unsigned k = 0; k < 3; ++k) {
+                    double const residual = image.pixels.at(4 * pixel + k) - (footprint == 1 ? base[k] : .5);
+                    if (phase < 4)
+                        error += residual * residual;
+                    if (phase) {
+                        double const delta = residual - previous[x][k];
+                        motion += delta * delta;
+                    }
+                    previous[x][k] = residual;
+                }
+            }
+        }
+        constexpr double count = 4 * side * 3;
+        std::cout << "Reflected paint footprint=" << footprint << " nominal_lod=" << std::log2(footprint)
+                  << " integral_RMSE=" << std::sqrt(error / count) << " motion_RMSE=" << std::sqrt(motion / count) << '\n';
+    }
 }
 
 TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {

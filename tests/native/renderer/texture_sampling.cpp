@@ -350,8 +350,11 @@ TEST(RendererTextureSamplingGpu, L0NormalDecodeAndFiltering) {
     verify(device, tajs::test::shader_assets(), normal_fixture());
 }
 
-TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
+namespace {
+void verify_perspective_roughness(graphics::Device& device, bool mapped) {
     using namespace renderer;
+    using test::tm1::Vec;
+    SCOPED_TRACE(mapped);
     constexpr unsigned   size = 192, extent = 512;
     constexpr double     focal = size / 2., distance = .3125, slope = .375;
     constexpr std::array rows{40U, 96U, 152U};
@@ -386,21 +389,31 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
     // V contributes to the oblique footprint even though the signal only
     // varies in U. Aligned reductions of these linear bytes are all integral.
     auto const                green = [](unsigned x) { return 8U + 12U * (x % 16U) + 48U * (x % 2U); };
+    auto const                red = [](unsigned x) { return 216U - 12U * (x % 16U) + 32U * (x % 2U); };
     std::vector<std::uint8_t> pixels(extent * extent * 4U, 255);
     for (unsigned i = 0; i < extent * extent; ++i) {
+        if (mapped)
+            pixels[i * 4] = static_cast<std::uint8_t>(red(i % extent));
         pixels[i * 4 + 1] = static_cast<std::uint8_t>(green(i % extent));
     }
     binding.image =
         std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({extent, extent, std::move(pixels)})});
+    // Both bindings read the same linear product. Blue is +Z, green
+    // supplies both roughness and normal Y. Keep the tilt off the mirror.
+    constexpr float normal_scale = 1.F / 16.F;
+    if (mapped) {
+        box.material.normal_texture = binding;
+        box.material.normal_scale = normal_scale;
+    }
     // Integrate the original columns directly. No product, sampler or
     // visibility helper supplies the expected texels or interpolation weights.
-    auto const sample = [&](double u, double lod) {
+    auto const sample = [&](auto channel, double u, double lod) {
         auto const level = [&](unsigned mip) {
             unsigned const count = 1U << mip;
             auto const     at = [&](unsigned column) {
                 unsigned sum = 0;
                 for (unsigned i = 0; i < count; ++i) {
-                    sum += green(column * count + i);
+                    sum += channel(column * count + i);
                 }
                 return sum / (255. * count);
             };
@@ -412,8 +425,23 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
         return std::lerp(level(low), level(low + 1), lod - low);
     };
 
-    graphics::Device device(test::validation());
-    Renderer         view(device, test::shader_assets());
+    // Holding V = x - y + .5 constant along increasing U gives (1,1,s).
+    // Increasing V points down, so cross(N,T) has positive handedness.
+    Vec const  plane = test::tm1::unit({slope, 0, -1});
+    Vec const  tangent = test::tm1::unit({1, 1, slope});
+    Vec const  bitangent = test::tm1::unit({1, -1 - slope * slope, slope});
+    auto const normal_at = [&](double u, double lod, double g) {
+        if (!mapped)
+            return plane;
+        double const x = normal_scale * (2 * sample(red, u, lod) - 1);
+        double const y = normal_scale * (2 * g - 1);
+        Vec          n = plane;
+        for (unsigned c = 0; c < 3; ++c)
+            n[c] += tangent[c] * x + bitangent[c] * y;
+        return test::tm1::unit(n);
+    };
+
+    Renderer view(device, test::shader_assets());
     view.resize(size, size);
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
     // Keep the interactive Lighting output so the tested suffix stays bound.
@@ -451,12 +479,13 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
         unsigned wrong = 0, changed = 0;
         double   worst = 0;
         struct Previous {
-            double                radiance;
-            std::array<double, 3> residual;
+            double radiance;
+            Vec    residual, normal, normal_residual;
         };
         std::array<Previous, rows.size() * (end_column - first_column)> previous{};
         auto const                                                      square = [](double x) { return x * x; };
         double energy = 0, error = 0, wrong_energy = 0, motion = 0, motion_error = 0;
+        double wrong_normal = 0, normal_motion = 0, normal_motion_error = 0;
         for (unsigned phase = 0; phase < pinned.size(); ++phase) {
             SCOPED_TRACE(phase);
             auto const camera = camera_at(phase);
@@ -489,13 +518,15 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
                     // For powers of two the product-space LOD is the original
                     // footprint clamped to the first resident product level.
                     double const value = image.pixels.at(4 * index + 3);
-                    double const wanted = sample(position + .5, std::max(double(base), lod));
+                    double const level = std::max(double(base), lod);
+                    double const wanted = sample(green, position + .5, level);
                     // Allow two 1/256 filter-weight steps and FP16 storage.
                     ASSERT_NEAR(value, wanted, .008) << x << "," << y << " lod=" << lod;
                     worst = std::max(worst, std::abs(value - wanted));
                     // A source-sized derivative applied to a suffix adds its
                     // offset twice. At full residency challenge a base read.
-                    double const wrong_level = sample(position + .5, base ? lod + base : 0.);
+                    double const wrong_lod = base ? lod + base : 0.;
+                    double const wrong_level = sample(green, position + .5, wrong_lod);
                     wrong += std::abs(value - wrong_level) > .025;
                     double const reference = pinned[phase].pixels.at(4 * index + 3);
                     changed += std::abs(value - reference) > .025;
@@ -503,19 +534,33 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
                         ASSERT_NEAR(value, reference, .001);
                     }
 
-                    // Outward plane normal and reversed pixel ray. Neither
-                    // direction nor roughness comes from the rendered guides.
-                    auto const shade = [&](double roughness) {
-                        return test::tm1::specular({slope, 0, -1}, {focal - x - .5, y + .5 - focal, -focal}, incident, roughness);
+                    // This checks shading of the selected samples. Integrating
+                    // subpixel lobes is a different reference.
+                    auto const shade = [&](Vec normal, double roughness) {
+                        return test::tm1::specular(normal, {focal - x - .5, y + .5 - focal, -focal}, incident, roughness);
                     };
-                    double const expected = shade(wanted);
+                    Vec const    normal = normal_at(position + .5, level, wanted);
+                    double const expected = shade(normal, wanted);
                     auto&        prior = previous[probe++];
                     energy += square(expected);
-                    wrong_energy += square(shade(wrong_level) - expected);
+                    // Challenge each reader while holding the other correct.
+                    wrong_energy += square(shade(normal, wrong_level) - expected);
+                    if (mapped)
+                        wrong_normal += square(shade(normal_at(position + .5, wrong_lod, wrong_level), wanted) - expected);
                     if (phase)
                         motion += square(expected - prior.radiance);
                     prior.radiance = expected;
                     for (unsigned c = 0; c < 3; ++c) {
+                        // Signed XYZ. Two filter steps scaled by 1/16, plus FP16.
+                        double const guide = image.pixels.at(4 * index + c);
+                        ASSERT_NEAR(guide, normal[c], .0025) << x << "," << y << " channel=" << c << " lod=" << lod;
+                        double const normal_residual = guide - normal[c];
+                        if (phase) {
+                            normal_motion += square(normal[c] - prior.normal[c]);
+                            normal_motion_error += square(normal_residual - prior.normal_residual[c]);
+                        }
+                        prior.normal[c] = normal[c];
+                        prior.normal_residual[c] = normal_residual;
                         double const actual = lighting.pixels.at(4 * index + c);
                         ASSERT_NEAR(actual, expected, .005) << x << "," << y << " channel=" << c << " lod=" << lod;
                         double const residual = actual - expected;
@@ -535,15 +580,33 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
         double const motion_nrmse = std::sqrt(motion_error / (3 * motion));
         double const wrong_nrmse = std::sqrt(wrong_energy / energy);
         std::cout << "Perspective roughness base=" << base << " worst=" << worst << " wrong_lod=" << wrong << " vs_pinned=" << changed
-                  << " GGX_NRMSE=" << nrmse << " motion_NRMSE=" << motion_nrmse << " wrong_lod_NRMSE=" << wrong_nrmse << '\n';
+                  << " GGX_NRMSE=" << nrmse << " motion_NRMSE=" << motion_nrmse << " wrong_lod_NRMSE=" << wrong_nrmse
+                  << " mapped=" << mapped << '\n';
         EXPECT_LT(nrmse, .025);
         EXPECT_LT(motion_nrmse, .25);
         EXPECT_GT(wrong_nrmse, .15);
+        if (mapped) {
+            ASSERT_GT(normal_motion, square(.002) * previous.size() * pinned.size());
+            double const normal_motion_nrmse = std::sqrt(normal_motion_error / normal_motion);
+            double const wrong_normal_nrmse = std::sqrt(wrong_normal / energy);
+            std::cout << "Normal base=" << base << " motion_NRMSE=" << normal_motion_nrmse
+                      << " wrong_normal_lod_NRMSE=" << wrong_normal_nrmse << '\n';
+            EXPECT_LT(normal_motion_nrmse, .25);
+            EXPECT_GT(wrong_normal_nrmse, .08);
+        }
         EXPECT_GT(wrong, 100U);
         if (base == 3) {
             EXPECT_GT(changed, 100U);
         }
     }
+}
+} // namespace
+
+TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
+    graphics::Device device(test::validation());
+    ASSERT_NO_FATAL_FAILURE(verify_perspective_roughness(device, false));
+    device.set_optional_resources_enabled(true);
+    verify_perspective_roughness(device, true);
 }
 
 TEST(RendererTextureSamplingGpu, SignedDirectionAndTraceFootprint) {
