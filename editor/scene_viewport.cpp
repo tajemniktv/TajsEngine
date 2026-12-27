@@ -61,7 +61,7 @@ void SceneViewport::update_settings(scene::SceneDocument const& document, SceneD
     view.camera_clipping = clipping;
     if (publication_pending_)
         return;
-    if (failed_ || needs_new_view(frame) || !same_publication_inputs(world_, frame, frame_) ||
+    if (failed() || needs_new_view(frame) || !same_publication_inputs(world_, frame, frame_) ||
         (clip_changed && view.preview_camera &&
          (!document.has<scene::CameraComponent>(view.preview_camera) ||
           document.get<scene::CameraComponent>(view.preview_camera).inherit_clipping))) {
@@ -89,7 +89,7 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
             publication_ = world();
         }
         dirty_ = configuration_changed_ = true;
-        failed_ = false;
+        failure_ = PublicationFailure::None;
         return;
     }
     renderer::select_frame_output(frame, view.render_output());
@@ -118,17 +118,17 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     publish(std::move(staged), std::move(world), frame, std::move(replacement));
     configuration_changed_ = true;
     frame_ = frame;
-    if (failed_ || camera_cut) {
+    if (failed() || camera_cut) {
         reset_ = true;
     }
-    failed_ = false;
+    failure_ = PublicationFailure::None;
 }
 
 void SceneViewport::release_graphics() {
     renderer_.reset();
     publication_.reset();
     extent_ = {};
-    failed_ = false;
+    failure_ = PublicationFailure::None;
     publication_pending_ = true;
     reset_ = true;
     overlay_dirty_ = true;
@@ -176,7 +176,7 @@ bool SceneViewport::translate_gesture(scene::SceneDocument const& document, asse
     // The first sample is staged normally and seeds the immutable base.
     // Later samples only touch the translated primitive. Composition, children
     // and animations can change other rows and require normal extraction.
-    if (!entity || publication_pending_ || failed_ || live() || drag_revision_ || !frame_.gpu_geometry ||
+    if (!entity || publication_pending_ || failed() || live() || drag_revision_ || !frame_.gpu_geometry ||
         renderer::frame_needs_ray_scene(frame_) || world_.cell_source || world_.particle_batch || world_.camera_entity)
         return false;
     if (!translating_) {
@@ -281,7 +281,7 @@ scene::RenderWorldSnapshot SceneViewport::edit_preview(scene::SceneDocument cons
 }
 
 void SceneViewport::set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision) {
-    if (!renderer_ || failed_ || live() || drag_revision_ == revision) {
+    if (!renderer_ || failed() || live() || drag_revision_ == revision) {
         return;
     }
     publication_ = scene::RenderWorldSnapshot(preview ? *preview : world_);
@@ -376,7 +376,7 @@ void SceneViewport::set_camera(SceneDocumentViewState& view, scene::Camera next,
 }
 
 void SceneViewport::start_play(runtime::PlayPreview preview, scene::Camera const& observer) {
-    if (live() || !renderer_ || failed_ || drag_revision_ || publication_pending_) {
+    if (live() || !renderer_ || failed() || drag_revision_ || publication_pending_) {
         throw std::runtime_error("Finish editing or stop the running session before starting Play.");
     }
     auto play = std::make_shared<application::PlayRuntime>(std::move(preview), observer);
@@ -426,7 +426,7 @@ void SceneViewport::toggle_simulation(scene::SceneDocument const& document, asse
         simulation_.reset();
         invalidate_publication();
     } else {
-        if (play_ || !renderer_ || failed_ || drag_revision_ || publication_pending_)
+        if (play_ || !renderer_ || failed() || drag_revision_ || publication_pending_)
             throw std::runtime_error("Wait for the Scene to finish loading or editing.");
         auto visible = viewport_scene(document, view.hidden, 0);
         auto simulation = std::make_shared<SceneSimulation>(visible.document(document), database, extraction, view.document->primary());
@@ -448,7 +448,7 @@ void SceneViewport::toggle_simulation(scene::SceneDocument const& document, asse
 void SceneViewport::tick_preview(scene::SceneDocument const& document, assets::AssetDatabase const& database,
                                  SceneDocumentViewState const& view, std::uint64_t update, float elapsed) {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport animation", diagnostics::Category::Scene);
-    if (play_ || !renderer_ || failed_ || publication_pending_ || drag_revision_) {
+    if (play_ || !renderer_ || failed() || publication_pending_ || drag_revision_) {
         return;
     }
     if (simulation_) {
@@ -543,7 +543,14 @@ void SceneViewport::RenderView::set_pipeline_status(renderer::PipelinePreparatio
 }
 
 ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, bool moving) {
-    if (!renderer_ || failed_ || viewport.cx <= 0 || viewport.cy <= 0) {
+    // Extraction can fail on the UI thread during recording. Wait for
+    // planning between batches before touching the retained renderer.
+    if (failure_ == PublicationFailure::PendingWithdrawal) {
+        if (renderer_ && renderer_->renderer)
+            renderer_->renderer->withdraw_residency_demand();
+        failure_ = PublicationFailure::Withdrawn;
+    }
+    if (!renderer_ || failed() || viewport.cx <= 0 || viewport.cy <= 0) {
         return {};
     }
     if (play_ && !play_->latest()) {

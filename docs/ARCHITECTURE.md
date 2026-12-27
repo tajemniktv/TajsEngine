@@ -3012,8 +3012,9 @@ its tab becomes inactive or its window is minimized. It releases the render
 view early if its streaming allocations could help a waiting reader.
 Otherwise it allows five seconds for a quick return. Camera and simulation
 state survive the release. Queued work retains its own references until
-completion. A visible paused reader still needs to resume or release its
-claims.
+completion. If extracting a Scene fails while recording, the next idle
+planning step withdraws the failed view's demand. The last preview remains
+available. Publishing a valid Scene lets the view request detail again.
 
 [Ray uploads](../engine/renderer/geometry/render_resources.cpp) and
 [GPU BVH builds](../engine/renderer/transport/gpu_bvh.cpp) use required

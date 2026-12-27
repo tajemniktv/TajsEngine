@@ -110,8 +110,11 @@ public:
     // At an idle recording boundary, drop the device view and request republication.
     void release_graphics();
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
-    void publication_failed() { failed_ = true; }
-    [[nodiscard]] bool failed() const { return failed_; }
+    void publication_failed() {
+        if (!failed())
+            failure_ = PublicationFailure::PendingWithdrawal;
+    }
+    [[nodiscard]] bool failed() const { return failure_ != PublicationFailure::None; }
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
     [[nodiscard]] renderer::FrameOptions const& frame() const { return play_ ? play_->options() : frame_; }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return simulation_ ? simulation_->session().world() : world_; }
@@ -206,7 +209,8 @@ private:
 
     std::uint64_t drag_revision_ = 0;
     bool          overlay_dirty_ = true;
-    bool          failed_ = false;
-    bool          publication_pending_ = true;
+    enum class PublicationFailure { None, PendingWithdrawal, Withdrawn };
+    PublicationFailure failure_ = PublicationFailure::None;
+    bool               publication_pending_ = true;
 };
 } // namespace tajs::editor

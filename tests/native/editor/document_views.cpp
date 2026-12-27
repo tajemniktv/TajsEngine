@@ -148,6 +148,118 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     EXPECT_EQ(edit.path_samples(), 3U);
 }
 
+TEST(EditorViewportGpu, FailedEditPublicationWithdrawsPromotionBeforePlayResumes) {
+    using namespace tajs;
+    graphics::Device device(test::validation(graphics::ValidationMode::Api));
+    auto const       resources = std::make_shared<renderer::RenderResources>(device);
+    auto const       shaders = test::shader_assets();
+    auto             draft = std::make_shared<scene::SceneDocument>();
+    auto             catalog = std::make_shared<assets::AssetDatabase>();
+    auto const       box = assets::engine_primitive_id(assets::PrimitiveKind::Box);
+    auto const       entity = scene::place_mesh(*draft, box, "Box", {0, 0, 3});
+    auto const&      mesh = *assets::engine_asset(box)->get<assets::StaticMeshAsset>();
+    auto const       normal = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 128)})});
+    auto const texture =
+        catalog->create("Normal", assets::Texture2DAsset{.image = normal, .color_space = assets::TextureColorSpace::Linear});
+    auto const material = catalog->create("Paint", assets::MaterialAsset{});
+    catalog->set_material_texture(material, "normal_texture", assets::AssetTextureBinding{texture});
+    scene::set_material_slot(*draft, entity, mesh.slots.at(mesh.primitives.front().slot).identifier(), material);
+
+    scene::RenderSettings settings;
+    settings.ao_enabled = settings.shadows_enabled = false;
+    settings.mip_streaming_enabled = true;
+    auto const                     options = renderer::frame_options(settings);
+    editor::SceneViewport          edit, play;
+    editor::SceneDocumentViewState detail, observer(detail.document);
+    detail.framed = observer.framed = true;
+    observer.camera.projection_kind = scene::CameraProjection::Orthographic;
+    observer.camera.orthographic_width_m = observer.camera.orthographic_height_m = 8.F;
+    detail.camera = observer.camera;
+    detail.camera.orthographic_width_m = detail.camera.orthographic_height_m = .125F;
+    edit.refresh(*draft, *catalog, detail, options, shaders, resources);
+    play.refresh(*draft, *catalog, observer, options, shaders, resources);
+    play.start_play(runtime::PlayPreview(assets::new_asset_id(), draft, catalog, renderer::render_extraction(settings),
+                                         runtime::SessionMode::PlayWithoutPlayer),
+                    observer.camera);
+    constexpr SIZE extent{65, 65};
+    play.poll_play(extent, 1.F);
+    play.play()->drain();
+    ASSERT_TRUE(play.poll_play(extent, 1.F));
+
+    // Record exactly one prepare per view. Play skips the entire Edit update.
+    auto const draw = [&](editor::SceneViewport& viewport, editor::SceneDocumentViewState const& state) {
+        auto work = viewport.plan(device, extent, false);
+        ASSERT_TRUE(work.render);
+        auto request = viewport.request(extent, work, viewport.display_camera(state), {}, {});
+        request.prepare(extent, work, {});
+        ASSERT_TRUE(work.render) << request.target->detail;
+        auto const submit = [&] {
+            static_cast<void>(device.begin());
+            request.record(work);
+            device.submit(true);
+            request.target->submission = device.last_submission();
+            request.target->renderer->collect_diagnostics();
+        };
+        if (viewport.playing()) {
+            ASSERT_TRUE(request.play);
+            ASSERT_EQ(request.play->view->submit(request.play->observation.version, submit), 0U);
+        } else {
+            submit();
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(draw(play, observer));
+    auto&      running = *play.render_view()->renderer;
+    auto const revision = running.world_revision();
+    auto const first = running.last_recorded_frame_id();
+    ASSERT_EQ(running.material_mips().streamed, 1U);
+    ASSERT_EQ(running.material_mips().requested_mip, 3U);
+    auto const cold = device.gpu_memory_snapshot().streaming.allocated_bytes;
+    ASSERT_NO_FATAL_FAILURE(draw(edit, detail));
+    auto& editing = *edit.render_view()->renderer;
+    ASSERT_EQ(editing.material_mips().shared, 1U);
+    ASSERT_EQ(editing.material_mips().requested_mip, 0U);
+    ASSERT_EQ(editing.material_mips().resident_mip, 3U);
+    ASSERT_EQ(editing.material_mips().pending, 1U);
+    ASSERT_GT(device.gpu_memory_snapshot().streaming.allocated_bytes, cold);
+    auto const image = editing.preview_texture().resource;
+    ASSERT_NE(image, nullptr);
+
+    // A bad draft fails during extraction, before a GPU request can report
+    // a pipeline failure. The last image remains available for composition.
+    auto invalid = *draft;
+    invalid.set<scene::StaticMeshComponent>(entity, {.mesh = assets::new_asset_id()});
+    ASSERT_THROW(edit.refresh(invalid, *catalog, detail, options, shaders, resources), std::invalid_argument);
+    edit.publication_failed();
+    ASSERT_TRUE(edit.failed());
+    // No renderer access until the recording owner has returned control.
+    EXPECT_GT(device.gpu_memory_snapshot().streaming.allocated_bytes, cold);
+    EXPECT_FALSE(edit.plan(device, extent, true).render);
+    device.wait_idle();
+    EXPECT_EQ(device.gpu_memory_snapshot().streaming.allocated_bytes, cold);
+    ASSERT_TRUE(edit.render_view() && edit.render_view()->renderer);
+    EXPECT_EQ(edit.render_view()->renderer->preview_texture().resource, image);
+    EXPECT_EQ(running.last_recorded_frame_id(), first);
+    ASSERT_NO_FATAL_FAILURE(draw(play, observer));
+    EXPECT_GT(running.last_recorded_frame_id(), first);
+    EXPECT_EQ(running.world_revision(), revision);
+    EXPECT_EQ(running.material_mips().merged_mip, 3U);
+    EXPECT_EQ(running.material_mips().resident_mip, 3U);
+    EXPECT_EQ(running.material_mips().pending, 0U);
+    EXPECT_EQ(running.capture_surface_ids().pixels.at(65 * 65 / 2), entity);
+    edit.refresh(*draft, *catalog, detail, options, shaders, resources);
+    ASSERT_FALSE(edit.failed());
+    ASSERT_NO_FATAL_FAILURE(draw(edit, detail));
+    device.wait_idle();
+    ASSERT_NO_FATAL_FAILURE(draw(edit, detail));
+    auto& restored = *edit.render_view()->renderer;
+    EXPECT_EQ(restored.material_mips().requested_mip, 0U);
+    EXPECT_EQ(restored.material_mips().resident_mip, 0U);
+    EXPECT_EQ(restored.capture_surface_ids().pixels.at(65 * 65 / 2), entity);
+    EXPECT_EQ(running.world_revision(), revision);
+    play.stop_play();
+}
+
 TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
     using namespace tajs;
     graphics::Device               device(test::validation(graphics::ValidationMode::Api));
