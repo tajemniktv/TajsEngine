@@ -1,3 +1,4 @@
+#include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
 #include "tests/support/posed_chart.h"
@@ -9,6 +10,7 @@
 #include "engine/assets/asset_database.h"
 #include "engine/platform/image.h"
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <span>
@@ -542,6 +544,143 @@ TEST(EditorViewportGpu, MaskPickingMatchesRasterAndSoftwareRays) {
     check(assets::TextureFilter::Nearest, 20, 20);
     mask.null_interface = true;
     check(assets::TextureFilter::Nearest, 10, 10);
+}
+
+TEST(EditorViewportGpu, MaskGlassAndPaintAcrossMipPromotions) {
+    using namespace renderer;
+    using test::material_trial::Texel;
+    using test::material_trial::texture;
+    constexpr unsigned        side = 256, y = 73;
+    constexpr unsigned        chain_bytes = 4U * ((4U * side * side - 1U) / 3U);
+    constexpr scene::EntityId leaf_id = 10, glass_id = 20, wall_id = 30;
+    auto                      world = test::world();
+    world.lights.clear();
+    world.environment.strength = 0;
+    world.camera.position = {0, 0, -4};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2.F;
+    world.camera.near_distance_m = 1;
+    world.camera.far_distance_m = 33;
+    auto const panel = [&](scene::EntityId id, float width, float x, float z) -> assets::SurfaceMaterial& {
+        auto& row = world.sections.emplace_back(test::section(id, assets::PrimitiveKind::Plane));
+        row.transform = {width, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, x, 0, z, 1};
+        row.bounds = test::bounds(row);
+        row.material.base_color = {1, 1, 1};
+        return row.material;
+    };
+    auto& wall = panel(wall_id, 2, 0, 2);
+    wall.unlit = true;
+    auto& paint = wall.base_color_texture;
+    paint.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    paint.image = texture(side, [](unsigned x, unsigned) {
+        constexpr std::array columns{Texel{255, 0, 0, 255}, Texel{0, 0, 255, 255}, Texel{0, 255, 0, 255}, Texel{255, 255, 255, 255}};
+        return columns[x % 4];
+    });
+    auto& glass = panel(glass_id, 1, -.5F, 1);
+    glass.transmission = glass.index_of_refraction = 1;
+    glass.roughness = 0;
+    auto& leaf = panel(leaf_id, 2, 0, 0);
+    leaf.unlit = true;
+    leaf.alpha_cutoff = .75F;
+    auto& mask = leaf.base_color_texture;
+    mask.transform.offset[0] = .25F;
+    mask.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    // Columns 95 and 96 land in separate mip-one texels. Either average fails the cutoff.
+    mask.image =
+        texture(side, [](unsigned x, unsigned) { return Texel{0, 255, 255, static_cast<std::uint8_t>(x == 95 || x == 96 ? 255 : 0)}; });
+    world.bounds = {{-1, -1, -.01F}, {1, 1, 2.01F}};
+
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(side, side);
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::Off};
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.material_mip_upload_kib = 1;
+    view.set_interactive_world(world, frame);
+    auto const first_hits = [&] {
+        auto const ids = view.capture_surface_ids();
+        auto const probe = [&](unsigned x, scene::EntityId expected, float z) {
+            SCOPED_TRACE(x);
+            DirectX::XMFLOAT3 position{};
+            EXPECT_EQ(editor::pick_object(world, world.camera, static_cast<float>(x), y, side, side, nullptr, &position), expected);
+            EXPECT_NEAR(position.z, z, .00002F);
+            EXPECT_EQ(ids.pixels.at(y * side + x), expected);
+        };
+        // u=(x+.5)/256. The 64-column shift swaps leaf and hole at 32 and 96.
+        // Glass only spans the left half, so 194 directly exposes the wall.
+        probe(32, leaf_id, 0);
+        probe(96, glass_id, 1);
+        probe(194, wall_id, 2);
+    };
+    using RGB = std::array<float, 3>;
+    auto const colors = [&](RGB through, RGB exposed) {
+        auto const image = view.capture_linear();
+        auto const probe = [&](unsigned x, RGB expected) {
+            for (unsigned c = 0; c < 3; ++c)
+                EXPECT_NEAR(image.pixels.at((y * side + x) * 4 + c), expected[c], .003F) << x << " channel " << c;
+        };
+        probe(32, {0, 1, 1});
+        probe(96, through);
+        probe(194, exposed);
+    };
+    // A linear half rounds to sRGB 188, which decodes to .502886. Allow
+    // sampler and target rounding. Each wrong level differs by at least .49.
+    constexpr float      mid = .502886F;
+    constexpr std::array through{RGB{1, 0, 0}, RGB{mid, 0, mid}, RGB{mid, mid, mid}};
+    constexpr std::array exposed{RGB{0, 1, 0}, RGB{mid, 1, mid}, RGB{mid, mid, mid}};
+    for (unsigned mip : {2U, 1U, 0U}) {
+        SCOPED_TRACE(mip);
+        frame.material_mip_upload_kib = 1;
+        view.draw(world.camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(test::visibility_buffer.matches(plan));
+        ASSERT_TRUE(plan.executes(Stage::ViewLayers));
+        ASSERT_TRUE(includes(plan.pass(Stage::ViewLayers).writes, FrameProduct::SurfaceId));
+        ASSERT_FALSE(plan.full_material_reader);
+        EXPECT_EQ(view.material_mips().pinned, 1U);
+        EXPECT_EQ(view.material_mips().pinned_bytes, chain_bytes);
+        ASSERT_EQ(view.material_mips().streamed, 1U);
+        ASSERT_EQ(view.material_mips().resident_mip, mip);
+        EXPECT_EQ(view.material_mips().requested_mip, 0U);
+        first_hits();
+        colors(through[mip], exposed[mip]);
+        if (mip != 0) {
+            frame.material_mip_upload_kib = mip == 2 ? 64U : 256U;
+            view.prepare(world.camera, frame);
+            ASSERT_EQ(view.material_mips().pending, 1U);
+            device.wait_idle();
+        }
+    }
+
+    // Composable software primary excludes glass and adds it back in raster.
+    // The path denoiser's first-hit guides trace the boundary itself.
+    test::software_primary.apply(frame);
+    frame.path_transport = frame.reference_denoise = true;
+    frame.reference_samples = 1;
+    view.set_interactive_world(world, frame);
+    for (unsigned bounces : {1U, 2U}) {
+        SCOPED_TRACE(bounces);
+        frame.reference_bounces = bounces;
+        view.draw(world.camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_TRUE(test::software_primary.matches(plan));
+        ASSERT_TRUE(plan.executes(Stage::Surface));
+        ASSERT_TRUE(includes(plan.pass(Stage::Surface).reads, FrameProduct::RayScene));
+        ASSERT_TRUE(includes(plan.pass(Stage::Surface).writes, FrameProduct::SurfaceId));
+        ASSERT_FALSE(plan.executes(Stage::ViewLayers));
+        ASSERT_TRUE(plan.executes(Stage::Reference));
+        ASSERT_FALSE(plan.path_uses_surface());
+        ASSERT_EQ(plan.effective.reference_bounces, bounces);
+        ASSERT_EQ(plan.full_material_reader, Stage::Surface);
+        EXPECT_EQ(view.material_mips().pinned, 2U);
+        EXPECT_EQ(view.material_mips().pinned_bytes, 2U * chain_bytes);
+        EXPECT_EQ(view.material_mips().streamed, 0U);
+        first_hits();
+        // Linear readback uses the raw path history. The unlit colors are
+        // immediate except behind glass, where a second hit is required.
+        // Matched indices give unit transmission straight to the red column.
+        colors(bounces == 1 ? RGB{} : through[0], exposed[0]);
+    }
 }
 
 TEST(EditorViewportPicking, PointAndLineCoverage) { point_and_line_coverage(); }
