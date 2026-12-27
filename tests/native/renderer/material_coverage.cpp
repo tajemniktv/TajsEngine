@@ -5,11 +5,16 @@
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <format>
+#include <iostream>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace tajs;
@@ -467,7 +472,8 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
     options.ray_counters = false;
     graphics::configure_graphics_diagnostics(options);
     graphics::Device device(test::validation());
-    Renderer         view(device, test::shader_assets());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
     view.resize(2U * side, side);
     auto world = coverage_world(1);
     world.sections.erase(world.sections.begin() + 1);
@@ -514,7 +520,12 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
         frame.static_mesh_lod_error_pixels = reduced ? .001F : 0.F;
         frame.mesh_page_budget_kib = reduced ? 1U : 0U;
     };
-    auto const check = [&](unsigned offset, unsigned mip) {
+    struct Observation {
+        std::vector<Renderer::SourceHit> hits;
+        std::vector<std::uint8_t>        depth;
+        core::LinearImage                image;
+    };
+    auto const check = [&](unsigned offset, unsigned mip, Observation* capture = nullptr) {
         SCOPED_TRACE(std::format("shadow={} offset={} mip={}", static_cast<unsigned>(frame.technique), offset, mip));
         view.draw(world.camera, frame);
         auto const& plan = view.frame_plan();
@@ -528,10 +539,13 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
             ASSERT_FALSE(plan.pass(stage).required);
         }
         EXPECT_EQ(plan.effective.material_mip_upload_kib, frame.material_mip_upload_kib);
-        EXPECT_EQ(view.material_mips().pinned, 1U);
-        EXPECT_EQ(view.material_mips().streamed, 1U);
-        ASSERT_EQ(view.material_mips().resident_mip, mip);
-        auto const hit = view.capture_source_hits().at(128U * 2U * side + side + 128U);
+        bool const streaming = frame.material_mip_upload_kib != 0;
+        EXPECT_EQ(view.material_mips().pinned, streaming ? 1U : 2U);
+        EXPECT_EQ(view.material_mips().streamed, streaming ? 1U : 0U);
+        if (streaming)
+            ASSERT_EQ(view.material_mips().resident_mip, mip);
+        auto       hits = view.capture_source_hits();
+        auto const hit = hits.at(128U * 2U * side + side + 128U);
         ASSERT_EQ(hit.entity, paint);
         EXPECT_EQ(hit.triangle == ~0U, frame.gpu_geometry);
         if (frame.gpu_geometry) {
@@ -540,7 +554,7 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
             EXPECT_EQ(detail.routing.recovered, 0U);
             EXPECT_GT(detail.unmet_pages, 0U);
         }
-        auto const image = view.capture_linear();
+        auto       image = view.capture_linear();
         auto const red = [&](unsigned x) { return image.pixels.at((128U * 2U * side + x) * 4U); };
         // White diffuse response is pi*sqrt(2) * cos(45 degrees) / pi.
         // Test map interiors away from edges. Rays must also resolve
@@ -556,6 +570,11 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
         // 82 and 250 average in linear light to sRGB 191. Allow device
         // sRGB conversion and half-float storage error.
         EXPECT_NEAR(red(side + 128U), mip ? .520996F : .955973F, .003F);
+        if (capture) {
+            ASSERT_TRUE(traced);
+            capture->hits = std::move(hits);
+            capture->depth = view.capture_visibility().depth;
+        }
         if (offset == 0U) {
             // Repeat this exact pose with counters. The left panel alone
             // casts a segment at every pixel and half its mask is opaque.
@@ -584,18 +603,65 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
             options.ray_counters = false;
             graphics::configure_graphics_diagnostics(options);
         }
+        if (capture)
+            capture->image = std::move(image);
     };
+    Observation exact, reduced, exact_coarse, reduced_coarse;
+    frame.technique = Technique::RayTraced;
+    frame.material_mip_upload_kib = 0;
+    pages(false);
+    view.set_capture_world(world, {&frame, 1});
+    ASSERT_NO_FATAL_FAILURE(check(0U, 0U, &exact));
+    pages(true);
+    view.set_capture_world(world, {&frame, 1});
+    ASSERT_NO_FATAL_FAILURE(check(0U, 0U, &reduced));
+    pages(false);
+    frame.technique = Technique::Hard;
+    frame.material_mip_upload_kib = 1U;
     view.set_interactive_world(world, frame);
     ASSERT_NO_FATAL_FAILURE(check(0U, 2U));
     frame.technique = Technique::RayTraced;
     view.set_interactive_world(world, frame);
-    ASSERT_NO_FATAL_FAILURE(check(0U, 2U));
+    ASSERT_NO_FATAL_FAILURE(check(0U, 2U, &exact_coarse));
     pages(true);
     // Cook the grid at the page transition. An intervening exact camera
     // releases the page selection, so warming before that camera is too early.
     view.set_capture_world(world, {&frame, 1});
     view.set_interactive_world(world, frame);
-    ASSERT_NO_FATAL_FAILURE(check(0U, 2U));
+    ASSERT_NO_FATAL_FAILURE(check(0U, 2U, &reduced_coarse));
+    // At fixed geometry a texture publication cannot change a winning
+    // face. Across cuts the depth changes, but XY and UV remain affine.
+    ASSERT_TRUE(exact.hits == exact_coarse.hits && reduced.hits == reduced_coarse.hits);
+    ASSERT_TRUE(exact.depth == exact_coarse.depth && reduced.depth == reduced_coarse.depth);
+    EXPECT_TRUE(exact.depth != reduced.depth);
+    unsigned wrong_coverage = 0, wrong_sample = 0, changed_paint = 0;
+    float    interaction = 0;
+    for (unsigned y = 0; y < side; ++y) {
+        for (unsigned x = 0; x < side * 2U; ++x) {
+            unsigned const pixel = y * 2U * side + x;
+            bool const     panel = x < side;
+            auto const     id = panel ? backing : paint;
+            wrong_coverage += exact.hits.at(pixel).entity != id || reduced.hits.at(pixel).entity != id;
+            // Independent mask and checkerboard expectations. Y increases
+            // down the viewport and up the source UV chart.
+            float const visible = x < 64U || (x >= 128U && x % 2U) ? 0.F : 1.F;
+            float const texel = ((x ^ (side - 1U - y)) & 2U) ? .955973F : .084376F;
+            auto const  red = [&](Observation const& o) { return o.image.pixels.at(4U * pixel); };
+            float const a = red(exact), b = red(reduced), c = red(exact_coarse), d = red(reduced_coarse);
+            auto const  matches = [&](float value, float expected) {
+                return std::abs(value - (panel ? visible : expected)) <= (panel ? .002F : .003F);
+            };
+            wrong_sample += !matches(a, texel) || !matches(b, texel) || !matches(c, .520996F) || !matches(d, .520996F);
+            changed_paint += !panel && std::abs(a - c) > .4F && std::abs(b - d) > .4F;
+            interaction = std::max(interaction, std::abs((d - b) - (c - a)));
+        }
+    }
+    EXPECT_EQ(wrong_coverage, 0U);
+    EXPECT_EQ(wrong_sample, 0U);
+    EXPECT_EQ(changed_paint, side * side);
+    EXPECT_LE(interaction, .006F);
+    std::cout << "Cutout and paint changed=" << changed_paint << " wrong_coverage=" << wrong_coverage << " wrong_sample=" << wrong_sample
+              << " max_interaction=" << interaction << '\n';
     // A one-texel edit reverses every alternating shadow without moving
     // the geometry. A stale binding would keep the preceding pattern.
     mask.transform.offset = {1.F / side, 0.F};
@@ -630,18 +696,84 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
     EXPECT_EQ(view.frame_plan().availability.ray_scene, RaySceneStatus::Unavailable);
     EXPECT_EQ(view.trace_shadow_segment({-1, 0, 1}, {-1, -3, -2}).status, ShadowSegmentStatus::Unavailable);
     EXPECT_EQ(view.material_mips().streamed, 1U);
-    EXPECT_NEAR(view.capture_linear().pixels.at((128U * 2U * side + side + 128U) * 4U), .520996F, .003F);
+    EXPECT_FALSE(view.frame_plan().executes(Stage::Visibility));
+    auto const unshadowed = view.capture_linear();
+    for (unsigned y = 0; y < side; ++y)
+        for (unsigned x = 0; x < side * 2U; ++x)
+            ASSERT_NEAR(unshadowed.pixels.at(4U * (y * 2U * side + x)), x < side ? 1.F : .520996F, .003F) << x << "," << y;
     frame.technique = Technique::RayTraced;
     view.set_interactive_world(world, frame);
     ASSERT_NO_FATAL_FAILURE(check(1U, 2U));
     // Aliasing an opaque product into a coverage binding must pin it
     // across the view, even when the mask is off screen.
+    auto const cutout = mask.image;
     mask.image = grid.material.base_color_texture.image;
     view.set_interactive_world(world, frame);
     view.draw(world.camera, frame);
     EXPECT_EQ(view.material_mips().pinned, 1U);
     EXPECT_EQ(view.material_mips().streamed, 0U);
     EXPECT_EQ(view.capture_linear().pixels.at((128U * 2U * side + 96U) * 4U), 0.F);
+
+    // Let an exact camera keep an older paint revision. Only one
+    // promotion fits next to the reduced camera's required pages.
+    mask.image = cutout;
+    mask.transform.offset = {};
+    frame.material_mip_upload_kib = 512U;
+    auto const old_frame = frame;
+    pages(true);
+    view.set_capture_world(world, {&frame, 1});
+    device.wait_idle();
+    auto const streaming = [&] { return device.gpu_memory_snapshot().streaming; };
+    auto const baseline = streaming();
+    auto const compare = [&](unsigned mip, Observation const& expected) {
+        Observation actual;
+        ASSERT_NO_FATAL_FAILURE(check(0U, mip, &actual));
+        EXPECT_TRUE(actual.hits == expected.hits);
+        EXPECT_TRUE(actual.depth == expected.depth);
+        EXPECT_TRUE(actual.image.pixels == expected.image.pixels);
+    };
+    std::uint64_t occupied = 0;
+    {
+        auto prior = world;
+        prior.sections.back().material.base_color_texture.image =
+            texture(side, [](unsigned x, unsigned y) { return ((x ^ y) & 2U) ? Texel{82, 64, 20, 255} : Texel{250, 64, 20, 255}; });
+        Renderer other(device, test::shader_assets(), resources);
+        other.resize(2U * side, side);
+        other.set_interactive_world(prior, old_frame);
+        other.prepare(prior.camera, old_frame);
+        device.wait_idle();
+        auto const previous = [&] {
+            other.draw(prior.camera, old_frame);
+            EXPECT_EQ(other.material_mips().resident_mip, 0U);
+            EXPECT_EQ(other.material_mips().streamed, 1U);
+            EXPECT_NEAR(other.capture_linear().pixels.at((128U * 2U * side + side + 128U) * 4U), .084376F, .003F);
+        };
+        previous();
+        occupied = streaming().allocated_bytes;
+        ASSERT_GT(occupied, baseline.allocated_bytes);
+        device.set_streaming_allocation_limit(occupied);
+        view.set_interactive_world(world, frame);
+        ASSERT_NO_FATAL_FAILURE(compare(2U, reduced_coarse));
+        EXPECT_EQ(view.material_mips().requested_mip, 0U);
+        EXPECT_EQ(view.material_mips().admitted_mip, 2U);
+        EXPECT_EQ(view.material_mips().coarser_than_requested, 1U);
+        EXPECT_EQ(view.material_mips().gpu_admission_blocked, 1U);
+        EXPECT_EQ(view.material_mips().pending, 0U);
+        previous();
+        EXPECT_EQ(streaming().allocated_bytes, occupied);
+    }
+    device.wait_idle();
+    EXPECT_EQ(streaming().allocated_bytes, baseline.allocated_bytes);
+    view.prepare(world.camera, frame);
+    ASSERT_EQ(view.material_mips().pending, 1U);
+    device.wait_idle();
+    ASSERT_NO_FATAL_FAILURE(compare(0U, reduced));
+    EXPECT_EQ(view.material_mips().gpu_admission_blocked, 0U);
+    EXPECT_EQ(view.material_mips().admitted_mip, 0U);
+    EXPECT_EQ(view.material_mips().coarser_than_requested, 0U);
+    EXPECT_EQ(streaming().allocated_bytes, occupied);
+    std::cout << "Cutout and paint backing baseline=" << baseline.allocated_bytes << " with_promotion=" << occupied << '\n';
+    device.set_streaming_allocation_limit(baseline.limit_bytes);
 }
 
 namespace {
