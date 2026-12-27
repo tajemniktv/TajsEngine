@@ -1726,11 +1726,23 @@ TEST(RendererTexturedSceneGpu, SharedPromotionSurvivesClosingUploaderAndRepeated
     ASSERT_EQ(streaming().allocated_bytes, full_charge);
     auto const uploaded = left.material_mips().uploaded_bytes;
     ASSERT_EQ(left.set_interactive_world(world, funded).texture_uploads, 0U);
-    read(left, funded, 1, true);
-    EXPECT_EQ(left.material_mips().gpu_admission_blocked, 0U);
-    EXPECT_EQ(left.material_mips().uploaded_bytes, uploaded);
-    EXPECT_EQ(streaming().allocated_bytes, full_charge);
-    left.prepare(far_view, funded);
+    // The active camera can leave and return repeatedly. The paused
+    // descriptor is still the sole owner of mip 0 between those visits.
+    for (unsigned visit = 0; visit < 3; ++visit) {
+        SCOPED_TRACE(visit);
+        read(left, funded, 1, true);
+        EXPECT_EQ(left.material_mips().gpu_admission_blocked, 0U);
+        EXPECT_EQ(left.material_mips().uploaded_bytes, uploaded);
+        EXPECT_EQ(streaming().allocated_bytes, full_charge);
+        left.prepare(far_view, funded);
+        device.wait_idle();
+        ASSERT_EQ(left.material_mips().resident_mip, 3U);
+        auto const paused_right = right.footprints().textures;
+        ASSERT_EQ(paused_right.size(), 1U);
+        ASSERT_TRUE(paused_right.front().stream);
+        EXPECT_EQ(paused_right.front().stream->resident, 0U);
+        EXPECT_EQ(streaming().allocated_bytes, full_charge);
+    }
     right.prepare(far_view, funded);
     device.wait_idle();
     EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);

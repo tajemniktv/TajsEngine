@@ -320,6 +320,16 @@ unsigned scheduled_mip(MaterialMipStream const& stream) {
     return stream.mip(*stream.resident) - (stream.partial_bytes != 0);
 }
 
+// A paused descriptor may outlive several trips to the coarse level.
+// Only a completed suffix can be rediscovered by another funded reader.
+void demote_to_coarse(MaterialMipStream& stream) {
+    if (stream.resident == stream.coarse)
+        return;
+    if (!stream.pending && !stream.partial_bytes)
+        stream.retained = stream.resident;
+    stream.resident = stream.coarse;
+}
+
 // Upload submissions retain their own targets until completion. Dropping
 // an unpublished suffix never changes an existing reader's descriptor.
 void abandon_promotion(MaterialMipStream& stream, bool preserve_backing, MaterialMipStats& stats) {
@@ -521,10 +531,8 @@ void MaterialTextures::release_mip_demand(Publication const* replacement) {
         // A live reader can already be displaying a completed suffix
         // another view paid for. Let it renew or release that binding on
         // its own next prepare, without discarding it on the payer's exit.
-        if (requested == coarse && stream.resident != stream.coarse) {
-            stream.retained = stream.resident;
-            stream.resident = stream.coarse;
-        }
+        if (requested == coarse)
+            demote_to_coarse(stream);
     }
 }
 
@@ -670,7 +678,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
             }
         }
         if (&stream == release || merged == coarse || yielding_exclusive_detail)
-            stream.resident = stream.coarse;
+            demote_to_coarse(stream);
         auto& current = current_.entries[slot];
         if (current != stream.resident) {
             ID3D12Resource* retired[] = {current->texture.resource.Get()};
