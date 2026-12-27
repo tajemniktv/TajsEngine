@@ -19,9 +19,10 @@ using Clock = std::chrono::steady_clock;
 // Like native_editor.begin_press, accommodate an unattended launcher that
 // cannot transfer foreground activation. Never click through another window.
 void focus(SceneViewport view) {
-    auto window = view.host.window.handle();
+    auto       window = view.host.window.handle();
+    auto const active = [&] { return platform::Window::presentable_foreground() == window && GetActiveWindow() == window; };
     SetForegroundWindow(window);
-    if (platform::Window::presentable_foreground() == window)
+    if (active())
         return;
     RECT  bounds{};
     POINT previous{};
@@ -34,20 +35,26 @@ void focus(SceneViewport view) {
     click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
     click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
     bool const sent = SetCursorPos(caption.x, caption.y) && WindowFromPoint(caption) == window && SendInput(2, click, sizeof(INPUT)) == 2;
-    // Windows delivers synthetic mouse input asynchronously. Keep the test
-    // window above its sibling until the activation has actually arrived.
+    // Let the click activate the test application before selecting a view.
+    // The detached sibling can still own the thread's pending activation.
+    // A second foreground request before that handoff can win briefly and
+    // return us to the wrong view on the next editor tick.
     auto const deadline = Clock::now() + std::chrono::seconds(2);
-    while (sent && platform::Window::presentable_foreground() != window && Clock::now() < deadline) {
+    while (sent && Clock::now() < deadline) {
         if (!view.host.window.poll(true))
             break;
-        SetForegroundWindow(window);
-        if (platform::Window::presentable_foreground() != window)
-            MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
+        auto const foreground = platform::Window::presentable_foreground();
+        if (foreground && GetWindowThreadProcessId(foreground, nullptr) == GetCurrentThreadId()) {
+            if (foreground != window)
+                SetForegroundWindow(window);
+            if (active())
+                break;
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
     }
     SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
     SetCursorPos(previous.x, previous.y);
-    require(sent && platform::Window::presentable_foreground() == window,
-            std::format("Failed to focus test window {} click sent {}", view.host.host, sent));
+    require(sent && active(), std::format("Failed to focus test window {} click sent {}", view.host.host, sent));
 }
 
 void exercise_pair(test::ViewportProbe const& probe) {
