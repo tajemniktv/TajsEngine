@@ -83,6 +83,10 @@ constexpr std::size_t cpu_row_limit = 4096;
 constexpr auto        backing_limit = mesh_page_backing_limit;
 constexpr auto        page_group = graphics::MemorySubsystem::MeshPages;
 
+bool fits_cpu_rows(std::size_t used, std::size_t pages, std::size_t instances) {
+    return used <= cpu_row_limit && instances && pages <= (cpu_row_limit - used) / instances;
+}
+
 std::size_t draw_bytes(MeshPageDraw const& draw) {
     return assets::mesh_geometry_bytes(*draw.mesh) + (draw.clusters ? draw.clusters->clusters.size() * sizeof(assets::MeshCluster) : 0U) +
            (draw.source_triangles ? draw.source_triangles->size() * sizeof(unsigned) : 0U);
@@ -287,7 +291,7 @@ void MeshPageCache::publish(Entry& entry, RenderResources& resources, bool clust
     }
     auto const feedback_after =
         entry.gpu_geometry ? PageFeedback::remaining_after_source(feedback_remaining, count, entry.instances) : feedback_remaining;
-    if (!feedback_after || (!entry.gpu_geometry && count > (cpu_row_limit - stats.page_rows) / entry.instances)) {
+    if (!feedback_after || (!entry.gpu_geometry && !fits_cpu_rows(stats.page_rows, count, entry.instances))) {
         fail(MeshPageFallback::RowLimit);
         original();
         return;
@@ -874,24 +878,53 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
     std::stable_sort(requests.begin(), requests.end(),
                      [](auto const& a, auto const& b) { return a.current != b.current ? a.current : a.priority > b.priority; });
     stats.requested = requests.size();
-    std::size_t payload = 0;
-    for (auto const& request : requests) {
-        auto&       entry = *request.entry;
-        auto const& page = entry.hierarchy->pages[request.page];
-        auto        selected = request.desired;
-        stats.requested_bytes += page.bytes(selected);
-        while (selected < page.fallback_level() && page.bytes(selected) > budget - payload) {
-            ++selected;
+    // Reserve fixed page rows in publication order before ranking detail
+    // by projected error. A rejected source draws its original mesh and
+    // cannot consume any part of the detail budget.
+    std::vector<bool> denied;
+    auto const        reserve_rows = [&] {
+        denied.clear();
+        if (!resources || order.empty() || order.front()->gpu_geometry)
+            return;
+        std::size_t rows = 0;
+        for (auto const* entry : order) {
+            if (entry->recover)
+                continue;
+            auto const count = entry->hierarchy->pages.size();
+            if (fits_cpu_rows(rows, count, entry->instances)) {
+                rows += count * entry->instances;
+            } else {
+                if (denied.empty())
+                    denied.resize(order.size());
+                denied[entry->source_order] = true;
+            }
         }
-        if (selected != request.desired) {
-            stats.fallback = MeshPageFallback::DetailBudget;
+    };
+    auto const rejected = [&](Entry const& entry) { return !denied.empty() && denied[entry.source_order]; };
+    auto const admit_detail = [&] {
+        reserve_rows();
+        auto payload = stats.recovery_growth_bytes;
+        stats.requested_bytes = 0;
+        for (auto const& request : requests) {
+            auto&       entry = *request.entry;
+            auto const& page = entry.hierarchy->pages[request.page];
+            stats.requested_bytes += page.bytes(request.desired);
+            auto& selected = entry.selected[request.page];
+            if (entry.recover || rejected(entry)) {
+                selected = page.fallback_level();
+                continue;
+            }
+            selected = request.desired;
+            while (selected < page.fallback_level() && page.bytes(selected) > budget - payload)
+                ++selected;
+            if (selected != request.desired)
+                stats.fallback = MeshPageFallback::DetailBudget;
+            if (selected != page.fallback_level())
+                payload += page.bytes(selected);
         }
-        if (selected == page.fallback_level()) {
-            continue;
-        }
-        entry.selected[request.page] = selected;
-        payload += page.bytes(selected);
-    }
+        return payload;
+    };
+    auto payload = admit_detail();
     // Replace a whole forest atomically. An exact source is one camera row,
     // never an extra draw layered on top of a degraded page. Equal page
     // products can belong to distinct immutable raster meshes, so price each
@@ -905,7 +938,7 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         std::vector<Entry*>                  priority;
         for (auto const& request : requests) {
             auto* entry = request.entry;
-            if (misses_current(request) && candidates.try_emplace(entry).second)
+            if (!rejected(*entry) && misses_current(request) && candidates.try_emplace(entry).second)
                 priority.push_back(entry);
         }
         // Fixed map casters require source VB + IB on this publication, even
@@ -955,7 +988,11 @@ void MeshPageCache::select(scene::RenderWorldSnapshot const& world, scene::Camer
         }
         // A retained source can release enough space for another source's
         // entire page. Reconsider those requests before compact branches.
-        if (payload < before_recovery) {
+        if (!denied.empty() && std::ranges::any_of(priority, [](auto* entry) { return entry->recover; })) {
+            // Recovery can also free rows. Replay the original ranking so
+            // newly eligible sources compete at their actual priority.
+            payload = admit_detail();
+        } else if (payload < before_recovery) {
             for (auto const& request : requests) {
                 auto&       entry = *request.entry;
                 auto const& page = entry.hierarchy->pages[request.page];

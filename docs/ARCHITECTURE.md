@@ -1524,6 +1524,12 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
+The fixed camera path reserves up to 4,096 CPU page rows in publication
+order. A source must fit every page times every placement before it can
+spend refinement bytes. Recovered sources free their rows. If others were
+excluded, the renderer reruns the same priority order with the remaining
+budget. GPU feedback has its own capacity checks.
+
 For both fixed pages and GPU detail, missing the current camera target
 under the payload budget triggers a whole-source recovery check. A
 speculative turn request alone cannot trigger recovery. Reuse drawable

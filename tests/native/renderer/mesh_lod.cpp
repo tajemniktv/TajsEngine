@@ -1615,6 +1615,98 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     EXPECT_FALSE(overflow.retry_admission);
     EXPECT_FALSE(overflow.choices.front().pages);
     EXPECT_TRUE(overflow.uploads.empty());
+
+    // A source drawn exactly after row rejection cannot use a refinement.
+    // The one page bought by 14 KiB must still reach a published source.
+    frame.mesh_page_budget_kib = 14;
+    frame.mesh_cluster_culling = false;
+    frame.recover_mesh_detail = false;
+    auto other = std::make_shared<assets::MeshAsset>(*row.mesh);
+    ++other->source_primitive_index; // Keep identical page costs but distinct immutable producers.
+    auto closer = row;
+    closer.mesh = other;
+    closer.primitive = static_cast<unsigned>(other->source_primitive_index);
+    test::set_translation(closer, {0, 0, -4});
+    closer.bounds = test::bounds(closer);
+    auto compete = [&](std::size_t first, std::size_t second, bool shadows = false) {
+        world.sections.assign(first, row);
+        world.sections.insert(world.sections.end(), second, closer);
+        for (std::size_t i = 0; i < world.sections.size(); ++i)
+            world.sections[i].id = i + 1;
+        MeshLodCache fresh(&resources); // No retained priority from a preceding selection.
+        return fresh.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.shadow_maps = shadows});
+    };
+    // Both fit here. The nearer source wins the only refinement even
+    // though its rows occur second. Its competitor was measured above.
+    auto const both_fit = compete(1, 1);
+    ASSERT_EQ(both_fit.choices.size(), 2U);
+    ASSERT_EQ(both_fit.status.paging.resident, 1U);
+    ASSERT_EQ(both_fit.status.paging.page_rows, 2 * ranges.size());
+    ASSERT_TRUE(both_fit.choices.front().pages && both_fit.choices.back().pages);
+    auto refined = [](auto const& draw) { return !draw->pinned; };
+    ASSERT_TRUE(std::ranges::none_of(*both_fit.choices.front().pages, refined));
+    ASSERT_EQ(std::ranges::count_if(*both_fit.choices.back().pages, refined), 1);
+
+    auto const capacity = 4096U / ranges.size();
+    ASSERT_GT(capacity, 1U);
+    for (bool cumulative : {false, true}) {
+        SCOPED_TRACE(cumulative ? "only the combined placements overflow" : "the nearer source alone overflows");
+        auto const  first = cumulative ? capacity : 1U;
+        auto const  second = cumulative ? 1U : capacity + 1U;
+        auto const  limited = compete(first, second);
+        auto const& pages = limited.status.paging;
+        ASSERT_EQ(limited.choices.size(), first + second);
+        ASSERT_EQ(pages.row_denied, 1U);
+        EXPECT_EQ(pages.device_denied, 0U);
+        EXPECT_EQ(pages.backing_denied, 0U);
+        EXPECT_FALSE(limited.retry_admission);
+        // Check the cut that actually fit without prescribing a global
+        // priority between two sources that would each fit by themselves.
+        bool const kept_first = limited.choices.front().pages != nullptr;
+        ASSERT_TRUE(cumulative || kept_first);
+        auto const& kept = kept_first ? limited.choices.front() : limited.choices.back();
+        auto const& reference = kept_first ? fine : *both_fit.choices.back().pages;
+        ASSERT_TRUE(kept.pages);
+        EXPECT_EQ(pages.page_rows, (kept_first ? first : second) * ranges.size());
+        EXPECT_EQ(pages.routing.admission, kept_first ? second : first);
+        for (std::size_t i = 0; i < limited.choices.size(); ++i) {
+            auto const& choice = limited.choices[i];
+            if ((i < first) == kept_first) {
+                EXPECT_EQ(choice.pages, kept.pages);
+            } else {
+                EXPECT_FALSE(choice.pages);
+                EXPECT_EQ(choice.mesh, world.sections[i].mesh);
+                ASSERT_TRUE(choice.cuts);
+                EXPECT_EQ(choice.cuts->camera, GeometryCut::Source);
+            }
+        }
+        EXPECT_EQ(pages.resident, 1U);
+        EXPECT_EQ(pages.admitted, 1U);
+        EXPECT_EQ(pages.requested_bytes, both_fit.status.paging.requested_bytes);
+        if (kept_first)
+            EXPECT_EQ(pages.unmet_pages, detail.unmet_pages);
+        ASSERT_EQ(kept.pages->size(), reference.size());
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            EXPECT_EQ(kept.pages->at(i)->level, reference[i]->level);
+    }
+
+    // The map already requires the first mesh's exact buffers. Recovering it
+    // frees its rows and the second mesh now fits even though the page budget
+    // is unchanged. The noncaster needs its own paid camera refinement.
+    row.casts_shadows = true;
+    closer.casts_shadows = false;
+    frame.recover_mesh_detail = true;
+    auto const  recovered = compete(capacity, 1U, true);
+    auto const& freed = recovered.status.paging;
+    EXPECT_EQ(freed.routing.recovered, capacity);
+    EXPECT_EQ(freed.recovery_growth_bytes, 0U);
+    EXPECT_EQ(freed.row_denied, 0U);
+    EXPECT_EQ(freed.page_rows, ranges.size());
+    EXPECT_EQ(freed.admitted, 1U);
+    EXPECT_EQ(freed.resident, 1U);
+    EXPECT_EQ(freed.requested_bytes, both_fit.status.paging.requested_bytes);
+    ASSERT_TRUE(recovered.choices.back().pages);
+    EXPECT_EQ(std::ranges::count_if(*recovered.choices.back().pages, refined), 1);
     device.wait_idle();
 }
 
