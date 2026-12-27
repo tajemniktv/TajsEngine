@@ -612,7 +612,7 @@ row-major little-endian unsigned 64-bit file (`.u64`) to preserve entity
 identity. Use `--primary-visibility raster` or `--primary-visibility software_ray`
 for a view-only override. Capture Path Reference separately with
 `--output path-reference`. For example, inspect a standalone Lab scene with
-`python tools/validation/output_audit.py --project projects/Lab/Content/glTF/MultiUVTest/MultiUVTest.tscene --camera 4 --primary-visibility raster --all`.
+`python tools/validation/output_audit.py --project projects/Lab/Content/Imported/glTF/MultiUVTest/MultiUVTest.tscene --camera 4 --primary-visibility raster --all`.
 Standalone scenes use native 854×480 and a 16-sample, four-bounce reference.
 The combined Lab stress view uses 320×180 and a one-sample, two-bounce
 reference. An unavailable output records its reasons and leaves the audit
@@ -724,7 +724,7 @@ The separate Lab route takes a local native Scene. From the repository root
 with CarConcept imported into Lab, run
 
 ```powershell
-$env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\glTF\CarConcept\CarConcept.tscene"
+$env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\Imported\glTF\CarConcept\CarConcept.tscene"
 & .\cmake-build-clang-development\TajsEngine.exe --test --gtest_also_run_disabled_tests --gtest_filter=RendererGeometryComparisonGpu.DISABLED_LabDemandRoute
 ```
 
@@ -759,7 +759,7 @@ for separate experiments. Run timings without validation or concurrent GPU work.
 
 For the material comparison, point `TAJS_DEMAND_SCENE` at each imported
 Scene in turn, for example
-`$env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\glTF\AlphaBlendModeTest\AlphaBlendModeTest.tscene"`.
+`$env:TAJS_DEMAND_SCENE = "$PWD\projects\Lab\Content\Imported\glTF\AlphaBlendModeTest\AlphaBlendModeTest.tscene"`.
 The fixed 320×180 view uses a directional light if the Scene has none.
 Each pair reverses execution order. Each timed pass collects 40 frames
 after five warmups. The software primary and shadow passes include hit
@@ -1291,6 +1291,32 @@ against unsimplified indexed meshes with paging and cluster draws off.
 The default paired control retains conventional paging. Use ordinary single
 runs for `--compare`.
 
+Each arm's `exposure` in `motion.json` reports measured frames with routed
+pages, exact recovery, streaming, pins and pending uploads. Check
+`geometry_demand`, `mip_policy`, `full_chain_readers` and the finest mip
+ranges together. `comparison.first_differences` gives the first differing
+pose per field, including changes between matching endpoints. Pose indices
+include warmups. The comparisons exclude them. A `configuration` result
+names the extra differences or missing observations. Even
+`matched_reported_controls` requires separate evidence of the actual cut,
+sampled texture levels, output and work before attributing cost to a single
+algorithm.
+
+Check `exposure.provider_fallbacks`, `fallback_reasons` and `denied_resources`
+even when both arms match. The cooking count includes the draw that
+publishes the final result. `first_differences.stages` distinguishes cached,
+inactive and executed stages. `material_footprint_requests` counts camera
+requests before merging. Compare `material_mips` for residency and pressure,
+and `material_transfers` for upload, copy, reuse and stale work since the
+preceding draw. With no warmup the first transfer delta is unknown.
+
+For hitches during page changes, inspect `material_charts`. It separates
+warmups, measured poses with a geometry publication and other measured
+poses. `build_ms` times CPU partitioning of indexed meshes into UV islands
+on cache misses. The group also reports referenced vertices, reuse by
+placement and draw times. The worst chart build and worst draw can occur on
+different poses. Check both against `capture.json` before assigning a cost.
+
 For repeated paired runs, `--pack-cache PATH` accepts a separate copy of the
 Lab Packs directory on the output volume. Each snapshot uses a private
 database and links only the immutable cached packs. The benchmark checks
@@ -1312,8 +1338,11 @@ and size. Keep its PFM files in place. This measures endpoint differences only.
 
 `motion.json` reports median, nearest-rank p95 and p99 separately for GPU time
 from the first to last stage timestamp, CPU command recording and the synchronous
-draw including preparation and GPU wait. Pass summaries include executed draws
-only. These offscreen measurements exclude presentation and image readback.
+draw including preparation and GPU wait. At 16.67, 33.33, 50 and 100 ms,
+`spikes_ms` counts frames strictly over the limit and the longest streak.
+`excess_ms` sums only the time beyond that limit on those frames. Recovery
+indices start at zero on the first measured frame. Pass summaries include
+executed draws only. These offscreen measurements exclude presentation and image readback.
 Check provider fallbacks, render size and memory alongside timings. Each
 `capture.json` retains every pose and sample, including the discarded warmups.
 Replay a `route.json` with `--camera-route` on a lighting capture with an explicit

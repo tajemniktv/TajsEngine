@@ -1,6 +1,7 @@
 """Measure completed offscreen frames on generated fixtures or imported Lab geometry."""
 
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
@@ -25,14 +26,14 @@ FIXTURES = {
 
 LAB = ROOT / "projects/Lab/Lab.tproject"
 GEOMETRY = {
-    "intel-sponza": (LAB, "Content/IntelSponza/NewSponza_Main_Yup_003/NewSponza_Main_Yup_003.tscene"),
-    "hidden-alley": (LAB, "Content/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
+    "intel-sponza": (LAB, "Content/Imported/IntelSponza/NewSponza_Main_Yup_003/NewSponza_Main_Yup_003.tscene"),
+    "hidden-alley": (LAB, "Content/Imported/HiddenAlley/ph_hidden_alley/ph_hidden_alley.tscene"),
     "lab-chess": (LAB, "Content/Levels/Lab.tscene"),
     "chess-dolly": (LAB, "Content/Levels/Lab.tscene"),
-    "box-close": (LAB, "Content/glTF/Box/Box.tscene"),
-    "rock-ring": (LAB, "Content/glTF/NodePerformanceTest/NodePerformanceTest.tscene"),
-    "verdant-trail": (LAB, "Content/VerdantTrail/verdant_trail/verdant_trail.tscene"),
-    "moon": (LAB, "Content/Moon/ph_moon/ph_moon.tscene"),
+    "box-close": (LAB, "Content/Imported/glTF/Box/Box.tscene"),
+    "rock-ring": (LAB, "Content/Imported/glTF/NodePerformanceTest/NodePerformanceTest.tscene"),
+    "verdant-trail": (LAB, "Content/Imported/VerdantTrail/verdant_trail/verdant_trail.tscene"),
+    "moon": (LAB, "Content/Imported/Moon/ph_moon/ph_moon.tscene"),
 }
 
 
@@ -93,7 +94,8 @@ def spikes(values):
             streak = streak + 1 if value > limit else 0
             longest = max(longest, streak)
             count += value > limit
-        result[str(limit)] = {"frames": count, "longest_run": longest, "recovery_indices": recoveries, "unrecovered_tail": streak}
+        result[str(limit)] = {"frames": count, "longest_run": longest, "recovery_indices": recoveries,
+                              "unrecovered_tail": streak, "excess_ms": math.fsum(v - limit for v in values if v > limit)}
     return result
 
 
@@ -150,6 +152,41 @@ def cooking_metrics(captures, warmups, initial):
         "progress": [dict(draw_index=i, pending=pending[i], warmup=i < warmups,
                           draw_wait_ms=samples[i]["draw_wait_ms"]) for i in transitions],
     }
+
+
+def chart_metrics(captures, warmups):
+    """Keep initial work out of the cost of republishing an already visible mesh."""
+    groups = {"warmup": [], "publication": [], "other": []}
+    for index, frame in enumerate(captures):
+        sample = frame["route_sample"]
+        mips = frame["material_mips"]
+        counters = [mips.get(key) for key in ("chart_builds", "chart_vertices", "chart_cache_hits")]
+        elapsed = mips.get("chart_build_ms")
+        publications = sample.get("geometry_updates", {}).get("publications")
+        if None in (*counters, elapsed, publications):
+            return None
+        if (any(type(n) is not int or n < 0 for n in (*counters, publications))
+                or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0
+                or not counters[0] and (counters[1] or elapsed)):
+            raise ValueError(f"Invalid material chart work at pose {index}.")
+        group = "warmup" if index < warmups else "publication" if publications else "other"
+        groups[group].append((index, mips, sample["draw_wait_ms"]))
+    result = {}
+    for group, rows in groups.items():
+        if not rows:
+            continue
+        peak = max(rows, key=lambda row: row[1]["chart_build_ms"])
+        result[group] = {
+            "frames": len(rows),
+            "build_frames": sum(bool(m["chart_builds"]) for _, m, _ in rows),
+            "meshes_built": sum(m["chart_builds"] for _, m, _ in rows),
+            "vertices": sum(m["chart_vertices"] for _, m, _ in rows),
+            "cache_hits": sum(m["chart_cache_hits"] for _, m, _ in rows),
+            "build_ms": distribution([m["chart_build_ms"] for _, m, _ in rows]),
+            "peak_build_pose": peak[0] if peak[1]["chart_builds"] else None,
+            "draw_wait_ms": distribution([elapsed for _, _, elapsed in rows]),
+        }
+    return result
 
 
 def linear_grid(pixels, source, output):
@@ -264,9 +301,10 @@ def summarize(captures, poses, warmups, technique):
             for key in ("primitives", "vertex_invocations", "clip_input", "clip_output", "pixel_invocations", "passing_samples")}}
         for (stage, label), rows in intervals.items()
     ]
+    sections = [sample["geometry_sections"] for sample in samples]
     result["geometry_sections"] = {
-        key: distribution([sample["geometry_sections"][key] for sample in samples])
-        for key in samples[0]["geometry_sections"]
+        key: distribution([row[key] for row in sections]) if all(key in row for row in sections) else None
+        for key in sorted(set().union(*sections))
     }
     result["page_patch_frames"] = sum(sample["page_patch"] for sample in samples)
     result["geometry_cpu_ms"] = {}
@@ -320,7 +358,7 @@ def asset_digest(directory, cache=None):
 
 
 def pair_statistics(pairs, metrics=("gpu_ms", "draw_wait_ms", "cpu_record_ms")):
-    """Preserve run-to-run variance. Negative deltas mean lower cost with GPU geometry."""
+    """Negative deltas mean the candidate run took less time. Scope is assessed separately."""
     result = {}
     for metric in metrics:
         for percentile in ("p50", "p95", "p99", "max"):
@@ -343,6 +381,162 @@ def geometry_settings(control, enabled):
     return settings
 
 
+def geometry_observations(captures, warmups):
+    """Keep enough evidence to compare the same measured pose across both processes."""
+    for pose_index, frame in enumerate(captures[warmups:], warmups):
+        def count(source, key):
+            value = source.get(key)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"Invalid {key} at pose {pose_index}.")
+            return value
+
+        def flag(source, key):
+            value = source.get(key)
+            if value is not None and type(value) is not bool:
+                raise ValueError(f"Invalid {key} at pose {pose_index}.")
+            return value
+
+        sample = frame["route_sample"]
+        demand = sample.get("geometry_demand") or {}
+        sections = sample["geometry_sections"]
+        detail = sample.get("detail_pages", {})
+        effective = frame["effective_settings"]
+        mips = frame["material_mips"]
+        routing = {key: count(sections, key) for key in ("paged", "dense", "recovered", "admission")}
+        pages = {key: count(detail, key) for key in
+                 ("pending_sources", "pages", "requested", "admitted", "resident", "partial_pages", "degraded", "over_budget",
+                  "unmet_pages", "recovery_growth_bytes", "backing_denied", "row_denied", "device_denied")}
+        pages.update({key: flag(detail, key) for key in ("fully_resident", "feedback_overflow")})
+        material = {key: count(mips, key) for key in ("effective_kib", "streamed", "pinned", "pending", "resident_bytes",
+                                                     "requested_bytes", "deferred", "pressure_reduced", "pending_bytes",
+                                                     "gpu_budget_blocked", "gpu_admission_blocked")}
+        material["memory_pressure"] = flag(mips, "memory_pressure")
+        # With no stream, zeroed level fields do not establish any sampled mip.
+        if material["streamed"]:
+            material.update({key: count(mips, key) for key in ("requested_mip", "merged_mip", "resident_mip")})
+        # These counters include publication. Pose zero has no prior sample to subtract.
+        previous = captures[pose_index - 1]["material_mips"] if pose_index else {}
+        transfers = {}
+        for key in ("uploaded_bytes", "copied_bytes", "reused_bytes", "stale"):
+            before, after = count(previous, key), count(mips, key)
+            transfers[key] = None if None in (before, after) else after - before
+            if transfers[key] is not None and transfers[key] < 0:
+                raise ValueError(f"Invalid {key} at pose {pose_index}.")
+        # summarize validates that every required pass was either executed or cached.
+        stages = {name: "inactive" if not stage["required"] else "cached" if stage["cached"] else "executed"
+                  for name, stage in frame["stages"].items()}
+        yield {
+            "pose": pose_index, "geometry_provider": demand.get("provider"), "camera": demand.get("camera"),
+            "shadows": demand.get("shadows"), "rays": demand.get("rays"), "geometry_sections": routing,
+            "detail_pages": pages, "material_mips": material, "material_transfers": transfers,
+            "material_footprint_requests": count(mips, "requests"), "stages": stages,
+            "material_sampling_policy": {**(effective.get("material_sampling_policy") or {}),
+                                         "mip_policy": mips.get("mip_policy"), "full_chain_reader": mips.get("full_chain_reader")},
+            "primary_material_sampling": effective.get("primary_material_sampling"),
+            "providers": frame["providers"], "fallback_reasons": frame["fallback_reasons"],
+            "denied_resources": frame["denied_resources"],
+        }
+
+
+def geometry_exposure(observations, cooking):
+    """Count publication routes, not GPU invocations, winning pixels or per-texture samples."""
+    def active(group, *keys):
+        if any(row[group][key] is None for row in observations for key in keys):
+            return None
+        return sum(any(row[group][key] for key in keys) for row in observations)
+
+    def levels(key):
+        if any(row["material_mips"]["streamed"] is None for row in observations):
+            return None
+        values = [row["material_mips"].get(key) for row in observations if row["material_mips"]["streamed"]]
+        return [min(values), max(values)] if values and None not in values else None
+
+    paged = active("geometry_sections", "paged")
+    recovered = active("geometry_sections", "recovered")
+    frames = len(observations)
+    if paged is None or recovered is None:
+        pages = "unknown"
+    elif not paged:
+        pages = "recovery_only" if recovered else "none"
+    else:
+        pages = "throughout" if paged == frames else "intermittent"
+    # A final publication can be the most expensive draw even though nothing remains pending.
+    finished = sum(not event["warmup"] and not event["pending"] for event in cooking["progress"])
+    result = {"frames": frames, "page_routing": pages, "paged_frames": paged, "recovered_frames": recovered,
+              "page_denial_frames": active("detail_pages", "backing_denied", "row_denied", "device_denied"),
+              "feedback_overflow_frames": active("detail_pages", "feedback_overflow"),
+              "dense_frames": active("geometry_sections", "dense"), "streamed_frames": active("material_mips", "streamed"),
+              "pinned_frames": active("material_mips", "pinned"), "pending_mip_frames": active("material_mips", "pending"),
+              "cooking_frames": cooking["measured_pending_frames"] + finished, "deferred_mip_frames": active("material_mips", "deferred"),
+              "finest_requested_mip_range": levels("requested_mip"), "finest_resident_mip_range": levels("resident_mip"),
+              "geometry_demand": [], "mip_policy": [], "full_chain_readers": [], "missing": {}}
+    for key in ("fallback_reasons", "denied_resources"):
+        result[key] = dict(Counter(reason for row in observations for reason in row[key]))
+    fallbacks = {}
+    for row in observations:
+        for name, provider in row["providers"].items():
+            if provider.get("fallback"):
+                key = (name, provider["requested"], provider["effective"], provider["fallback"])
+                event = fallbacks.setdefault(key, dict(provider=name, **provider, frames=0, first_pose=row["pose"]))
+                event["frames"] += 1
+        demand = {key: row[key] for key in ("geometry_provider", "camera", "shadows", "rays")}
+        policy = row["material_sampling_policy"] or {}
+        if demand not in result["geometry_demand"]:
+            result["geometry_demand"].append(demand)
+        if policy.get("mip_policy") and policy["mip_policy"] not in result["mip_policy"]:
+            result["mip_policy"].append(policy["mip_policy"])
+        if policy.get("full_chain_reader") and policy["full_chain_reader"] not in result["full_chain_readers"]:
+            result["full_chain_readers"].append(policy["full_chain_reader"])
+        fields = {**demand, "mip_policy": policy.get("mip_policy"),
+                  "primary_material_sampling": row["primary_material_sampling"], "providers": row["providers"]}
+        for key, value in fields.items():
+            if not value:
+                result["missing"].setdefault(key, row["pose"])
+        if row["material_footprint_requests"] is None:
+            result["missing"].setdefault("material_footprint_requests", row["pose"])
+        for group in ("geometry_sections", "detail_pages", "material_mips", "material_transfers"):
+            for key, value in row[group].items():
+                if value is None:
+                    result["missing"].setdefault(f"{group}.{key}", row["pose"])
+    result["provider_fallbacks"] = list(fallbacks.values())
+    return result
+
+
+def geometry_comparison(pair, observations, control):
+    """Flag differences hidden by equal settings or equal totals, even on one intermediate pose."""
+    reasons = []
+    if control == "source":
+        reasons.append("source control changes paging, simplification and cluster draws")
+    for role in ("control", "candidate"):
+        exposure = pair[role]["exposure"]
+        if exposure["missing"]:
+            reasons.append(f"{role} has incomplete observations")
+        if (role == "candidate" or control == "paged") and exposure["page_routing"] != "throughout":
+            reasons.append(f"{role} page routing is {exposure['page_routing']}")
+        if exposure["recovered_frames"]:
+            reasons.append(f"{role} used exact recovery")
+        if exposure["cooking_frames"]:
+            reasons.append(f"{role} had pending geometry cooks")
+        for event in exposure["provider_fallbacks"]:
+            if event["provider"] in ("primary", "visibility", "output"):
+                reasons.append(f"{role} {event['provider']} fell back at pose {event['first_pose']}")
+        expected = "virtualized" if role == "candidate" else {"paged": "fixed_pages", "source": "exact_indexed"}[control]
+        if any(row["geometry_provider"] != expected for row in exposure["geometry_demand"]):
+            reasons.append(f"{role} demand did not consistently report {expected}")
+    differences = {}
+    for a, b in zip(observations["control"], observations["candidate"], strict=True):
+        for key in a.keys() - {"geometry_provider", "pose"}:
+            if a[key] != b[key] and key not in differences:
+                left, right = a[key], b[key]
+                if isinstance(left, dict) and isinstance(right, dict):
+                    unchanged = {k for k in left.keys() & right.keys() if left[k] == right[k]}
+                    left = {k: v for k, v in left.items() if k not in unchanged}
+                    right = {k: v for k, v in right.items() if k not in unchanged}
+                differences[key] = {"pose": a["pose"], "control": left, "candidate": right}
+    return {"scope": "configuration" if reasons or differences else "matched_reported_controls",
+            "reasons": reasons, "first_differences": dict(sorted(differences.items()))}
+
+
 def paired_geometry(args, directory, name, project, relative_scene):
     # The caller owns a private snapshot. Each process starts a fresh renderer.
     pairs = []
@@ -353,6 +547,7 @@ def paired_geometry(args, directory, name, project, relative_scene):
     for index in range(args.geometry_pairs):
         order = ["control", "candidate"] if index % 2 == 0 else ["candidate", "control"]
         pair = {"order": order}
+        observations = {"control": [], "candidate": []}
         for role in order:
             enabled = role == "candidate"
             changes = geometry_settings(args.geometry_control, enabled)
@@ -362,7 +557,8 @@ def paired_geometry(args, directory, name, project, relative_scene):
             subprocess.run(command, timeout=args.timeout, check=True)
             folder = directory / f"{index + 1:02d}-{role}"
             folder.mkdir()
-            run = measure_route(args, folder, name, project, relative_scene, asset_cache=cache)
+            run = measure_route(args, folder, name, project, relative_scene, asset_cache=cache,
+                                pair_observations=observations[role])
             identity = {key: run[key] for key in ("assets_sha256", "route_sha256", "scene_manifest", "adapter_luid")}
             identity["settings"] = {k: v for k, v in run["project_render_settings"].items() if k not in changes}
             if baseline is None:
@@ -370,18 +566,27 @@ def paired_geometry(args, directory, name, project, relative_scene):
             if identity != baseline or any(run["project_render_settings"][k] != v for k, v in changes.items()):
                 raise ValueError(f"{folder} differs outside the selected geometry provider")
             if run["effective_gpu_geometry"] != [enabled]:
-                raise ValueError(f"{folder} did not execute the selected geometry provider throughout the run")
+                raise ValueError(f"{folder} did not retain the selected GPU geometry setting throughout measurement")
+            run["exposure"] = geometry_exposure(observations[role], run["geometry_cooking"])
             pair[role] = run
             (folder / "summary.json").write_text(json.dumps(run, indent=2, allow_nan=False), encoding="utf-8")
-            print(f"{folder.name} GPU p99 {run['gpu_ms']['p99']:.3f} ms, "
-                  f"draw p99 {run['draw_wait_ms']['p99']:.3f} ms", flush=True)
+            print(f"{folder.name} GPU p99 {run['gpu_ms']['p99']:.3f} ms, draw p99 {run['draw_wait_ms']['p99']:.3f} ms, "
+                  f"page routing {run['exposure']['page_routing']}, mip policy {run['exposure']['mip_policy']}", flush=True)
+        comparison = geometry_comparison(pair, observations, args.geometry_control)
+        pair["comparison"] = comparison
+        if comparison["scope"] == "configuration":
+            details = [*comparison["reasons"], *(f"{key} differs at pose {value['pose']}"
+                       for key, value in comparison["first_differences"].items())]
+            print(f"Pair {index + 1} compares configurations. " + ". ".join(details), flush=True)
         a, b = [read_pfm(Path(pair[r]["final_capture"]["artifacts"]["linear"]), args.size)
                 for r in ("control", "candidate")]
         pair["endpoint_difference"] = endpoint_error(a, b, args.size)
         pairs.append(pair)
     if asset_digest(project.parent) != baseline["assets_sha256"]:
         raise ValueError("Geometry assets changed during paired runs")
-    return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs)}
+    return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs),
+            "timing_scope": "Whole-route deltas only. Page counts describe routed sections. Mip ranges describe stream demand "
+                            "and residency. Matching reported controls cannot establish identical work or image quality."}
 
 
 def path_sweep(args, directory, project, relative_scene):
@@ -578,7 +783,7 @@ def check_limits(result, limits):
         raise ValueError(", ".join(failures))
 
 
-def measure_route(args, directory, name, project, relative_scene, fixed_poses=None, asset_cache=None):
+def measure_route(args, directory, name, project, relative_scene, fixed_poses=None, asset_cache=None, pair_observations=None):
     scene = project.parent / relative_scene
     if fixed_poses is not None:
         poses = fixed_poses
@@ -603,6 +808,8 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
             or manifest != sha256(scene) or route_digest != sha256(route)):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    if pair_observations is not None:
+        pair_observations.extend(geometry_observations(report["captures"], args.warmups))
     verify_route_products(report["captures"])
     build = record["build"]
     if not build["commit"] or not build["configuration"]:
@@ -623,6 +830,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
         for frame in report["captures"][args.warmups:])
     summary["page_quality"] = page_quality_metrics(report["captures"], args.warmups)
     summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
+    summary["material_charts"] = chart_metrics(report["captures"], args.warmups)
     if args.instrumentation == "timing":
         for frame in report["captures"]:
             sample = frame["route_sample"]
@@ -634,7 +842,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     summary["scene_manifest"] = manifest
     if name in GEOMETRY or fixed_poses is not None:
         summary["route_version"] = 1
-        summary["effective_gpu_geometry"] = sorted({f["effective_settings"]["gpu_geometry"] for f in report["captures"]})
+        summary["effective_gpu_geometry"] = sorted({f["effective_settings"]["gpu_geometry"] for f in report["captures"][args.warmups:]})
         extent = list(map(int, args.size.split("x")))
         for frame in report["captures"]:
             verify_extent(frame, extent)
@@ -799,7 +1007,8 @@ def main():
                 for key in ("gpu_ms.p99", "draw_wait_ms.p99"):
                     metric = result["statistics"][key]
                     print(f"{name} {key} median paired delta {metric['median_delta']:.3f} ms "
-                          f"({metric['improved_pairs']}/{args.geometry_pairs} improved)")
+                          f"({metric['improved_pairs']}/{args.geometry_pairs} lower candidate times)")
+                print(result["timing_scope"])
                 continue
             gpu = result["gpu_ms"]
             print(f"{name} offscreen GPU p50 {gpu['p50']:.3f} ms, p95 {gpu['p95']:.3f} ms, p99 {gpu['p99']:.3f} ms",

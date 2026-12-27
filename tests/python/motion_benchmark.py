@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import json
 import sqlite3
 from pathlib import Path
 import struct
@@ -14,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "benchmarks"))
 from lab import capture, scale_benchmark, validate_product, validate_stage_timings
 from lab_direct import check_device_failure, measure, survey_settings, validate_stationary_route
-from motion import asset_digest, measure_route, verify_route_products
+from motion import asset_digest, chart_metrics, geometry_exposure, geometry_observations, measure_route, paired_geometry, verify_route_products
 from lab import snapshot
 from motion import page_quality_metrics, transport_rates, linear_grid, verify_extent, atlas_metrics, check_limits, configuration_trace, cooking_metrics, distribution, endpoint_error, geometry_pose, geometry_settings, pair_statistics, pose, spikes, summarize
 
@@ -312,6 +313,189 @@ class MotionBenchmarkTests(unittest.TestCase):
             self.assertEqual(metric["improved_pairs"], 2)
             self.assertGreater(metric["control_stddev"], metric["candidate_stddev"])
 
+    def test_page_exposure_distinguishes_dense_recovery_and_missing_observations(self):
+        for frame in self.captures:
+            frame.update(material_mips=dict(effective_kib=0, pinned=2, streamed=0, requested_mip=0, resident_mip=0, pending=0,
+                                            gpu_budget_blocked=0, gpu_admission_blocked=0, resident_bytes=100, pending_bytes=0),
+                         effective_settings=dict(primary_material_sampling="raster_gradients"), fallback_reasons=[], denied_resources=[])
+            frame["route_sample"]["geometry_sections"].update(paged=0, dense=2, recovered=0)
+            frame["route_sample"]["detail_pages"] = dict(pending_sources=0)
+        self.captures[0]["route_sample"]["geometry_sections"]["paged"] = 99
+
+        def exposure():
+            return geometry_exposure(list(geometry_observations(self.captures, 1)), cooking_metrics(self.captures, 1, 0))
+
+        dense = exposure()
+        self.assertEqual(dense["page_routing"], "none")
+        self.assertEqual((dense["dense_frames"], dense["pinned_frames"], dense["streamed_frames"]), (2, 2, 0))
+        self.assertIsNone(dense["finest_resident_mip_range"])
+        self.assertEqual(dense["missing"]["geometry_provider"], 1)
+        self.assertEqual(dense["missing"]["mip_policy"], 1)
+        sample = self.captures[2]["route_sample"]["geometry_sections"]
+        sample["recovered"] = 3
+        self.assertEqual(exposure()["page_routing"], "recovery_only")
+        sample["paged"] = 1
+        mixed = exposure()
+        self.assertEqual((mixed["page_routing"], mixed["paged_frames"], mixed["recovered_frames"]), ("intermittent", 1, 1))
+        del sample["paged"]
+        self.assertEqual(exposure()["page_routing"], "unknown")
+        self.assertIsNone(exposure()["paged_frames"])
+        self.assertIsNone(summarize(self.captures, self.poses, 1, "hard")["geometry_sections"]["paged"])
+        sample["paged"] = True
+        with self.assertRaisesRegex(ValueError, "paged at pose 2"):
+            exposure()
+        sample["paged"] = 0
+        self.captures[2]["route_sample"]["detail_pages"]["feedback_overflow"] = 0
+        with self.assertRaisesRegex(ValueError, "feedback_overflow at pose 2"):
+            exposure()
+
+    def test_transfer_work_excludes_initial_publication_and_rejects_counter_resets(self):
+        for frame, uploaded in zip(self.captures, (900, 920, 920), strict=True):
+            frame.update(material_mips=dict(uploaded_bytes=uploaded, copied_bytes=10, reused_bytes=0, stale=0),
+                         effective_settings={}, fallback_reasons=[], denied_resources=[])
+        rows = list(geometry_observations(self.captures, 0))
+        self.assertEqual([row["material_transfers"]["uploaded_bytes"] for row in rows], [None, 20, 0])
+        self.assertEqual(rows[1]["material_transfers"]["copied_bytes"], 0)
+        self.captures[2]["material_mips"]["uploaded_bytes"] = 10
+        with self.assertRaisesRegex(ValueError, "uploaded_bytes at pose 2"):
+            list(geometry_observations(self.captures, 1))
+
+    def test_chart_work_separates_initial_partitions_republication_and_ordinary_draws(self):
+        for i, frame in enumerate(self.captures):
+            frame["route_sample"]["geometry_updates"] = dict(publications=int(i == 0))
+            frame["material_mips"] = dict(chart_builds=2-i, chart_vertices=300*(2-i),
+                                          chart_cache_hits=2+i, chart_build_ms=5*(2-i))
+        work = chart_metrics(self.captures, 1)
+        self.assertEqual(work["warmup"]["build_ms"]["max"], 10)
+        self.assertEqual(work["other"]["cache_hits"], 7)
+        self.captures[1]["route_sample"]["geometry_updates"]["publications"] = 1
+        work = chart_metrics(self.captures, 1)
+        self.assertEqual(work["publication"]["meshes_built"], 1)
+        self.assertEqual(work["publication"]["vertices"], 300)
+        self.assertEqual(work["publication"]["peak_build_pose"], 1)
+        self.assertEqual(work["other"]["cache_hits"], 4)
+        self.assertIsNone(work["other"]["peak_build_pose"])
+        self.captures[2]["material_mips"]["chart_build_ms"] = 1
+        with self.assertRaisesRegex(ValueError, "chart work at pose 2"):
+            chart_metrics(self.captures, 1)
+        del self.captures[2]["material_mips"]["chart_build_ms"]
+        self.assertIsNone(chart_metrics(self.captures, 1))
+
+    def test_geometry_pairs_scope_measured_policy_changes_even_with_identical_endpoint(self):
+        args = SimpleNamespace(warmups=1, frames=2, technique="hard", interactive_publication=True, instrumentation="timing",
+                               exe="unused", size="1x1", timeout=1, geometry_pairs=6, geometry_control="paged", compare=None)
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            project = directory / "test.tproject"
+            project.write_bytes(b"test")
+            (directory / "scene.tscene").write_bytes(b"scene")
+            image = directory / "end.pfm"
+            image.write_bytes(b"PF\n1 1\n-1.0\n" + struct.pack("<fff", 1, 2, 3))
+            settings = {}
+
+            def set_method(command, **kwargs):
+                settings["gpu_geometry"] = command[-1] == "true"
+
+            def draw_route(*params, route):
+                enabled = settings["gpu_geometry"]
+                frames = copy.deepcopy(self.captures)
+                for i, (frame, pose_values) in enumerate(zip(frames, json.loads(route.read_text()), strict=True)):
+                    frame["camera"].update(position_m=pose_values[:3], yaw_rad=pose_values[3], pitch_rad=pose_values[4])
+                    sample = frame["route_sample"]
+                    sample["geometry_sections"].update(dense=0, recovered=int(i == 0), admission=0)
+                    sample.update(geometry_demand=dict(provider="virtualized" if enabled else "fixed_pages",
+                                  camera="projected_error", shadows="exact_source", rays="inactive"),
+                                  geometry_updates=dict(publications=0, repacks=0, upload_bytes=0, gpu_copy_bytes=0, peak_overlap_bytes=0),
+                                  detail_pages=dict(pending_sources=0, partial_pages=0, degraded=0, pages=1, requested=1,
+                                                    admitted=1, resident=1, over_budget=0, unmet_pages=0, fully_resident=True,
+                                                    feedback_overflow=False, backing_denied=0, row_denied=0, device_denied=0,
+                                                    recovery_growth_bytes=0),
+                                  detailed_gpu=False, geometry_submissions={}, pixel_samples=1, ray_instrumented=False, ray_queries=None)
+                    frame.update(transport=dict(effective="composable", reference_override=False),
+                                 frame_generation_inputs=dict(effective=False), artifacts={}, linear_product=None,
+                                 effective_settings=dict(gpu_geometry=enabled, primary_material_sampling="raster_gradients"),
+                                 material_mips=dict(mip_policy="projected", full_chain_reader=None,
+                                                    streamed=1, pinned=2, resident_bytes=100, pending_bytes=0, effective_kib=64,
+                                                    requested_bytes=100, requests=1, deferred=0, pressure_reduced=0,
+                                                    requested_mip=0, merged_mip=0, resident_mip=2-i, pending=0, gpu_budget_blocked=0,
+                                                    gpu_admission_blocked=0, uploaded_bytes=100*i + 10*enabled, copied_bytes=0,
+                                                    reused_bytes=0, stale=0, memory_pressure=False),
+                                 upscaling=dict(render_size=[1, 1], display_size=[1, 1], provider=""),
+                                 authored_settings={}, view_overrides={}, requested_settings={}, inactive_settings=[],
+                                 capabilities={}, denied_resources=["secondary"], fallback_reasons=["unsupported_media"])
+                    frame["providers"]["visibility"].update(requested="hard_shadows", fallback=None)
+                    frame["providers"]["primary"] = dict(requested="raster", effective="raster", fallback=None)
+                    frame["stages"]["lighting"]["milliseconds"] += int(enabled)
+                # Different warmup counters and stage timings do not change the measured controls.
+                pair = int(route.parent.name.split("-")[0])
+                if enabled:
+                    frames[0]["fallback_reasons"] = ["warmup"]
+                    if pair == 2:
+                        transient = frames[1]
+                        transient["route_sample"]["geometry_demand"]["rays"] = "exact_source"
+                        transient["route_sample"]["detail_pages"]["pending_sources"] = 1
+                        transient["material_mips"].update(mip_policy="ray_shading", full_chain_reader="probes",
+                                                          streamed=0, effective_kib=0)
+                        transient["material_mips"]["uploaded_bytes"] += 5
+                        transient["providers"]["visibility"]["effective"] = "ray_traced_shadows"
+                    if pair == 4:
+                        frames[0]["route_sample"]["detail_pages"]["pending_sources"] = 2
+                        frames[1]["stages"]["shadow"].update(cached=False, executed=True, milliseconds=1)
+                    if pair == 6:
+                        frames[1]["route_sample"]["geometry_sections"]["admission"] = 1
+                        frames[1]["route_sample"]["detail_pages"].update(device_denied=1, feedback_overflow=True,
+                                                                          fully_resident=False, recovery_growth_bytes=64)
+                        frames[1]["material_mips"]["requests"] += 3
+                        frames[2]["stages"]["shadow"].update(required=False, executed=False, milliseconds=None)
+                if pair == 3:
+                    del frames[2]["route_sample"]["geometry_demand"]
+                if pair == 5:
+                    frames[1]["providers"]["primary"].update(requested="software_primary", fallback="ray_build_pending")
+                    frames[1]["fallback_reasons"].append("ray_build_pending")
+                frames[-1].update(artifacts=dict(linear=str(image), display=str(image)), linear_product="composited_scene_radiance")
+                return (dict(build=dict(commit="test", configuration="dev"), artifacts=frames[-1]["artifacts"]),
+                        dict(captures=frames, interactive_publication=True, publication_ms=1, local_memory={}, upload_staging={},
+                             pending_at_publication=0, gpu_committed_resources={"total": {}}), frames[-1])
+
+            with (patch("motion.subprocess.run", side_effect=set_method), patch("motion.capture", side_effect=draw_route),
+                  patch("motion.subprocess.check_output", side_effect=lambda _: json.dumps(dict(render_settings=settings))),
+                  patch("builtins.print")):
+                result = paired_geometry(args, directory, "box-close", project, "scene.tscene")
+            matched, mixed, missing, transition, fallback, denied = result["pairs"]
+            self.assertEqual(matched["comparison"]["scope"], "matched_reported_controls")
+            self.assertEqual(matched["candidate"]["exposure"]["recovered_frames"], 0)
+            self.assertEqual(matched["candidate"]["exposure"]["finest_resident_mip_range"], [0, 1])
+            self.assertEqual(matched["candidate"]["exposure"]["denied_resources"], {"secondary": 2})
+            self.assertEqual(matched["candidate"]["exposure"]["fallback_reasons"], {"unsupported_media": 2})
+            self.assertEqual(matched["candidate"]["configuration_trace"][0]["configuration"]["fallback_reasons"], ["warmup"])
+            self.assertEqual(mixed["endpoint_difference"]["changed_pixels"], 0)
+            self.assertEqual(mixed["comparison"]["scope"], "configuration")
+            changes = mixed["comparison"]["first_differences"]
+            self.assertEqual(set(changes), {"rays", "detail_pages", "material_mips", "material_sampling_policy",
+                                            "material_transfers", "providers"})
+            self.assertEqual(changes["material_transfers"]["candidate"]["uploaded_bytes"], 105)
+            self.assertIn("candidate had pending geometry cooks", mixed["comparison"]["reasons"])
+            self.assertEqual(changes["rays"], {"pose": 1, "control": "inactive", "candidate": "exact_source"})
+            self.assertEqual(mixed["candidate"]["exposure"]["mip_policy"], ["ray_shading", "projected"])
+            self.assertEqual(mixed["candidate"]["exposure"]["full_chain_readers"], ["probes"])
+            self.assertEqual(missing["comparison"]["scope"], "configuration")
+            self.assertEqual(missing["control"]["exposure"]["missing"]["geometry_provider"], 2)
+            self.assertEqual(transition["candidate"]["geometry_cooking"]["measured_pending_frames"], 0)
+            self.assertEqual(transition["candidate"]["exposure"]["cooking_frames"], 1)
+            self.assertIn("candidate had pending geometry cooks", transition["comparison"]["reasons"])
+            self.assertEqual(transition["comparison"]["first_differences"]["stages"],
+                             {"pose": 1, "control": {"shadow": "cached"}, "candidate": {"shadow": "executed"}})
+            self.assertEqual(fallback["comparison"]["first_differences"], {})
+            self.assertEqual(fallback["comparison"]["scope"], "configuration")
+            self.assertEqual(fallback["candidate"]["exposure"]["provider_fallbacks"],
+                             [dict(provider="primary", requested="software_primary", effective="raster",
+                                   fallback="ray_build_pending", frames=1, first_pose=1)])
+            self.assertEqual(denied["candidate"]["exposure"]["page_denial_frames"], 1)
+            self.assertEqual(denied["candidate"]["exposure"]["feedback_overflow_frames"], 1)
+            changes = denied["comparison"]["first_differences"]
+            self.assertEqual(set(changes), {"geometry_sections", "detail_pages", "material_footprint_requests", "stages"})
+            self.assertEqual(changes["stages"], {"pose": 2, "control": {"shadow": "executed"}, "candidate": {"shadow": "inactive"}})
+
     def test_cook_progress_reports_transition_draw_including_warmup(self):
         for frame, count in zip(self.captures, (5, 1, 0), strict=True):
             frame["route_sample"]["detail_pages"] = {"pending_sources": count}
@@ -407,7 +591,9 @@ class MotionBenchmarkTests(unittest.TestCase):
             self.assertEqual(geometry_pose(name, 0), geometry_pose(name, 256))
 
     def test_spike_streaks_exclude_equal_threshold(self):
-        self.assertEqual(spikes([51, 52, 50, 60])["50"], {"frames": 3, "longest_run": 2, "recovery_indices": [2], "unrecovered_tail": 1})
+        self.assertEqual(spikes([51, 52, 50, 60])["50"], {"frames": 3, "longest_run": 2, "recovery_indices": [2],
+                                                          "unrecovered_tail": 1, "excess_ms": 13})
+        self.assertAlmostEqual(spikes([16.67, 16, 20, 33.33])["16.67"]["excess_ms"], 19.99)
 
     def test_rejects_missing_timing_and_reused_submission(self):
         for key, invalid in (("gpu_ms", None), ("gpu_ms", float("nan")), ("gpu_ms", 0), ("gpu_ms", True),
