@@ -4095,7 +4095,8 @@ TEST(RendererGeometryComparisonGpu, ReliefMapDemandChangesWithCameraPages) {
 TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
     using namespace renderer;
     graphics::Device device(test::validation());
-    Renderer         view(device, test::shader_assets()), exact(device, test::shader_assets());
+    auto             shared = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), shared), exact(device, test::shader_assets());
     view.resize(128, 80);
     exact.resize(128, 80);
     auto const world = relief_readers();
@@ -4125,15 +4126,16 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
         EXPECT_EQ(hit.primitive, 17U);
         EXPECT_EQ(hit.source_triangle, triangle);
     };
-    auto check_reuse = [&] {
-        EXPECT_FALSE(view.frame_plan().executes(Stage::LocalShadows));
-        EXPECT_EQ(view.local_shadow_pages().updated_pages, 0U);
-        auto const completed = view.latest_completed_frame();
-        ASSERT_TRUE(completed && completed->frame_id == view.last_recorded_frame_id());
+    auto check_reuse = [](Renderer const& reader) {
+        EXPECT_FALSE(reader.frame_plan().executes(Stage::LocalShadows));
+        EXPECT_EQ(reader.local_shadow_pages().updated_pages, 0U);
+        auto const completed = reader.latest_completed_frame();
+        ASSERT_TRUE(completed && completed->frame_id == reader.last_recorded_frame_id());
         EXPECT_EQ(completed->geometry_updates.repacks, 0U);
         EXPECT_EQ(completed->geometry_updates.upload_bytes, 0U);
-        // Uploads describe the last publication. Do not count them again
-        // on a frame which drew the same publication.
+        // Only the last publication carries TLAS counters. After setup this
+        // synchronous camera turn must never hide an earlier update.
+        ASSERT_LE(completed->geometry_updates.publications, 1U);
         if (completed->geometry_updates.publications) {
             auto const& uploads = completed->workload.uploads;
             EXPECT_EQ(uploads.ray_blas_builds, 0U);
@@ -4182,7 +4184,7 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
             ASSERT_TRUE(plan.executes(Stage::LocalShadows));
             ASSERT_GT(view.local_shadow_pages().updated_pages, 0U);
         } else {
-            ASSERT_NO_FATAL_FAILURE(check_reuse());
+            ASSERT_NO_FATAL_FAILURE(check_reuse(view));
             EXPECT_EQ(pages.preparation.assemble_ms, 0.);
             EXPECT_TRUE(pages.preparation.page_patch || !pages.preparation.publish_ms);
         }
@@ -4261,18 +4263,38 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
     camera.vertical_fov_degrees = 12.F;
     frame.static_mesh_lod_error_pixels = .00001F;
     frame.shadow_receiver = ShadowReceiverRequest{64, 40, 1};
-    for (auto [target, cut] : {Turn{1, Cut::Funded}, Turn{1, Cut::Recovered}, Turn{2, Cut::Recovered}, Turn{2, Cut::Reduced},
-                               Turn{1, Cut::Reduced}, Turn{1, Cut::Recovered}, Turn{1, Cut::Funded}}) {
-        SCOPED_TRACE(std::format("target={} cut={}", target, static_cast<int>(cut)));
+    constexpr std::array turns{Turn{1, Cut::Funded},  Turn{1, Cut::Recovered}, Turn{2, Cut::Recovered}, Turn{2, Cut::Reduced},
+                               Turn{1, Cut::Reduced}, Turn{1, Cut::Recovered}, Turn{1, Cut::Funded}};
+    auto const           select_turn = [&](scene::EntityId target, Cut cut) {
         camera.yaw = std::atan2(target == 1 ? -10.F : 10.F, 12.F);
         frame.mesh_page_budget_kib = cut == Cut::Funded ? 32768U : 1U;
         frame.recover_mesh_detail = cut != Cut::Reduced;
+    };
+    auto const check_rows = [](GeometryTrace const& trace, auto const& sections, Cut cut) {
+        // Recovery removes the entire camera suffix. Both other cuts must
+        // grow it back without moving any of the physical ray slots.
+        ASSERT_GE(trace.rows.size(), sections.size());
+        EXPECT_EQ(trace.rows.size() == sections.size(), cut == Cut::Recovered);
+        for (std::size_t i = 0; i < trace.rows.size(); ++i) {
+            auto const& row = trace.rows[i];
+            EXPECT_EQ(row.logical.readers.rays, i < sections.size());
+            EXPECT_EQ(row.key.page == 0, i < sections.size());
+            if (i < sections.size()) {
+                EXPECT_EQ(row.key.entity, sections[i].id);
+            } else {
+                EXPECT_TRUE(row.logical.readers.camera);
+            }
+        }
+    };
+    for (auto [target, cut] : turns) {
+        SCOPED_TRACE(std::format("target={} cut={}", target, static_cast<int>(cut)));
+        select_turn(target, cut);
         auto const revision = view.world_revision();
         view.draw(camera, frame);
         auto const& plan = view.frame_plan();
         ASSERT_TRUE(plan.available() && plan.effective.gpu_geometry);
         ASSERT_TRUE(plan.pass(Stage::LocalShadows).required && plan.pass(Stage::Probes).required);
-        ASSERT_NO_FATAL_FAILURE(check_reuse());
+        ASSERT_NO_FATAL_FAILURE(check_reuse(view));
         ASSERT_NO_FATAL_FAILURE(check_offscreen_ray(target == 1 ? 2 : 1));
         auto const invalidation = view.world_changes().since(revision, scene::ChangeConsumer::ShadowCasters);
         EXPECT_FALSE(invalidation.full);
@@ -4287,6 +4309,7 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
         EXPECT_EQ(pages.unmet_pages > 0, cut == Cut::Reduced);
         EXPECT_EQ(pages.resident > 0, cut == Cut::Funded);
         auto const trace = view.capture_geometry_trace();
+        ASSERT_NO_FATAL_FAILURE(check_rows(trace, world.sections, cut));
         for (auto const& row : trace.rows) {
             if (row.winning_pixels) {
                 EXPECT_EQ(row.key.entity, target);
@@ -4303,6 +4326,63 @@ TEST(RendererGeometryComparisonGpu, ReliefCameraChangesPreserveFixedReaders) {
             EXPECT_NE(actual.depth, expected.depth);
         } else {
             check_geometry_truth(expected, actual);
+        }
+    }
+
+    // Keep the map view's exact source buffers resident so the ray-only
+    // reader can recover the same two sheets under the 1 KiB page budget.
+    Renderer rays(device, test::shader_assets(), shared);
+    rays.resize(128, 80);
+    auto lit = world;
+    lit.camera = camera;
+    for (auto& sheet : lit.sections) {
+        sheet.casts_shadows = false;
+    }
+    // Halfway to the light, the two center segments pass near (0,5,-5)
+    // and (10,5,-5). Only the first intersects the off-screen box.
+    lit.lights.front().position = {0, 10, -10};
+    auto blocker = test::section(3);
+    blocker.material.double_sided = true;
+    test::set_scale(blocker, {2, 2, 1});
+    test::set_translation(blocker, {0, 5, -5});
+    blocker.bounds = test::bounds(blocker);
+    lit.bounds.max.y = blocker.bounds.max.y;
+    lit.bounds.min.z = blocker.bounds.min.z;
+    lit.sections.insert(lit.sections.begin(), blocker);
+    frame.technique = Technique::RayTraced;
+    frame.paged_local_shadows = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.ray_build.asynchronous = false;
+    rays.set_capture_world(lit, {&frame, 1});
+    for (std::size_t i = 0; i < turns.size(); ++i) {
+        auto const [target, cut] = turns[i];
+        SCOPED_TRACE(std::format("ray target={} cut={}", target, static_cast<int>(cut)));
+        select_turn(target, cut);
+        rays.draw(camera, frame);
+        auto const& plan = rays.frame_plan();
+        ASSERT_TRUE(plan.available() && plan.effective.gpu_geometry);
+        ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
+        ASSERT_FALSE(plan.pass(Stage::LocalShadows).required);
+        if (i) {
+            ASSERT_NO_FATAL_FAILURE(check_reuse(rays));
+            if ((turns[i - 1].cut == Cut::Recovered) != (cut == Cut::Recovered)) {
+                EXPECT_EQ(rays.latest_completed_frame()->geometry_updates.publications, 1U);
+            }
+        }
+        auto const trace = rays.capture_geometry_trace();
+        ASSERT_NO_FATAL_FAILURE(check_rows(trace, lit.sections, cut));
+        EXPECT_EQ(trace.rows.front().winning_pixels, 0U);
+        auto const sample = rays.shadow_receiver(*frame.shadow_receiver);
+        ASSERT_TRUE(sample && sample->receiver);
+        EXPECT_EQ(sample->receiver->entity, target);
+        ASSERT_EQ(sample->source, ReceiverSource::Ray);
+        bool const blocked = target == 1;
+        EXPECT_EQ(sample->ray_result, blocked ? ReceiverOcclusion::Blocked : ReceiverOcclusion::Clear);
+        EXPECT_FLOAT_EQ(sample->sample.visibility, blocked ? 0.F : 1.F);
+        ASSERT_EQ(sample->caster.has_value(), blocked);
+        if (blocked) {
+            EXPECT_EQ(sample->caster->entity, blocker.id);
         }
     }
     device.wait_idle();
