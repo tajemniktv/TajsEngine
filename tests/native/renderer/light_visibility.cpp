@@ -5,6 +5,7 @@
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/geometry_fixture.h"
 
 #include <algorithm>
 #include <array>
@@ -1583,6 +1584,93 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
         frame.shadow_receiver = {0, 0, local ? 0U : 1U};
         EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
+
+        if (!local)
+            continue;
+        // A mask edit must update the cached point shadow even when the
+        // caster has no camera row and the receiver draws a reduced page.
+        world.excluded_cells.clear();
+        auto& surface = world.sections[0];
+        surface.mesh = scene::geometry_fixture("geo-relief").sections.front().mesh;
+        DirectX::XMStoreFloat4x4(&surface.transform, DirectX::XMMatrixIdentity());
+        surface.bounds = test::bounds(surface);
+        surface.casts_shadows = true;
+        surface.readers.caster = false; // Keep exact ray geometry without self-shadowing the map.
+        surface.material.double_sided = true;
+        auto& mask = world.sections[1];
+        mask.readers.camera = false;
+        mask.material.alpha_cutoff = .5F;
+        mask.bounds = test::bounds(mask);
+        world.bounds = surface.bounds;
+        world.bounds.min.z = mask.bounds.min.z;
+        frame.shadow_receiver = request;
+        frame.technique = Technique::Hard;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+        frame.specular_indirect = scene::SpecularIndirect::Off;
+        frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
+        frame.static_mesh_lod_error_pixels = .001F;
+        frame.mesh_page_budget_kib = 1;
+        frame.recover_mesh_detail = false;
+        frame.paged_local_shadows = true;
+        std::array requests{frame, frame};
+        requests.back().technique = Technique::RayTraced;
+        auto const check_mask = [&](bool closed) {
+            mask.material.opacity = closed ? .75F : .25F;
+            viewer.set_capture_world(world, requests);
+            viewer.draw(world.camera, frame);
+            ASSERT_TRUE(viewer.frame_plan().effective.gpu_geometry && viewer.frame_plan().executes(Stage::LocalShadows));
+            ASSERT_TRUE(viewer.frame_plan().effective.paged_local_shadows);
+            ASSERT_GT(viewer.local_shadow_pages().updated_pages, 0U);
+            auto const sample = viewer.shadow_receiver(request);
+            ASSERT_TRUE(sample && sample->receiver);
+            EXPECT_EQ(sample->receiver->entity, surface.id);
+            EXPECT_EQ(sample->source, ReceiverSource::Map);
+            EXPECT_FLOAT_EQ(sample->sample.visibility, closed ? 0.F : 1.F);
+            // Start in front of every relief vertex. At z=-1 the segment
+            // crosses the mask at x=1.4, well inside [0.75, 2.25].
+            auto const segment = viewer.trace_shadow_segment({0, 0, -.125F}, light.position);
+            EXPECT_EQ(segment.status, closed ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
+            if (closed)
+                EXPECT_EQ(segment.entity, mask.id);
+            // The first face of relief cell (64,64) remains independently
+            // addressable by rays even though the camera has no exact face.
+            auto const exact = viewer.trace_shadow_segment({.03125F, .015625F, -.2F}, {.03125F, .015625F, .2F});
+            ASSERT_EQ(exact.status, ShadowSegmentStatus::Blocked);
+            EXPECT_EQ(exact.entity, surface.id);
+            EXPECT_EQ(exact.source_triangle, 2U * (64 * 128 + 64));
+        };
+        ASSERT_NO_FATAL_FAILURE(check_mask(false));
+        constexpr unsigned pixel = height / 2 * width + width / 2;
+        auto const         lit = viewer.capture_linear().pixels.at(pixel * 4);
+        auto const         depth = viewer.capture_visibility().depth;
+        auto const         hits = viewer.capture_source_hits();
+        auto const&        center = hits.at(pixel);
+        ASSERT_EQ(center.entity, surface.id);
+        ASSERT_EQ(center.triangle, ~0U);
+        ASSERT_GT(viewer.mesh_lods().paging.unmet_pages, 0U);
+        viewer.draw(world.camera, frame);
+        ASSERT_EQ(viewer.local_shadow_pages().updated_pages, 0U);
+        ASSERT_NO_FATAL_FAILURE(check_mask(true));
+        EXPECT_LT(viewer.local_shadow_pages().updated_pages, viewer.local_shadow_pages().resident_pages);
+        EXPECT_EQ(viewer.capture_visibility().depth, depth);
+        EXPECT_EQ(viewer.capture_source_hits(), hits);
+        auto const shadowed = viewer.capture_linear();
+        EXPECT_GT(lit, shadowed.pixels.at(pixel * 4) + .001F);
+
+        Renderer fresh(device, test::shader_assets());
+        fresh.resize(width, height);
+        requests.front().paged_local_shadows = false;
+        fresh.set_capture_world(world, requests);
+        fresh.draw(world.camera, requests.front());
+        ASSERT_FALSE(fresh.frame_plan().effective.paged_local_shadows);
+        ASSERT_GT(fresh.local_shadow_pages().resident_pages, 0U);
+        ASSERT_EQ(fresh.local_shadow_pages().updated_pages, fresh.local_shadow_pages().resident_pages);
+        require_same_radiance(shadowed, fresh.capture_linear(), "Mask edit with a reduced camera receiver");
+        viewer.draw(world.camera, requests.back());
+        auto const traced = viewer.shadow_receiver(request);
+        ASSERT_TRUE(traced && traced->source == ReceiverSource::Ray && traced->caster);
+        EXPECT_EQ(traced->caster->entity, mask.id);
+        EXPECT_EQ(traced->ray_result, ReceiverOcclusion::Blocked);
     }
 }
 
