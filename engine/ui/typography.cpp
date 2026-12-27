@@ -124,7 +124,11 @@ struct LiveCatalogState : DWriteCatalogSnapshot {
     mutable std::unordered_map<std::wstring, std::optional<FontFamilyCapability>> family_cache;
     mutable std::optional<std::vector<FontFamilyCapability>>                      enumerated_families;
     mutable std::unordered_map<std::uint64_t, bool>                               symbol_probe_cache;
-    mutable std::unordered_map<std::size_t, std::vector<StyleRef>>                interned_styles;
+
+    // Styles keep their originating catalog alive. The reverse index must not own them.
+    static constexpr std::size_t                                                 min_sweep_interval = 64;
+    std::unordered_multimap<std::size_t, std::weak_ptr<ResolvedTextStyle const>> interned_styles;
+    std::size_t                                                                  style_insertions_until_sweep = min_sweep_interval;
 };
 
 struct GlobalTypographyRuntime {
@@ -1246,14 +1250,25 @@ StyleRef resolve_text_style(TextRole role, TypographyProfile const& host, Typogr
 
     auto const             bucket_key = style_hash(resolved);
     std::scoped_lock const lock(cat->cache_mutex);
-    auto&                  bucket = cat->interned_styles[bucket_key];
-    for (auto const& existing : bucket) {
-        if (existing->same_content(resolved)) {
+    auto&                  styles = cat->interned_styles;
+    auto const [first, last] = styles.equal_range(bucket_key);
+    for (auto it = first; it != last;) {
+        auto existing = it->second.lock();
+        if (!existing) {
+            it = styles.erase(it);
+        } else if (existing->same_content(resolved)) {
             return existing;
+        } else {
+            ++it;
         }
     }
     auto interned = std::make_shared<ResolvedTextStyle const>(std::move(resolved));
-    bucket.push_back(interned);
+    styles.emplace(bucket_key, interned);
+    // One-off sizes may never be looked up again. Amortize full sweeps over the live set.
+    if (--cat->style_insertions_until_sweep == 0) {
+        std::erase_if(styles, [](auto const& entry) { return entry.second.expired(); });
+        cat->style_insertions_until_sweep = std::max(LiveCatalogState::min_sweep_interval, styles.size());
+    }
     return interned;
 }
 

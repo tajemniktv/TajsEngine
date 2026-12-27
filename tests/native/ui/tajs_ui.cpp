@@ -3,6 +3,7 @@
 #include "engine/ui/controls/collection.h"
 #include "engine/ui/controls/popup_menu.h"
 #include "engine/ui/controls/review.h"
+#include "engine/ui/dwrite_catalog.h"
 #include "engine/ui/glyph_atlas.h"
 #include "engine/ui/controls/inspection.h"
 #include "engine/ui/tajs_ui.h"
@@ -13,7 +14,9 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -1017,6 +1020,57 @@ TEST(UiRetainedCore, RecycledRowTargetIdCancelsEditOnce) {
     EXPECT_FALSE(controls.editing("row.0"));
     EXPECT_EQ(commits, 0);
     EXPECT_EQ(cancels, 1);
+}
+
+TEST(UiRetainedCore, ReplacedFontCatalogLivesUntilLastStyleIsReleased) {
+    // Start outside any generation retained by earlier layout or default style caches.
+    refresh_font_catalog();
+    std::weak_ptr<DWriteCatalogSnapshot const> const original = current_dwrite_catalog();
+    TypographyProfile const                          profile{.interface_families = {L"TajsUI absent test family"}};
+    auto                                             style = resolve_text_style(TextRole::Body, profile);
+    ASSERT_TRUE(style->used_fallback_family);
+
+    refresh_font_catalog();
+    auto const replacement = resolve_text_style(TextRole::Body, profile);
+    EXPECT_NE(replacement->catalog_generation, style->catalog_generation);
+    EXPECT_EQ(style_dwrite_catalog(*replacement), current_dwrite_catalog().get());
+    ASSERT_FALSE(original.expired());
+    EXPECT_EQ(style_dwrite_catalog(*style), original.lock().get());
+
+    // Shape after replacement. Thread exit releases the layout cache's independent catalog claim.
+    std::thread worker([&] {
+        Size measured{};
+        EXPECT_NO_THROW(measured = measure_text(L"Retained style", 300.F, style));
+        EXPECT_GT(measured.width, 0.F);
+    });
+    worker.join();
+    style.reset();
+    EXPECT_TRUE(original.expired());
+}
+
+TEST(UiRetainedCore, StyleInterningSharesLiveStylesAndReleasesTransientOnes) {
+    refresh_font_catalog();
+    // Same effective size and hash, different host and system scales.
+    TypographyProfile const scaled{.text_scale = 1.25F};
+    auto const              host = resolve_text_style(TextRole::Body, scaled, nullptr, nullptr, 1.F);
+    auto                    system_scaled = resolve_text_style(TextRole::Body, {}, nullptr, nullptr, 1.25F);
+    EXPECT_EQ(host->effective_em_dip, system_scaled->effective_em_dip);
+    EXPECT_NE(host, system_scaled);
+
+    for (unsigned i = 0; i < 256; ++i) {
+        RoleOverride const                           size{.em_dip = 24.F + static_cast<float>(i)};
+        std::weak_ptr<ResolvedTextStyle const> const transient = resolve_text_style(TextRole::Body, {}, nullptr, &size, 1.F);
+        ASSERT_TRUE(transient.expired()) << i;
+    }
+    EXPECT_EQ(host, resolve_text_style(TextRole::Body, scaled, nullptr, nullptr, 1.F));
+    EXPECT_EQ(system_scaled, resolve_text_style(TextRole::Body, {}, nullptr, nullptr, 1.25F));
+
+    // Replacing an expired entry must leave the other style with the same hash intact.
+    system_scaled.reset();
+    system_scaled = resolve_text_style(TextRole::Body, {}, nullptr, nullptr, 1.25F);
+    ASSERT_TRUE(system_scaled);
+    EXPECT_EQ(system_scaled->system_text_scale, 1.25F);
+    EXPECT_EQ(host, resolve_text_style(TextRole::Body, scaled, nullptr, nullptr, 1.F));
 }
 
 TEST(UiRetainedCore, SyntheticCatalogResolverHandlesMissingAxesAliasesAndFallbacks) {
