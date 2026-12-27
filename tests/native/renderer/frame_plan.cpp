@@ -1239,16 +1239,42 @@ TEST(RendererFramePlan, IndependentGeometryDemand) {
     frame.ambient_occlusion = false;
     frame.diffuse_indirect = tajs::scene::DiffuseIndirect::Off;
     frame.mesh_page_budget_kib = 4096;
+    frame.material_mip_upload_kib = 37;
     frame.gpu_geometry = frame.mesh_cluster_culling = frame.gpu_frustum_culling = true;
     auto mapped = frame_publication(frame);
     EXPECT_TRUE(mapped.directional_casters);
     EXPECT_TRUE(mapped.permits_camera_cut());
     EXPECT_FALSE(mapped.requires_rays(Stage::Probes));
+    EXPECT_EQ(mapped.mip_upload_kib, 37U);
+    // Coverage queries need the pinned mask, not the receiver's full shading
+    // chain. Adding a reader that shades arbitrary hits must still pin it.
+    frame.technique = Technique::RayTraced;
+    auto const shadows = frame_publication(frame);
+    EXPECT_TRUE(shadows.requires_rays(Stage::Visibility));
+    EXPECT_TRUE(shadows.permits_camera_cut());
+    EXPECT_EQ(shadows.mip_upload_kib, 37U);
+    FrameAvailability live{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .interactive_materials = true};
+    for (bool mask : {false, true}) {
+        live.local_shadow_mask_supported = mask;
+        auto const plan = make_frame_plan(frame, live);
+        EXPECT_TRUE(plan.effective.gpu_geometry);
+        EXPECT_EQ(plan.effective.material_mip_upload_kib, 37U);
+        EXPECT_TRUE(includes(plan.pass(mask ? Stage::LocalShadowMask : Stage::Lighting).reads, Product::RayScene));
+    }
+    frame.technique = Technique::Off;
+    frame.diffuse_indirect = DiffuseIndirect::Environment;
+    frame.ambient_occlusion = frame.ray_ambient_occlusion = true;
+    auto const ao = frame_publication(frame);
+    EXPECT_TRUE(ao.requires_rays(Stage::Occlusion));
+    EXPECT_EQ(ao.mip_upload_kib, 37U);
+    frame.ambient_occlusion = frame.ray_ambient_occlusion = false;
+    frame.technique = Technique::Hard;
     frame.diffuse_indirect = tajs::scene::DiffuseIndirect::Probes;
     auto probes = frame_publication(frame);
     EXPECT_TRUE(probes.directional_casters);
     EXPECT_TRUE(probes.requires_rays(Stage::Probes));
     EXPECT_TRUE(probes.permits_camera_cut());
+    EXPECT_EQ(probes.mip_upload_kib, 0U);
     EXPECT_FALSE(probes.requires_rays(Stage::Reference));
     frame.technique = Technique::Off;
     auto unshadowed = frame_publication(frame);
@@ -2479,8 +2505,20 @@ TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) 
     EXPECT_EQ(pending.specular.fallback, FrameFallback::RayBuildPending);
     EXPECT_EQ(pending.effective.specular_indirect, SpecularIndirect::Environment);
     EXPECT_EQ(pending.effective.material_mip_upload_kib, 0U);
+    EXPECT_EQ(pending.full_material_reader, Stage::Reflections);
     EXPECT_TRUE(frame_publication(request).defer_rays);
     EXPECT_FALSE(render_extraction(settings).compact_particles);
+
+    // Admission may withdraw the whole output after texture publication.
+    // A preview-only graph must not report projected shading detail.
+    auto const denied = make_frame_plan(
+        request,
+        {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .visibility_fits_budget = false, .interactive_materials = true});
+    ASSERT_FALSE(denied.available());
+    EXPECT_EQ(denied.output_producer.fallback, FrameFallback::VisibilityBudget);
+    EXPECT_FALSE(denied.pass(Stage::Reflections).required);
+    EXPECT_EQ(denied.effective.material_mip_upload_kib, 0U);
+    EXPECT_EQ(denied.full_material_reader, Stage::Reflections);
 
     request.indirect_debug = IndirectDebug::DiffuseWeights;
     EXPECT_FALSE(frame_publication(request).ray_scene);
@@ -2509,6 +2547,22 @@ TEST(RendererFramePlan, PublicationFollowsTheRequestedProducersBeforeAdmission) 
     EXPECT_EQ(project.publication.mip_upload_kib, settings.material_mip_upload_kib);
     EXPECT_EQ(project.final.effective.material_mip_upload_kib, settings.material_mip_upload_kib);
     EXPECT_FALSE(project.inactive_reason("ray_build_method").empty());
+    settings.shadow_method = scene::ShadowSource::RayTraced;
+    settings.shadows_enabled = true;
+    auto const shadow_project = ProjectRenderPlan(settings);
+    EXPECT_TRUE(shadow_project.publication.ray_scene);
+    EXPECT_TRUE(shadow_project.inactive_reason("mip_streaming_enabled").empty());
+    EXPECT_TRUE(shadow_project.inactive_reason("material_mip_upload_kib").empty());
+    EXPECT_EQ(shadow_project.final.effective.material_mip_upload_kib, settings.material_mip_upload_kib);
+    EXPECT_FALSE(shadow_project.final.full_material_reader);
+    auto const shadow_pending =
+        make_frame_plan(frame_options(settings), {.has_instances = true, .ray_build_pending = true, .interactive_materials = true});
+    EXPECT_EQ(shadow_pending.visibility.effective, FrameProvider::HardShadows);
+    EXPECT_EQ(shadow_pending.visibility.fallback, FrameFallback::RayBuildPending);
+    EXPECT_EQ(shadow_pending.effective.material_mip_upload_kib, settings.material_mip_upload_kib);
+    EXPECT_FALSE(shadow_pending.full_material_reader);
+    settings.specular_indirect_enabled = true;
+    EXPECT_FALSE(ProjectRenderPlan(settings).inactive_reason("mip_streaming_enabled").empty());
 }
 
 TEST(RendererFramePlan, ShadowMapsConsumeWinningTriangle) {

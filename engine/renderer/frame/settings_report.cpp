@@ -221,11 +221,30 @@ ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view k
     return nullptr;
 }
 
+MaterialMipPolicy material_mip_policy(FramePlan const& plan) {
+    if (!plan.requested.material_mip_upload_kib) {
+        return {"disabled", L"Full textures · streaming off"};
+    }
+    if (!plan.availability.interactive_materials) {
+        return {"fixed_publication", L"Full textures · fixed publication"};
+    }
+    if (plan.effective.material_mip_upload_kib) {
+        return {"projected", L"Projected detail · coverage pinned"};
+    }
+    if (plan.full_material_reader) {
+        return {"ray_shading", L"Full textures · shaded rays", plan.full_material_reader};
+    }
+    return {"diagnostic", L"Full textures · diagnostic view"};
+}
+
 std::wstring_view effective_method_label(FramePlan const& plan, std::string_view key) {
     if (!plan.available())
         return L"Unavailable";
     if (key == "primary_material_sampling") {
         return primary_sampling(plan).label;
+    }
+    if (key == "mip_streaming_enabled") {
+        return material_mip_policy(plan).label;
     }
     if (key == "lighting_transport")
         return plan.integrates_paths() ? L"Path integration" : plan.transport.surface ? L"Composable lighting" : L"Inactive";

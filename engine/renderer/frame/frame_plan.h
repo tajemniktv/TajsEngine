@@ -247,20 +247,23 @@ struct FramePlan {
     FrameOptions                                               effective;
     std::array<FramePass, static_cast<unsigned>(Stage::Count)> passes{};
     // Logical inputs supplied by scene publication and persistent products retained by the renderer.
-    FrameProduct         published = FrameProduct::None;
-    FrameProduct         output_product = FrameProduct::None;
-    ProviderChoice       output_producer;
-    ProviderChoice       visibility;
-    ProviderChoice       occlusion;
-    ProviderChoice       specular;
-    ProviderChoice       diffuse;
-    ProviderChoice       primary;
-    ProviderChoice       reconstruction;
-    FrameFallback        depth_prediction_fallback = FrameFallback::None;
-    FrameFallback        direct_sampling_fallback = FrameFallback::None;
-    FrameFallback        generation_fallback = FrameFallback::None;
-    FrameFallback        ray_layout_fallback = FrameFallback::None;
-    FrameFallback        ray_builder_fallback = FrameFallback::None;
+    FrameProduct   published = FrameProduct::None;
+    FrameProduct   output_product = FrameProduct::None;
+    ProviderChoice output_producer;
+    ProviderChoice visibility;
+    ProviderChoice occlusion;
+    ProviderChoice specular;
+    ProviderChoice diffuse;
+    ProviderChoice primary;
+    ProviderChoice reconstruction;
+    FrameFallback  depth_prediction_fallback = FrameFallback::None;
+    FrameFallback  direct_sampling_fallback = FrameFallback::None;
+    FrameFallback  generation_fallback = FrameFallback::None;
+    FrameFallback  ray_layout_fallback = FrameFallback::None;
+    FrameFallback  ray_builder_fallback = FrameFallback::None;
+    // The first dependency that prevents streaming, even while the ray
+    // scene is still building and this frame executes a fallback.
+    std::optional<Stage> full_material_reader;
     bool                 uses_probes = false;
     unsigned             dirty_shadow_views = 0;
     unsigned             gpu_shadow_views = 0;
@@ -353,10 +356,11 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
 // A publication request anticipates successful admission. A missing atlas must
 // never suppress the very request needed to build it.
 struct FramePublication {
-    bool     ray_scene = false;
-    bool     defer_rays = false;
-    bool     terrain_cell_proxies = false;
-    unsigned mip_upload_kib = 0;
+    bool                 ray_scene = false;
+    bool                 defer_rays = false;
+    bool                 terrain_cell_proxies = false;
+    unsigned             mip_upload_kib = 0;
+    std::optional<Stage> full_material_reader;
 
     // Consumers of an immutable publication, including cached products.
     // Camera rejection never removes a caster or a probe's offscreen input.

@@ -103,9 +103,10 @@ public:
     };
     [[nodiscard]] Footprints footprints() const;
     [[nodiscard]] MaterialMipStats const& material_mips() const { return material_textures_.mip_stats(); }
+    [[nodiscard]] bool has_streamed_materials() const { return !material_textures_.current().streams.empty(); }
     bool update_material_mips(scene::Camera const& camera, unsigned width, unsigned height, unsigned budget_kib, unsigned gpu_mib = 2048,
                               unsigned cpu_mib = 512, bool yield_detail = false) {
-        return material_textures_.update_mips(instances_, camera, width, height, budget_kib, gpu_mib, cpu_mib, yield_detail);
+        return material_textures_.update_mips(instances_, meshes_, camera, width, height, budget_kib, gpu_mib, cpu_mib, yield_detail);
     }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
     [[nodiscard]] std::uint64_t visibility_bytes(bool layers) const;
@@ -237,8 +238,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>          path_data_;
     std::optional<unsigned>                         mesh_light_count_;
     PathMediaTables                                 path_media_{};
-    using MeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
-    MeshMap meshes_;
+    RenderMeshMap                                   meshes_;
     // Immutable placement ranges survive one-to-one page substitutions.
     struct PlacementRange {
         unsigned first, count;
@@ -259,13 +259,13 @@ private:
     void publish_changes(scene::WorldChanges& changes, ShadowSystem& shadows, float near_distance, bool reset_atlas,
                          std::span<scene::Bounds const> overflow_casters);
     FrustumCulling::Publication prepare_batches(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
-                                                MeshMap const& meshes, ID3D12Resource* generated, std::vector<CullingBatch>& batches,
+                                                RenderMeshMap const& meshes, ID3D12Resource* generated, std::vector<CullingBatch>& batches,
                                                 std::vector<CullingBatch>& shadows, bool animated, SceneUploadStats& stats);
-    void upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes);
-    bool prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership, MeshMap const& meshes,
+    void upload_meshes(std::span<SceneInstance const* const> sources, RenderMeshMap& meshes);
+    bool prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership, RenderMeshMap const& meshes,
                             bool defer_rays, SceneUploadStats& stats);
     std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
-                                                 MeshMap const& meshes, SceneUploadStats& stats);
+                                                 RenderMeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;
     NonTriangleTopologies                                                                  nontriangles_;
     scene::WorldChangeHistory                                                              changes_;

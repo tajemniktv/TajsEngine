@@ -201,8 +201,7 @@ std::array const schema{
                                            "Fine geometry for large static meshes. Uses the LOD error or 1 px.", Group::Geometry, "KiB",
                                            core::SettingRange{1, 1048576}),
     field<&Settings::mip_streaming_enabled>("mip_streaming_enabled", "Stream texture mips",
-                                            "Stream base color, normal, metallic-roughness and occlusion maps in raster views.",
-                                            Group::Geometry),
+                                            "Stream eligible raster textures, including with ray shadows and ray AO.", Group::Geometry),
     field<&Settings::material_gpu_budget_mib>(
         "material_gpu_budget_mib", "GPU texture budget",
         "Target material payload per streaming view, including pinned textures and pending promotions. Required coarse and pinned textures can exceed it.",
@@ -213,7 +212,7 @@ std::array const schema{
         Group::Geometry, "MiB", core::SettingRange{1, 1048576}),
     field<&Settings::material_mip_upload_kib>(
         "material_mip_upload_kib", "Material mip uploads",
-        "Maximum finer mip payload per interactive view update. Ray views, captures and alpha coverage always use full textures.",
+        "Maximum finer mip payload per interactive view update. Shaded ray hits, fixed captures and coverage maps use full textures.",
         Group::Geometry, "KiB", core::SettingRange{1, 1048576}),
     field<&Settings::gpu_particle_instances>(
         "gpu_particle_instances", "GPU particles in Play",

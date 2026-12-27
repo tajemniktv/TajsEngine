@@ -20,6 +20,7 @@ namespace tajs::renderer {
 class Renderer;
 class FramePipelineWorker;
 struct MaterialMipStream;
+struct MaterialCharts;
 class ParticleInstanceBuilder;
 struct MorphStreams;
 struct MorphPipeline;
@@ -38,9 +39,12 @@ struct MeshRayBuild {
 struct MeshPageDirectory;
 struct RetiredMeshPage;
 struct RenderMesh {
-    std::uint64_t                                           page_generation = 0;
-    bool                                                    detail_page = false;
-    std::shared_ptr<assets::MeshAsset const>                source;
+    std::uint64_t                            page_generation = 0;
+    bool                                     detail_page = false;
+    std::shared_ptr<assets::MeshAsset const> source;
+    // UV islands are immutable for this mesh revision. Only a streamed
+    // material that actually needs projection builds them.
+    std::shared_ptr<MaterialCharts const>                   material_charts{};
     std::array<MeshRayBuild, scene::ray_build_names.size()> ray_builds{};
     MeshRayBuild& ray_build(scene::RayBuildMethod method) { return ray_builds.at(static_cast<std::size_t>(method)); }
     Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices, previous_vertices;
@@ -61,6 +65,8 @@ struct RenderMesh {
         return morph_streams ? previous_vertex_view.BufferLocation + previous_vertex_view.SizeInBytes : 0U;
     }
 };
+
+using RenderMeshMap = std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>>;
 
 struct RenderTextureKey {
     assets::ImageAsset const*  image;

@@ -1178,7 +1178,7 @@ void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
     if (!lod_source_ && !needs_mesh_lods(detail))
         mesh_selection_.status.demand = demand_for_view;
     bool const yield_pages = camera_request.yield_detail(pressure);
-    auto const mip_budget = interactive_world_ && !lod_ray_queries_ ? publication.mip_upload_kib : 0U;
+    auto const mip_budget = interactive_world_ ? publication.mip_upload_kib : 0U;
     if (!lod_source_ && needs_mesh_lods(detail) && scene_.has_instances()) {
         lod_source_ = scene_.snapshot_for_lods(camera);
         terrain_layout_ = TerrainLodLayout(*lod_source_);
@@ -1449,7 +1449,7 @@ FrameAvailability Renderer::availability(Camera const& camera, FrameOptions cons
             .wave_operations = graphics_.capabilities().wave_operations,
             .shadow_culling_supported = scene_.shadow_culling_capacity() != 0,
             .directional_pages_supported = shadows_.has_shadow_casting_sun(),
-            .interactive_materials = interactive_world_ && !lod_ray_queries_,
+            .interactive_materials = interactive_world_,
             .receiver_lists_supported = true,
             .light_slots = scene_.light_count(),
             .local_shadow_mask_supported = scene_.light_count() <= 65U,
@@ -1554,6 +1554,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         last_plan_ = {};
         camera_culling_ = false;
     }
+    auto const initial_availability = availability(camera, requested);
+    auto       frame_availability = initial_availability;
+    auto       plan = make_frame_plan(requested, frame_availability);
+    // Both passes can share a ray scene while only one can sample a
+    // streamed suffix. Rebinding full products requires a closed list.
+    if (!plan.effective.material_mip_upload_kib && scene_.has_streamed_materials()) {
+        throw std::logic_error("Prepare full material textures before recording this view.");
+    }
     lighting_draws_ = {};
     auto recorded = std::make_shared<CompletedRenderFrame>();
     struct FinishRecording {
@@ -1592,9 +1600,6 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     graphics::GpuEventScope scene_marker(list, "Renderer.Scene", recorded->frame_id);
     // Admission may only narrow the available providers. Always replay the
     // original view request, retaining all prior denials for this recording.
-    auto const initial_availability = availability(camera, requested);
-    auto       frame_availability = initial_availability;
-    auto       plan = make_frame_plan(requested, frame_availability);
     auto const prepared_guides = plan.guide_mask();
     auto const prepared_split = plan.effective.split_material_resolve;
     auto const constrain = [&](bool& fact, bool value = false) {

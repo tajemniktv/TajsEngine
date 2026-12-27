@@ -809,7 +809,8 @@ TEST(RendererTexturedSceneGpu, OcclusionQueryCostAndCoverage) {
 TEST(RendererTexturedSceneGpu, FragmentedMaterialDemand) {
     using namespace renderer;
     graphics::Device device(test::validation());
-    Renderer         view(device, test::shader_assets());
+    auto             resources = std::make_shared<RenderResources>(device);
+    Renderer         view(device, test::shader_assets(), resources);
     view.resize(width, height);
     auto  world = test::world();
     auto& box = world.sections.emplace_back(test::section(1));
@@ -821,6 +822,10 @@ TEST(RendererTexturedSceneGpu, FragmentedMaterialDemand) {
         mesh->vertices.push_back({.position = {x, y + 1.F / 64, 0}, .normal = {0, 0, -1}, .uv = {0, 1}});
         mesh->indices.insert(mesh->indices.end(), {3 * i, 3 * i + 2, 3 * i + 1});
     }
+    // Neither repeated references nor unused vertices add work to the
+    // chart bounds pass. A raw vertex sweep would include this outlier.
+    mesh->vertices.push_back({.position = {0, 0, 0}, .normal = {0, 0, -1}, .uv = {90, 90}});
+    mesh->indices.insert(mesh->indices.end(), {0, 2, 1});
     mesh->texcoord_mask = 1;
     mesh->min = {-.5F, -.5F, 0};
     mesh->max = {.5F, .5F, 0};
@@ -833,6 +838,7 @@ TEST(RendererTexturedSceneGpu, FragmentedMaterialDemand) {
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false};
     frame.material_mip_upload_kib = 512;
     unsigned count = 0;
+    bool     first_use = true;
     for (auto* binding : {&box.material.normal_texture, &box.material.metallic_roughness_texture, &box.material.metallic_texture,
                           &box.material.occlusion_texture}) {
         ++count;
@@ -848,7 +854,81 @@ TEST(RendererTexturedSceneGpu, FragmentedMaterialDemand) {
             view.prepare(camera, frame);
             EXPECT_EQ(view.material_mips().requests, count);
             EXPECT_EQ(view.material_mips().requested_mip, extent == 2.F ? 2U : 0U);
+            EXPECT_EQ(view.material_mips().chart_builds, first_use ? 1U : 0U);
+            EXPECT_EQ(view.material_mips().chart_vertices, first_use ? 3U * 4096 : 0U);
+            EXPECT_EQ(view.material_mips().chart_cache_hits, first_use ? 0U : 1U);
+            first_use = false;
         }
+    }
+    // Share mesh-local data. A second viewport with different projection
+    // must compute its own demand without partitioning these triangles again.
+    {
+        Renderer peer(device, test::shader_assets(), resources);
+        peer.resize(width, height);
+        auto close = camera;
+        close.orthographic_width_m = close.orthographic_height_m = 1.F / 32.F;
+        peer.set_interactive_world(world, frame);
+        peer.prepare(close, frame);
+        EXPECT_EQ(peer.material_mips().chart_builds, 0U);
+        EXPECT_EQ(peer.material_mips().chart_cache_hits, 1U);
+        EXPECT_EQ(peer.material_mips().requested_mip, 0U);
+        view.prepare(camera, frame);
+        EXPECT_EQ(view.material_mips().requested_mip, 2U);
+        EXPECT_EQ(view.material_mips().merged_mip, 0U);
+    }
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().merged_mip, 2U);
+    // A material edit changes projection demand without changing mesh-local
+    // islands. Each chart now spans one texel over nearly three pixels.
+    auto& scale = box.material.normal_texture.transform.scale;
+    scale = {1.F / 256, 1.F / 256};
+    view.set_interactive_world(world, frame);
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().chart_builds, 0U);
+    EXPECT_EQ(view.material_mips().requested_mip, 0U);
+    // Replace the mesh with the same entity, counts and topology. Retain the
+    // previous mesh in the caller to distinguish retirement from expiration.
+    scale = {1, 1};
+    auto replacement = std::make_shared<assets::MeshAsset>(*mesh);
+    for (auto& vertex : replacement->vertices) {
+        vertex.uv.x /= 256;
+        vertex.uv.y /= 256;
+    }
+    std::weak_ptr<RenderMesh> previous = resources->find_mesh(*mesh);
+    ASSERT_FALSE(previous.expired());
+    box.mesh = replacement;
+    view.set_interactive_world(world, frame);
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().chart_builds, 1U);
+    EXPECT_EQ(view.material_mips().chart_cache_hits, 0U);
+    EXPECT_TRUE(previous.expired());
+    EXPECT_EQ(view.material_mips().requested_mip, 0U);
+    box.mesh = mesh;
+    view.set_interactive_world(world, frame);
+    view.prepare(camera, frame);
+    EXPECT_EQ(view.material_mips().chart_builds, 1U);
+    EXPECT_EQ(view.material_mips().chart_cache_hits, 0U);
+    EXPECT_EQ(view.material_mips().requested_mip, 2U);
+    // Points and lines use one chart. A stray first vertex must not
+    // turn the two referenced texels into a full-width UV range.
+    for (auto topology : {assets::MeshTopology::Lines, assets::MeshTopology::Points}) {
+        auto short_mesh = std::make_shared<assets::MeshAsset>();
+        short_mesh->topology = topology;
+        short_mesh->shading = assets::MeshShading::Unlit;
+        short_mesh->texcoord_mask = 1;
+        short_mesh->min = {-.125F, 0, 0};
+        short_mesh->max = {.125F, 0, 0};
+        short_mesh->vertices = {{.position = {0, 0, 0}, .normal = {0, 0, -1}, .uv = {90, 90}},
+                                {.position = short_mesh->min, .normal = {0, 0, -1}, .uv = {0, 0}},
+                                {.position = short_mesh->max, .normal = {0, 0, -1}, .uv = {2.F / 256, 0}}};
+        short_mesh->indices = {2, 1};
+        box.mesh = short_mesh;
+        world.bounds = box.bounds = test::bounds(box);
+        view.set_interactive_world(world, frame);
+        view.prepare(camera, frame);
+        EXPECT_EQ(view.material_mips().chart_builds, 1U);
+        EXPECT_EQ(view.material_mips().chart_vertices, 2U);
+        EXPECT_EQ(view.material_mips().requested_mip, 0U);
     }
     device.wait_idle();
 }
@@ -1881,14 +1961,28 @@ TEST(RendererTexturedSceneGpu, SharedMaterialMipRanges) {
     }
     EXPECT_GT(blue, red * 2.);
     frame.technique = Technique::RayTraced;
+    // A shadow consumes the off-screen mask but never shades the blocker.
+    // Switching the primary forces full products even with the same rays
+    // available. The shading control uses an independent full publication.
     close.set_interactive_world(replacement, frame);
-    EXPECT_EQ(close.material_mips().streamed, 0U);
     close.draw(world.camera, frame);
+    ASSERT_EQ(close.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+    EXPECT_EQ(close.material_mips().streamed, 1U);
+    EXPECT_EQ(close.material_mips().resident_mip, 2U);
+    frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    // Both passes have a ray scene. A low-level caller must not record
+    // shaded hits against the previous pass's coarse material bindings.
+    static_cast<void>(device.begin());
+    EXPECT_THROW(close.record(world.camera, frame), std::logic_error);
+    device.cancel_recording();
+    close.draw(world.camera, frame);
+    EXPECT_EQ(close.material_mips().streamed, 0U);
+    ASSERT_EQ(close.frame_plan().primary.effective, FrameProvider::SoftwarePrimary);
     reference.set_world(replacement, true);
     reference.draw(world.camera, frame);
     test::require_close_images(
         close.capture_linear(), reference.capture_linear(), 3, [](float, float) { return .00001F; },
-        "Off-camera ray visibility needs complete material products");
+        "Shaded primary hits need complete material products");
 }
 
 TEST(RendererTexturedSceneGpu, Contracts) {

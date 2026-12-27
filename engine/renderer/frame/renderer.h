@@ -105,7 +105,8 @@ public:
     }
     // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
-    // Resolve internal rendering size and reconstruction resources before opening a list.
+    // Resolve internal rendering size, reconstruction resources and material
+    // residency for the requested readers before opening a list.
     void prepare(scene::Camera const& camera, FrameOptions const& requested);
     // Interactive callers poll between command lists. Synchronous hosts resolve
     // the same frame's required recipes in record().

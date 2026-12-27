@@ -4,6 +4,7 @@
 #include "engine/renderer/emitters/environment_filter.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
+#include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/charlie.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
@@ -271,6 +272,151 @@ TEST_F(RendererL4EnvironmentGpu, ConstantRadianceAndOwnership) {
             }
         }
     }
+}
+
+TEST_F(RendererL4EnvironmentGpu, RayOcclusionSeparatesCutoutFromOpaqueMip) {
+    set_image(uniform_image());
+    world.environment.strength = 1;
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = side / 800.F;
+    world.camera.near_distance_m = 1;
+    world.camera.far_distance_m = 33;
+
+    // At 512 texels/metre, a mask 1/16 m above the receiver intersects
+    // direction i at radius 32 sqrt((i + .5) / (11.5 - i)) texels, independent
+    // of azimuth. Only i=7 (41.31, neighbours 34.79 and 49.87) hits this
+    // thin ring. The camera and all other rays pass through the same plane.
+    constexpr unsigned size = 512;
+    auto const         image = test::material_trial::texture(size, [](unsigned x, unsigned y) {
+        double const radius = std::hypot(x - 255.5, y - 255.5);
+        auto const   alpha = static_cast<std::uint8_t>(radius >= 40 && radius < 43 ? 255 : 0);
+        return test::material_trial::Texel{255, static_cast<std::uint8_t>(64 + 8 * (x % 8)), 0, alpha};
+    });
+    auto&              receiver = world.sections.front();
+    world.bounds = receiver.bounds = test::bounds(receiver);
+    receiver.material.roughness = 1;
+    auto& data = receiver.material.metallic_roughness_texture;
+    data.image = image;
+    data.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    data.transform.offset = {1.5F / size, 1.5F / size};
+    auto& mask = world.sections.emplace_back(test::section(2, assets::PrimitiveKind::Plane));
+    mask.transform = {1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, -.5625F, 1};
+    mask.bounds = test::bounds(mask);
+    world.bounds.min.z = mask.bounds.min.z;
+    mask.material.double_sided = true;
+    mask.material.alpha_cutoff = .5F;
+    mask.material.base_color_texture.image = image;
+
+    frame.capture_guides = true;
+    frame.ambient_occlusion = frame.ray_ambient_occlusion = true;
+    frame.ao_intensity = 1;
+    frame.ao_radius = .5F;
+    frame.material_mip_upload_kib = 1U;
+    viewer.set_interactive_world(world, frame);
+    auto const measure = [&](unsigned mip, unsigned directions, double openness) {
+        SCOPED_TRACE(mip);
+        SCOPED_TRACE(directions);
+        frame.ray_ao_sample_mask = directions;
+        auto const lighting = capture(Output::Lighting);
+        auto const done = viewer.latest_completed_frame();
+        ASSERT_TRUE(done);
+        ASSERT_EQ(done->plan.occlusion.effective, FrameProvider::RayTracedOcclusion);
+        ASSERT_TRUE(done->stage_shader(Stage::Occlusion).starts_with("RayAmbientOcclusion"));
+        EXPECT_EQ(viewer.material_mips().pinned, 1U);
+        EXPECT_EQ(viewer.material_mips().streamed, 1U);
+        ASSERT_EQ(viewer.material_mips().resident_mip, mip);
+        constexpr unsigned center = side * side / 2;
+        ASSERT_EQ(viewer.capture_source_hits().at(center).entity, 1U);
+        // Same source, separate linear data product. Mip zero samples column
+        // 257. Coarser levels average the 2, 4 or 8 columns from 256.
+        constexpr std::array<double, 4> green{72., 68., 76., 92.};
+        EXPECT_NEAR(viewer.capture_linear(Output::Normals).pixels.at(center * 4 + 3), green.at(mip) / 255, .001);
+        RGB expected{};
+        for (unsigned k = 0; k < 3; ++k)
+            expected[k] = source[k] * albedo[k] * openness;
+        check(lighting, expected);
+    };
+    constexpr unsigned blocked = 1U << 7, all = 0xfffU;
+    for (unsigned mip : {3U, 2U, 1U, 0U}) {
+        if (mip < 3U) {
+            frame.material_mip_upload_kib = 4U * (size >> mip) * (size >> mip) / 1024U;
+            device.set_optional_resources_enabled(true);
+            viewer.prepare(world.camera, frame);
+            ASSERT_EQ(viewer.material_mips().pending, 1U);
+            device.wait_idle();
+        }
+        // Hold one suffix for all three masks. Even a small positive budget
+        // can start a strip with a fixed destination before the next advance.
+        device.set_optional_resources_enabled(false);
+        ASSERT_NO_FATAL_FAILURE(measure(mip, blocked, 0));
+        ASSERT_NO_FATAL_FAILURE(measure(mip, all ^ blocked, 1));
+        ASSERT_NO_FATAL_FAILURE(measure(mip, all, 234. / 255)); // 11/12 visibility in R8.
+    }
+}
+
+TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
+    auto& mirror = world.sections.front();
+    mirror.material.metallic = 1;
+    mirror.material.base_color = {1, 1, 1};
+    mirror.material.roughness = 0;
+    world.bounds = mirror.bounds = test::bounds(mirror);
+    auto& card = world.sections.emplace_back(test::section(2));
+    test::set_translation(card, {0, 0, -8});
+    card.bounds = test::bounds(card);
+    world.bounds.min.z = card.bounds.min.z;
+    ASSERT_LT(card.bounds.max.z, world.camera.position.z);
+    card.material.unlit = true;
+    card.material.base_color = {1, 1, 1};
+    auto&              paint = card.material.base_color_texture;
+    constexpr unsigned size = 256;
+    paint.image = test::material_trial::texture(size, [](unsigned x, unsigned) {
+        using test::material_trial::Texel;
+        return x % 2 ? Texel{0, 0, 255, 255} : Texel{255, 0, 0, 255};
+    });
+    paint.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    paint.transform.offset = {.5F / size, .5F / size};
+    world.lights = test::world().lights;
+    world.lights.front().properties.shadows = true;
+    frame.technique = Technique::RayTraced;
+    frame.direct_diffuse = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.ray_build.asynchronous = false;
+    frame.material_mip_upload_kib = 1U;
+    auto const shadows = [&] {
+        frame.specular_indirect = scene::SpecularIndirect::Off;
+        viewer.draw(world.camera, frame);
+        ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+        ASSERT_FALSE(viewer.frame_plan().pass(Stage::Reflections).required);
+        EXPECT_EQ(viewer.material_mips().streamed, 1U);
+        EXPECT_EQ(viewer.material_mips().resident_mip, 2U);
+        EXPECT_EQ(viewer.material_mips().requests, 0U);
+    };
+    auto const reflected = [&](RGB color) {
+        frame.specular_indirect = scene::SpecularIndirect::RayTraced;
+        viewer.draw(world.camera, frame);
+        auto const& plan = viewer.frame_plan();
+        ASSERT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
+        ASSERT_TRUE(plan.executes(Stage::Reflections));
+        ASSERT_EQ(plan.full_material_reader, Stage::Reflections);
+        EXPECT_EQ(viewer.material_mips().streamed, 0U);
+        EXPECT_EQ(viewer.material_mips().pinned, 1U);
+        // The middle ray reflects straight back at (u,v) = (.5,.5).
+        // Any coarser mip would average the red and blue columns.
+        auto const image = viewer.capture_linear(Output::Reflections);
+        EXPECT_GT(image.pixels.at(4 * (side * side / 2) + 3), 0.F);
+        check(image, color);
+    };
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    viewer.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(shadows());
+    ASSERT_NO_FATAL_FAILURE(reflected({1, 0, 0}));
+    paint.transform.offset[0] += 1.F / size;
+    auto const edit = viewer.set_interactive_world(world, frame);
+    EXPECT_FALSE(edit.ray_tlas_rebuilt);
+    EXPECT_EQ(edit.ray_blas_builds, 0U);
+    ASSERT_NO_FATAL_FAILURE(reflected({0, 0, 1}));
+    ASSERT_NO_FATAL_FAILURE(shadows());
+    ASSERT_NO_FATAL_FAILURE(reflected({0, 0, 1}));
 }
 
 TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {

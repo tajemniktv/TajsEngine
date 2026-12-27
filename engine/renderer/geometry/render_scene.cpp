@@ -519,9 +519,9 @@ void RenderScene::TransportCounts::apply(SceneInstance const& row, int delta) {
     bool const  layer = view_layer(row);
     if (layer) {
         bool const refracts = !m.alpha_blend || refractive(row);
-        if (!m.alpha_blend)
+        if (row.readers.camera && !m.alpha_blend)
             refractive_layers += delta;
-        if (m.alpha_blend && refracts)
+        if (row.readers.camera && m.alpha_blend && refracts)
             blended_refractive_layers += delta;
         if (refracts && m.interface_ior > 0.F && !m.null_interface)
             explicit_optical_interfaces += delta;
@@ -1046,7 +1046,7 @@ scene::RenderWorldSnapshot RenderScene::snapshot_for_lods(scene::Camera const& c
             .particle_batch = particles_ ? particles_->source : nullptr};
 }
 
-void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, MeshMap& meshes) {
+void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, RenderMeshMap& meshes) {
     if (sources.empty()) {
         return;
     }
@@ -1184,7 +1184,7 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, M
 }
 
 bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
-                                     MeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
+                                     RenderMeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
     stats.ray_blas_pending = 0;
     std::unordered_set<assets::MeshAsset const*> seen;
     for (std::size_t i = 0; i < sections.size(); ++i) {
@@ -1221,7 +1221,7 @@ bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, st
 }
 
 std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
-                                                          MeshMap const& meshes, SceneUploadStats& stats) {
+                                                          RenderMeshMap const& meshes, SceneUploadStats& stats) {
     std::vector<RayInstanceInput> placements;
     placements.reserve(sections.size());
     for (std::size_t i = 0; i < sections.size(); ++i) {
@@ -1334,7 +1334,7 @@ FrustumCulling::Publication prepare_draw_ranges(FrustumCulling& culling, std::sp
 } // namespace
 
 FrustumCulling::Publication RenderScene::prepare_batches(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
-                                                         MeshMap const& meshes, ID3D12Resource* generated,
+                                                         RenderMeshMap const& meshes, ID3D12Resource* generated,
                                                          std::vector<CullingBatch>& batches, std::vector<CullingBatch>& shadow_batches,
                                                          bool animated, SceneUploadStats& stats) {
     std::vector<std::pair<unsigned, RenderMesh const*>> deformed;
@@ -1478,7 +1478,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     if (std::ranges::any_of(replacements, [](auto const& pair) { return pair.first == pair.second->mesh.get(); }))
         return std::nullopt;
     resources_.prune();
-    MeshMap staged;
+    RenderMeshMap staged;
     staged.reserve(replacements.size());
     std::vector<ID3D12Resource*> retiring;
     for (auto [source, next] : replacements) {
@@ -1654,7 +1654,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                     return false;
             }
             MaterialTextures::validate_bindings(world.sections);
-            pending_textures.emplace(material_textures_.prepare(world.sections, ray_queries ? 0U : stream_cpu_mib));
+            pending_textures.emplace(material_textures_.prepare(world.sections, stream_cpu_mib));
             auto const prototype = gpu_instance(world.sections.front(), *pending_textures, 0U);
             generated =
                 resources_.particle_builder(particle_shaders_).generate(world.particle_batch, prototype, particle_status, &remaining, true);
@@ -1697,7 +1697,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     // A nonzero source row identifies an immutable section within a layout.
     // Page expansion may duplicate or reorder rows, and LODs may replace a mesh.
-    bool const            streaming = stream_cpu_mib && !ray_queries;
+    bool const            streaming = stream_cpu_mib != 0;
     bool                  reuse = world.animation_layout && world.animation_layout == animation_layout_ && !generated && !particles_ &&
                                   sections.size() == instances_.size() && streaming == material_textures_.current().streaming;
     bool                  stable_rows = reuse || compact_pose;
@@ -1791,7 +1791,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     };
     bool const retain_meshes =
         same_sections([&](auto const& a, auto const& b) { return a.mesh == b.mesh && needs_streams(a) == needs_streams(b); });
-    MeshMap                           staged_meshes;
+    RenderMeshMap                     staged_meshes;
     auto&                             new_meshes = retain_meshes ? meshes_ : staged_meshes;
     std::vector<SceneInstance const*> new_mesh_sources;
     if (!retain_meshes) {
@@ -1927,7 +1927,11 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     bool const geometry_changed = changes.geometry;
-    bool const layer_flags_changed = !same_sections([](auto const& a, auto const& b) { return view_layer(a) == view_layer(b); });
+    // Layer materials affect batching even for casters. Only camera
+    // readers participate in ordered composition.
+    bool const                     layer_flags_changed = !same_sections([](auto const& a, auto const& b) {
+        return view_layer(a) == view_layer(b) && (!view_layer(a) || a.readers.camera == b.readers.camera);
+    });
     std::optional<GeometryRecords> staged_records;
     if (changes.membership ||
         !same_sections([](auto const& a, auto const& b) { return a.surface_key() == b.surface_key() && a.membership() == b.membership(); }))
@@ -1970,12 +1974,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             auto const& instance = sections[row];
             if (instance.mesh_page)
                 next_ranges.try_emplace(instance.mesh.get());
-            if (layer_flags_changed && view_layer(instance))
+            if (layer_flags_changed && instance.readers.camera && view_layer(instance))
                 view_layers.push_back(row);
         }
     }
     if (!reuse && !pending_textures)
-        pending_textures.emplace(material_textures_.prepare(sections, streaming ? stream_cpu_mib : 0U));
+        pending_textures.emplace(material_textures_.prepare(sections, stream_cpu_mib));
     auto const& textures = reuse ? material_textures_.current() : *pending_textures;
     stats.texture_uploads = reuse ? 0U : textures.uploads;
     std::vector<InstanceData>        new_data;

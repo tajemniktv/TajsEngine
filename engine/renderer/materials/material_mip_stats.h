@@ -11,8 +11,14 @@ namespace tajs::renderer {
 // Other fields describe its latest prepare. Shared payloads can appear in
 // several views and must not be summed to estimate device allocation.
 struct MaterialMipStats {
-    unsigned      streamed = 0, pinned = 0, requests = 0, shared = 0, pending = 0, deferred = 0;
-    unsigned      stale = 0;
+    unsigned streamed = 0, pinned = 0, requests = 0, shared = 0, pending = 0, deferred = 0;
+    unsigned stale = 0;
+    // CPU work partitioning immutable meshes into UV islands this prepare.
+    // A hit is one placement reusing a partition. Count each referenced
+    // vertex once per build. Projection and transfers are outside the timer.
+    unsigned      chart_builds = 0, chart_cache_hits = 0;
+    std::uint64_t chart_vertices = 0;
+    double        chart_build_ms = 0;
     std::uint64_t gpu_budget_bytes = 0, cpu_budget_bytes = 0, gpu_over_budget_bytes = 0, cpu_over_budget_bytes = 0;
     unsigned      gpu_evictions = 0, cpu_evictions = 0, cpu_reloads = 0, gpu_budget_blocked = 0;
     // Promotions that fit the view's payload target but could not secure device backing.

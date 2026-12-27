@@ -2,19 +2,29 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/assets/derived_data.h"
+#include "engine/core/diagnostics/diagnostics.h"
 #include "engine/core/tasks.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/materials/texture_product_upload.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 
 namespace tajs::renderer {
+struct MaterialCharts {
+    struct Island {
+        scene::Bounds                    bounds;
+        std::array<DirectX::XMFLOAT2, 2> low, high;
+    };
+    std::vector<Island> islands;
+    std::size_t         referenced_vertices = 0;
+};
+
 namespace {
 // Pause promotion before transient replacement exhausts local memory.
 // Separate release and resume thresholds prevent immediate re-promotion.
@@ -70,27 +80,31 @@ double projected_span(scene::Bounds const& bounds, DirectX::XMMATRIX const& tran
 // A UV seam splits vertex indices. Partition the indexed triangles once
 // for both coordinate sets. Hard-normal splits can subdivide a chart too,
 // so each piece needs its own projected bounds, not the whole section's.
-std::vector<MaterialTextures::Publication::Chart> mesh_charts(assets::MeshAsset const& mesh) {
-    std::vector<MaterialTextures::Publication::Chart> charts;
-    if (mesh.vertices.empty())
-        return charts;
-    bool const            indexed = mesh.topology == assets::MeshTopology::Triangles && !mesh.indices.empty();
-    std::vector<unsigned> parent(mesh.vertices.size());
-    if (indexed)
-        std::iota(parent.begin(), parent.end(), 0U);
-    auto root = [&](unsigned i) {
+std::shared_ptr<MaterialCharts const> mesh_charts(assets::MeshAsset const& mesh) {
+    auto  result = std::make_shared<MaterialCharts>();
+    auto& charts = result->islands;
+    // Mark referenced vertices during union. The bounds pass can then read
+    // each one once in storage order and skip every unused vertex. Points
+    // and lines still contribute a single chart for the section.
+    std::vector<unsigned> parent(mesh.vertices.size(), UINT_MAX);
+    auto                  root = [&](unsigned i) {
+        if (parent[i] == UINT_MAX)
+            parent[i] = i;
         while (parent[i] != i) {
             parent[i] = parent[parent[i]];
             i = parent[i];
         }
         return i;
     };
-    if (indexed) {
+    if (mesh.topology == assets::MeshTopology::Triangles) {
         for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
             auto const first = root(mesh.indices[i]);
             parent[root(mesh.indices[i + 1])] = first;
             parent[root(mesh.indices[i + 2])] = first;
         }
+    } else {
+        for (auto index : mesh.indices)
+            parent[index] = mesh.indices.front();
     }
     std::vector<unsigned> slots(parent.size(), UINT_MAX);
     auto                  include = [&](unsigned index) {
@@ -118,19 +132,19 @@ std::vector<MaterialTextures::Publication::Chart> mesh_charts(assets::MeshAsset 
             chart.high[set].y = std::max(chart.high[set].y, coordinates[set].y);
         }
     };
-    if (indexed) {
-        for (auto index : mesh.indices)
+    for (unsigned index = 0; index < mesh.vertices.size(); ++index) {
+        if (parent[index] != UINT_MAX) {
             include(index);
-    } else {
-        for (unsigned index = 0; index < mesh.vertices.size(); ++index)
-            include(index);
+            ++result->referenced_vertices;
+        }
     }
-    return charts;
+    return result;
 }
 
-unsigned requested_mip(MaterialMipStream const& stream, double pixels, std::array<double, 2> span, std::array<float, 2> scale) {
-    auto const coarse = stream.mip(*stream.coarse);
-    for (unsigned mip = coarse; mip > 0; --mip) {
+unsigned requested_mip(MaterialMipStream const& stream, unsigned requested, double pixels, std::array<double, 2> span,
+                       std::array<float, 2> scale) {
+    // An earlier placement or chart can already require finer detail.
+    for (unsigned mip = requested; mip > 0; --mip) {
         auto const& level = stream.product.mips[mip];
         // Compare longest spans. A narrow page of a uniformly mapped grid
         // shrinks in screen and UV space together along its short axis.
@@ -331,12 +345,13 @@ std::shared_ptr<MaterialMipReader> MaterialMipStream::attach() {
     return request;
 }
 
-bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, scene::Camera const& camera, unsigned width, unsigned height,
-                                   unsigned budget_kib, unsigned gpu_mib, unsigned cpu_mib, bool yield_detail) {
+bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, RenderMeshMap const& meshes, scene::Camera const& camera,
+                                   unsigned width, unsigned height, unsigned budget_kib, unsigned gpu_mib, unsigned cpu_mib,
+                                   bool yield_detail) {
     bool changed = false;
     if (current_.streaming != (budget_kib > 0U)) {
         // Changing policy cannot change shader indices. Pin full products
-        // synchronously before an independent, ray or diagnostic view.
+        // synchronously before an independent view, shaded rays or diagnostics.
         auto next = prepare(instances, budget_kib ? cpu_mib : 0U);
         if (current_.binding_buffer != next.binding_buffer && !current_.entries.empty())
             throw std::logic_error("Changing material residency altered a binding index.");
@@ -347,6 +362,9 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         changed = true;
     }
     auto& stats = mip_stats_;
+    stats.chart_builds = stats.chart_cache_hits = 0;
+    stats.chart_vertices = 0;
+    stats.chart_build_ms = 0;
     stats.gpu_budget_bytes = budget_kib ? std::uint64_t{gpu_mib} << 20 : 0;
     stats.cpu_budget_bytes = budget_kib ? std::uint64_t{cpu_mib} << 20 : 0;
     auto const blocked = stats.gpu_budget_blocked != 0;
@@ -370,6 +388,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     if (current_.streams.empty())
         return changed;
 
+    TAJS_PROFILE_SCOPE_CATEGORY("Renderer.MaterialMips", diagnostics::Category::Render);
     stats.requests = stats.shared = stats.pending = stats.deferred = 0;
     stats.mapped_tiles = 0;
     stats.pending_bytes = 0;
@@ -377,8 +396,6 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
     for (auto const& [slot, view] : current_.streams)
         view.demand->requested = view.stream->mip(*view.stream->coarse);
-    if (current_.charts.size() > current_.footprints.size())
-        std::erase_if(current_.charts, [](auto const& item) { return item.second.mesh.expired(); });
 
     // Publication appends each instance's bindings together. Project an island
     // once for the group, even when the bindings use different UV sets.
@@ -391,7 +408,12 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
     auto const           same_instance = [](auto const& a, auto const& b) { return a.instance == b.instance; };
     for (auto group : current_.footprints | std::views::chunk_by(same_instance)) {
         auto const& instance = instances[group.front().instance];
-        auto const  span = projected_span(instance.bounds, projection, width, height);
+        // Source rows retained for shadow and ray queries can overlap
+        // the camera pages. Their masks were already pinned at publication.
+        if (!instance.readers.camera) {
+            continue;
+        }
+        auto const span = projected_span(instance.bounds, projection, width, height);
         if (span <= 0.)
             continue;
         requests.clear();
@@ -403,13 +425,19 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
         }
         if (requests.empty())
             continue;
-        auto const& mesh = instance.mesh;
-        auto&       cache = current_.charts[mesh.get()];
-        if (cache.mesh.expired())
-            cache = {mesh, mesh_charts(*mesh)};
+        auto& cache = meshes.at(instance.mesh.get())->material_charts;
+        if (!cache) {
+            auto const start = std::chrono::steady_clock::now();
+            cache = mesh_charts(*instance.mesh);
+            stats.chart_build_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            ++stats.chart_builds;
+            stats.chart_vertices += cache->referenced_vertices;
+        } else {
+            ++stats.chart_cache_hits;
+        }
         auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
-        for (auto const& chart : cache.islands) {
-            auto const pixels = cache.islands.size() == 1 ? span : projected_span(chart.bounds, transform, width, height);
+        for (auto const& chart : cache->islands) {
+            auto const pixels = cache->islands.size() == 1 ? span : projected_span(chart.bounds, transform, width, height);
             if (pixels <= 0.)
                 continue;
             bool needs_detail = false;
@@ -423,8 +451,9 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, sce
                 auto const u = std::min(1., double(chart.high[set].x) - chart.low[set].x);
                 auto const v = std::min(1., double(chart.high[set].y) - chart.low[set].y);
                 auto const extent = [&](auto const& row) { return std::abs(row.x) * u + std::abs(row.y) * v; };
-                auto const mip = requested_mip(*view.stream, pixels, {extent(binding.uv_row0), extent(binding.uv_row1)}, request.scale);
-                view.demand->requested = std::min(view.demand->requested, mip);
+                auto const mip = requested_mip(*view.stream, view.demand->requested, pixels,
+                                               {extent(binding.uv_row0), extent(binding.uv_row1)}, request.scale);
+                view.demand->requested = mip;
                 needs_detail |= view.demand->requested != 0;
             }
             if (!needs_detail)

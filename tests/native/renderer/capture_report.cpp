@@ -461,22 +461,36 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     settings.fsr_quality = scene::FsrQuality::Performance;
     settings.fsr_fallback = scene::FsrFallback::TemporalAA;
     settings.reconstruction_enabled = false;
+    settings.mip_streaming_enabled = true;
     auto frame = frame_options(settings);
-    frames.emplace_back().plan = make_frame_plan(frame, {});
+    frames.emplace_back().plan = make_frame_plan(frame, {.interactive_materials = true});
+    frames.back().material_mips = {.chart_builds = 2, .chart_cache_hits = 7, .chart_vertices = 240, .chart_build_ms = .125};
 
     settings.shadows_enabled = settings.diffuse_indirect_enabled = settings.specular_indirect_enabled = true;
     settings.reconstruction_enabled = true;
     frame = frame_options(settings);
-    frames.emplace_back().plan = make_frame_plan(frame, {});
+    frames.emplace_back().plan = make_frame_plan(frame, {.interactive_materials = true});
     select_frame_output(frame, Output::PathReference);
     frames.emplace_back().plan = make_frame_plan(frame, {.ray_scene = RaySceneStatus::Populated});
     frames.emplace_back().plan = make_frame_plan(frame, {});
+    // Losing the output after publication must keep the original residency
+    // decision visible without inventing an effective rendering method.
+    frames.emplace_back().plan = make_frame_plan(
+        frame_options(settings),
+        {.ray_scene = RaySceneStatus::Populated, .has_instances = true, .visibility_fits_budget = false, .interactive_materials = true});
 
     std::ostringstream stream;
     capture::write_capture_report(stream, report);
     auto const  data = document_json::Json::parse(stream.str());
     auto const& captures = data.at("scenes").at(0).at("captures");
     auto const& disabled = captures.at(0);
+    auto const& mips = disabled.at("material_mips");
+    EXPECT_EQ(mips.at("mip_policy"), "projected");
+    EXPECT_TRUE(mips.at("full_chain_reader").is_null());
+    EXPECT_EQ(mips.at("chart_builds"), 2);
+    EXPECT_EQ(mips.at("chart_cache_hits"), 7);
+    EXPECT_EQ(mips.at("chart_vertices"), 240);
+    EXPECT_EQ(mips.at("chart_build_ms"), .125);
     auto const& authored = disabled.at("authored_settings");
     EXPECT_EQ(disabled.at("view_overrides"), document_json::Json::object());
     for (auto const& field : scene::render_setting_schema()) {
@@ -515,6 +529,11 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(effective.at("shadow_filter"), "hard");
     EXPECT_EQ(effective.at("specular_indirect"), "environment");
     EXPECT_EQ(effective.at("diffuse_indirect"), "environment");
+    // Both shaded readers fell back, but the publication still prepared
+    // complete products for their return. Probes precede reflections.
+    EXPECT_EQ(fallback.at("material_mips").at("mip_policy"), "ray_shading");
+    EXPECT_EQ(fallback.at("material_mips").at("full_chain_reader"), "probes");
+    EXPECT_EQ(effective_method_label(frames[1].plan, "mip_streaming_enabled"), L"Full textures · shaded rays");
     EXPECT_EQ(effective.at("reconstruction_method"), "taa");
     EXPECT_TRUE(effective.at("fsr_quality").is_null());
     EXPECT_EQ(fallback.at("providers").at("visibility").at("fallback"), "ray_scene_unavailable");
@@ -531,6 +550,7 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_EQ(paths.at("primary_visibility"), "software_ray");
     EXPECT_EQ(paths.at("primary_material_sampling"), "resident_base_mip");
     EXPECT_EQ(paths.at("material_sampling_policy").at("traced_surface_reason"), "no_ray_gradients");
+    EXPECT_EQ(reference.at("material_mips").at("mip_policy"), "fixed_publication");
     EXPECT_EQ(effective_method_label(frames[2].plan, "primary_material_sampling"), L"Resident base mip · no ray gradients");
     EXPECT_FALSE(paths.contains("opaque_shading"));
     EXPECT_EQ(paths.at("shadow_method"), "ray_traced");
@@ -545,6 +565,11 @@ TEST(RendererCaptureReport, ProjectChoicesSurviveDisabledRequestsFallbacksAndRef
     EXPECT_TRUE(captures.at(3).at("contributions").at("effective").is_null());
     EXPECT_EQ(effective_method_label(frames[3].plan, "lighting_transport"), L"Unavailable");
     EXPECT_EQ(effective_method_label(frames[3].plan, "primary_material_sampling"), L"Unavailable");
+    auto const& denied = captures.at(4);
+    EXPECT_TRUE(denied.at("effective_settings").is_null());
+    EXPECT_EQ(denied.at("material_mips").at("effective_kib"), 0U);
+    EXPECT_EQ(denied.at("material_mips").at("mip_policy"), "ray_shading");
+    EXPECT_EQ(denied.at("material_mips").at("full_chain_reader"), "probes");
 }
 
 TEST(RendererCaptureReport, PrimaryGuidesDiscloseExcludedViewLayers) {

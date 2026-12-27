@@ -1616,7 +1616,10 @@ reuse mesh streams or a compatible atlas still held by another view.
 Restoring a released instance tree requires a build.
 One-to-one camera page replacements and threshold edits preserve live ray
 placements and emitter slots when the source stays pinned. Changes to row
-count or consumer roles require a new publication.
+count or consumer roles require a new publication. Adding or removing a
+suffix of raster-only rows can reuse the TLAS when every active ray row
+keeps its physical index and source. A failed publication restores the
+previous row tables along with any changed tree nodes.
 Source residency costs memory even when all camera pages are rejected,
 and instance row changes can still update the TLAS.
 Independent cuts can cause false self-shadowing when a coarse receiver
@@ -1949,10 +1952,13 @@ the original geometry.
 Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
 Views merge projected footprint requests for compressed and uncompressed sRGB opaque
 base color and linear normal, metallic-roughness and occlusion maps.
-Each streamed binding selects UV0 or UV1 on the current mesh. The view
-caches bounds and both UV spans per connected component of the indexed
-triangles, ignoring unused vertices. Bindings on the same instance share
-the projection of each component. Each visible component contributes a
+Each streamed binding selects UV0 or UV1 on the current mesh. The shared
+render mesh retains bounds and both UV spans per connected component
+of its indexed triangles. The first visible request builds these charts
+from referenced vertices. Changing a texture binding or opening another
+view can reuse them. Replacing the mesh replaces its charts. Each view
+projects the charts for its own camera and placements. Bindings on the
+same instance share each projection. Each visible component contributes a
 request using its projected bounds and the absolute linear UV transform.
 A small UV island can request finer levels even when another spans the
 whole image. Repetition cannot reduce the scale-only estimate. Distortion
@@ -1992,7 +1998,24 @@ while a second view still funds the detail. Closing that reader removes its
 claim. Device pressure can still evict shared detail. Per-view payload totals
 can include the same backing more than once and exclude allocator
 alignment and retired resources. Disabling streaming preserves the authored
-product. Coverage maps, ray views and independent captures use full products.
+product. Coverage maps and fixed captures use full products.
+
+[Frame planning](../engine/renderer/frame/frame_plan.cpp) distinguishes
+testing a ray segment from shading its hit. A raster Lighting view can
+stream camera textures while shadow or occlusion rays test coverage. Pin
+masked and blended base color, including any shared use of that same
+product. Only camera rows contribute projected texture demand and ordered
+view layers. Retaining an exact source for a caster or ray alongside
+camera pages cannot add a second projected request or draw a second pane.
+
+Software primary hits, traced reflections, probe updates and path integration
+can shade surfaces outside the camera footprint. These views keep complete
+products even while waiting for the acceleration structure. Diagnostic
+outputs also keep complete products. The GPU panel and the capture's
+`material_mips` report show the publication policy and the first ray
+consumer blocking a streaming request, even if admission denies the output.
+The completed pass list identifies what actually executed. A streaming
+policy alone establishes neither a promotion nor a particular sampled level.
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. Visibility-buffer draws prepend

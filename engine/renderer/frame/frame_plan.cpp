@@ -1129,18 +1129,42 @@ FrameAvailability publication_inputs(FrameOptions const& request, bool has_back_
             .has_back_transmission = has_back_transmission};
 }
 
+// A visibility segment reads the pinned coverage binding. Only the raster
+// receiver shades a material. Unknown ray consumers must retain full chains
+// until their off-screen reads have a demand and sampling policy.
+bool ray_needs_full_material(Stage stage, bool software_primary) {
+    switch (stage) {
+        case Stage::Visibility:
+        case Stage::LocalShadowMask:
+        case Stage::Occlusion:
+        case Stage::ViewLayers:
+            return false;
+        case Stage::Lighting:
+            return software_primary;
+        default:
+            return true;
+    }
+}
+
 FramePublication publication_for(FramePlan const& plan) {
     auto const& request = plan.requested;
     // Include reusable products. The next update must still have its inputs.
     std::array<bool, static_cast<unsigned>(Stage::Count)> readers{};
-    for (size_t i = 0; i < readers.size(); ++i)
+    std::optional<Stage>                                  full_material_reader;
+    for (size_t i = 0; i < readers.size(); ++i) {
         readers[i] = plan.passes[i].required && includes(plan.passes[i].reads, Product::RayScene);
+        auto const stage = static_cast<Stage>(i);
+        if (readers[i] && !full_material_reader && ray_needs_full_material(stage, plan.effective.software_primary())) {
+            full_material_reader = stage;
+        }
+    }
     bool const rays = std::ranges::contains(readers, true);
     bool const interactive = request.output == Output::Lighting && request.indirect_debug == IndirectDebug::None;
     return {.ray_scene = rays,
             .defer_rays = rays && interactive && request.ray_build.asynchronous && !request.software_primary() && !plan.integrates_paths(),
             .terrain_cell_proxies = plan.effective.terrain_cell_proxies,
-            .mip_upload_kib = interactive && !rays ? request.material_mip_upload_kib : 0U,
+            .mip_upload_kib = interactive && !full_material_reader ? request.material_mip_upload_kib : 0U,
+            .full_material_reader = full_material_reader,
             .ray_readers = readers,
             .directional_casters = plan.pass(Stage::Shadow).required,
             .local_casters = plan.pass(Stage::LocalShadows).required};
@@ -1165,7 +1189,7 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     auto plan = plan_passes(request, availability);
     // Reuse the resolved graph whenever admission has not removed a possible
     // consumer. For a degraded view, recover publication intent before fallback.
-    bool const complete = availability.ray_scene != RaySceneStatus::Unavailable && availability.probe_grid_valid &&
+    bool const complete = plan.available() && availability.ray_scene != RaySceneStatus::Unavailable && availability.probe_grid_valid &&
                           availability.probe_atlas_supported && availability.screen_diffuse_supported &&
                           availability.specular_response_supported;
     bool const changed_layout = request.ray_build.traversal != plan.effective.ray_build.traversal;
@@ -1189,6 +1213,7 @@ FramePlan make_frame_plan(FrameOptions request, FrameAvailability const& availab
     }
     plan.effective.ray_build.asynchronous &= publication.defer_rays;
     if (availability.interactive_materials) {
+        plan.full_material_reader = publication.full_material_reader;
         plan.effective.material_gpu_budget_mib = publication.mip_upload_kib ? request.material_gpu_budget_mib : 0U;
         plan.effective.material_cpu_budget_mib = publication.mip_upload_kib ? request.material_cpu_budget_mib : 0U;
         plan.effective.material_mip_upload_kib = publication.mip_upload_kib;

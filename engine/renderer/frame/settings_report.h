@@ -2,6 +2,7 @@
 
 #include "engine/renderer/frame/frame_plan.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -21,6 +22,14 @@ struct FrameSettingsReport {
     std::string fallback_reasons;
 };
 
+// Publication precedes pass admission. Residency can have a reason even
+// when the requested output has no effective settings.
+struct MaterialMipPolicy {
+    std::string_view     id;
+    std::wstring_view    label;
+    std::optional<Stage> full_chain_reader{};
+};
+[[nodiscard]] MaterialMipPolicy material_mip_policy(FramePlan const& plan);
 [[nodiscard]] FrameSettingsReport settings_report(FramePlan const& plan);
 [[nodiscard]] ProviderChoice const* setting_provider(FramePlan const& plan, std::string_view key);
 [[nodiscard]] std::wstring_view effective_method_label(FramePlan const& plan, std::string_view key);

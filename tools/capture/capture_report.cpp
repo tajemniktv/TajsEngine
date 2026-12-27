@@ -171,18 +171,21 @@ void write_residency(std::ostream& out, FrameReport const& report) {
     }
     out << "]},\n";
     auto const& mips = report.material_mips;
+    auto const  policy = material_mip_policy(report.plan);
+    auto const  reader = policy.full_chain_reader ? json_string(stages.at(static_cast<unsigned>(*policy.full_chain_reader)).key) : "null";
     out << std::format(
-        "         \"material_mips\": {{\"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
+        "         \"material_mips\": {{\"mip_policy\": {}, \"full_chain_reader\": {}, \"requested_kib\": {}, \"effective_kib\": {}, \"streamed\": {}, "
         "\"pinned\": {}, \"pinned_bytes\": {}, \"cpu_chain_bytes\": {}, \"requested_bytes\": {}, \"gpu_budget_bytes\": {}, \"cpu_budget_bytes\": {}, \"gpu_over_budget_bytes\": {}, \"cpu_over_budget_bytes\": {}, \"gpu_evictions\": {}, \"cpu_evictions\": {}, \"cpu_reloads\": {}, \"gpu_budget_blocked\": {}, \"requests\": {}, \"shared\": {}, \"pending\": {}, \"deferred\": {}, \"stale\": {}, "
-        "\"gpu_admission_blocked\": {}, \"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
+        "\"gpu_admission_blocked\": {}, \"chart_builds\": {}, \"chart_vertices\": {}, \"chart_build_ms\": {}, \"chart_cache_hits\": {}, "
+        "\"requested_mip\": {}, \"merged_mip\": {}, \"resident_mip\": {}, \"source_bytes\": {}, \"product_bytes\": {}, "
         "\"uploaded_bytes\": {}, \"copied_bytes\": {}, \"mapped_tiles\": {}, \"memory_pressure\": {}, \"pressure_reduced\": {}, \"reused_bytes\": {}, \"resident_bytes\": {}, \"pending_bytes\": {}}},\n",
-        report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib, mips.streamed, mips.pinned,
-        mips.pinned_bytes, mips.cpu_chain_bytes, mips.requested_bytes, mips.gpu_budget_bytes, mips.cpu_budget_bytes,
-        mips.gpu_over_budget_bytes, mips.cpu_over_budget_bytes, mips.gpu_evictions, mips.cpu_evictions, mips.cpu_reloads,
-        mips.gpu_budget_blocked, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale, mips.gpu_admission_blocked,
-        mips.requested_mip, mips.merged_mip, mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes,
-        mips.copied_bytes, mips.mapped_tiles, mips.memory_pressure, mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes,
-        mips.pending_bytes);
+        json_string(policy.id), reader, report.plan.requested.material_mip_upload_kib, report.plan.effective.material_mip_upload_kib,
+        mips.streamed, mips.pinned, mips.pinned_bytes, mips.cpu_chain_bytes, mips.requested_bytes, mips.gpu_budget_bytes,
+        mips.cpu_budget_bytes, mips.gpu_over_budget_bytes, mips.cpu_over_budget_bytes, mips.gpu_evictions, mips.cpu_evictions,
+        mips.cpu_reloads, mips.gpu_budget_blocked, mips.requests, mips.shared, mips.pending, mips.deferred, mips.stale,
+        mips.gpu_admission_blocked, mips.chart_builds, mips.chart_vertices, mips.chart_build_ms, mips.chart_cache_hits, mips.requested_mip,
+        mips.merged_mip, mips.resident_mip, mips.source_bytes, mips.product_bytes, mips.uploaded_bytes, mips.copied_bytes,
+        mips.mapped_tiles, mips.memory_pressure, mips.pressure_reduced, mips.reused_bytes, mips.resident_bytes, mips.pending_bytes);
     auto write_atlas = [&](std::string_view key, RayAtlasUpdateStats const& atlas) {
         out << std::format("         \"{}\": {{\"action\": {}, \"reason\": {}, \"upload_bytes\": {}, \"gpu_copy_bytes\": {}, "
                            "\"capacity_bytes\": {}, \"overlap_bytes\": {}, \"retained_bytes\": {}, \"cpu_triangle_upload_bytes\": {}, "

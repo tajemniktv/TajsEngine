@@ -86,8 +86,8 @@ std::string ProjectRenderPlan::inactive_reason(std::string_view key) const {
                 if (!s.gpu_frustum_culling || !final.effective.visibility_buffer())
                     return "Enable frustum culling and visibility-buffer shading.";
             }
-            if (key == "mip_streaming_enabled" && rays) {
-                return "Final uses software rays and requires full geometry and textures.";
+            if (key == "mip_streaming_enabled" && publication.full_material_reader) {
+                return "Ray hits need full textures for shading.";
             }
             if ((key == "static_mesh_lod_error_pixels" || key == "mesh_page_budget_kib") && s.geometry_detail != RenderQuality::Custom) {
                 return "Set Geometry detail to Custom to use these limits.";

@@ -1,4 +1,5 @@
 #include "engine/assets/native_asset_codec.h"
+#include "engine/scene/geometry_fixture.h"
 #include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
@@ -374,6 +375,158 @@ TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
             device.wait_idle();
         }
     }
+}
+
+TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(2U * side, side);
+    auto world = coverage_world(1);
+    world.sections.erase(world.sections.begin() + 1);
+    auto& caster = world.sections.front();
+    auto& receiver = world.sections[1];
+    // The paint grid's XY and UV are affine. Page simplification can
+    // change the winning triangle and Z without changing the paint sample.
+    auto& grid = world.sections.back();
+    grid.mesh = scene::geometry_fixture("geo-relief").sections.front().mesh;
+    grid.transform = {.125F, 0, 0, 0, 0, .25F, 0, 0, 0, 0, .125F, 0, 1, 0, 0, 1};
+    grid.bounds = test::bounds(grid);
+    grid.material.double_sided = true;
+    receiver.casts_shadows = false;
+    receiver.material.unlit = false;
+    receiver.material.base_color = {1, 1, 1};
+    receiver.material.specular_factor = 0;
+    // The light maps (x,y,1) to (x,y-3,-2). The entire caster is below
+    // the camera, with one mask texel per receiver pixel along X.
+    test::set_translation(caster, {-1, -3, -2});
+    caster.bounds = test::bounds(caster);
+    ASSERT_LT(caster.bounds.max.y, receiver.bounds.min.y);
+    world.bounds.min = caster.bounds.min;
+    caster.material.double_sided = true;
+    auto& mask = caster.material.base_color_texture;
+    mask.image = texture(side, [](unsigned x, unsigned) {
+        bool const closed = x < 64U || (x >= 128U && x % 2U != 0U);
+        return Texel{255, 255, 255, static_cast<std::uint8_t>(closed ? 255 : 0)};
+    });
+    world.lights = test::world().lights;
+    auto& light = world.lights.front().properties;
+    light.direction = {0, -.70710678F, -.70710678F};
+    light.intensity = std::numbers::pi_v<float> * std::numbers::sqrt2_v<float>;
+    light.color = {1, 1, 1};
+    light.shadows = true;
+
+    FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::Off};
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.direct_specular = frame.environment_lighting = false;
+    frame.ray_build.asynchronous = false;
+    frame.material_mip_upload_kib = 1U;
+    frame.recover_mesh_detail = false;
+    auto const pages = [&](bool reduced) {
+        frame.gpu_geometry = frame.mesh_cluster_culling = reduced;
+        frame.static_mesh_lod_error_pixels = reduced ? .001F : 0.F;
+        frame.mesh_page_budget_kib = reduced ? 1U : 0U;
+    };
+    auto const check = [&](unsigned offset, unsigned mip) {
+        SCOPED_TRACE(std::format("shadow={} offset={} mip={}", static_cast<unsigned>(frame.technique), offset, mip));
+        view.draw(world.camera, frame);
+        auto const& plan = view.frame_plan();
+        bool const  traced = frame.technique == Technique::RayTraced;
+        ASSERT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
+        ASSERT_EQ(plan.effective.gpu_geometry, frame.gpu_geometry);
+        ASSERT_EQ(plan.visibility.effective, traced ? FrameProvider::RayTracedShadows : FrameProvider::HardShadows);
+        ASSERT_TRUE(plan.executes(Stage::Visibility));
+        ASSERT_EQ(includes(plan.pass(Stage::Visibility).reads, FrameProduct::RayScene), traced);
+        for (auto stage : {Stage::Occlusion, Stage::Reflections, Stage::Probes, Stage::Reference}) {
+            ASSERT_FALSE(plan.pass(stage).required);
+        }
+        EXPECT_EQ(plan.effective.material_mip_upload_kib, frame.material_mip_upload_kib);
+        EXPECT_EQ(view.material_mips().pinned, 1U);
+        EXPECT_EQ(view.material_mips().streamed, 1U);
+        ASSERT_EQ(view.material_mips().resident_mip, mip);
+        auto const hit = view.capture_source_hits().at(128U * 2U * side + side + 128U);
+        ASSERT_EQ(hit.entity, paint);
+        EXPECT_EQ(hit.triangle == ~0U, frame.gpu_geometry);
+        if (frame.gpu_geometry) {
+            auto const& detail = view.mesh_lods().paging;
+            EXPECT_EQ(detail.routing.paged, 1U);
+            EXPECT_EQ(detail.routing.recovered, 0U);
+            EXPECT_GT(detail.unmet_pages, 0U);
+        }
+        auto const image = view.capture_linear();
+        auto const red = [&](unsigned x) { return image.pixels.at((128U * 2U * side + x) * 4U); };
+        // White diffuse response is pi*sqrt(2) * cos(45 degrees) / pi.
+        // Test map interiors away from edges. Rays must also resolve
+        // alternating texels, which collapse to one value at mip one.
+        EXPECT_NEAR(red(32), 0.F, .002F);
+        EXPECT_NEAR(red(96), 1.F, .002F);
+        if (traced) {
+            for (unsigned x = 160U; x < 192U; ++x) {
+                EXPECT_NEAR(red(x), (x + offset) % 2U ? 0.F : 1.F, .002F) << x;
+            }
+        }
+        // Paint at (128,127) is sRGB 250. At mip two, equal shares of
+        // 82 and 250 average in linear light to sRGB 191. Allow device
+        // sRGB conversion and half-float storage error.
+        EXPECT_NEAR(red(side + 128U), mip ? .520996F : .955973F, .003F);
+    };
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(0U, 2U));
+    frame.technique = Technique::RayTraced;
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(0U, 2U));
+    pages(true);
+    // Cook the grid at the page transition. An intervening exact camera
+    // releases the page selection, so warming before that camera is too early.
+    view.set_capture_world(world, {&frame, 1});
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(0U, 2U));
+    // A one-texel edit reverses every alternating shadow without moving
+    // the geometry. A stale binding would keep the preceding pattern.
+    mask.transform.offset = {1.F / side, 0.F};
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(1U, 2U));
+    frame.material_mip_upload_kib = 512U;
+    for (unsigned i = 0; i < 2; ++i) {
+        view.prepare(world.camera, frame);
+        device.wait_idle();
+    }
+    ASSERT_NO_FATAL_FAILURE(check(1U, 0U));
+    pages(false);
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(1U, 0U));
+    // A ray-only source still inside the frustum cannot demand projected
+    // shading detail. Rejoining the camera must restore the request.
+    grid.readers.camera = false;
+    view.set_interactive_world(world, frame);
+    view.prepare(world.camera, frame);
+    EXPECT_EQ(view.material_mips().requests, 0U);
+    EXPECT_EQ(view.material_mips().resident_mip, 2U);
+    grid.readers.camera = true;
+    frame.material_mip_upload_kib = 1U;
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(1U, 2U));
+    EXPECT_EQ(view.material_mips().requests, 1U);
+    // Removing the final ray reader must release its acceleration while
+    // the same camera texture and coarse sample stay available.
+    frame.technique = Technique::Off;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    EXPECT_EQ(view.frame_plan().availability.ray_scene, RaySceneStatus::Unavailable);
+    EXPECT_EQ(view.trace_shadow_segment({-1, 0, 1}, {-1, -3, -2}).status, ShadowSegmentStatus::Unavailable);
+    EXPECT_EQ(view.material_mips().streamed, 1U);
+    EXPECT_NEAR(view.capture_linear().pixels.at((128U * 2U * side + side + 128U) * 4U), .520996F, .003F);
+    frame.technique = Technique::RayTraced;
+    view.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(1U, 2U));
+    // Aliasing an opaque product into a coverage binding must pin it
+    // across the view, even when the mask is off screen.
+    mask.image = grid.material.base_color_texture.image;
+    view.set_interactive_world(world, frame);
+    view.draw(world.camera, frame);
+    EXPECT_EQ(view.material_mips().pinned, 1U);
+    EXPECT_EQ(view.material_mips().streamed, 0U);
+    EXPECT_EQ(view.capture_linear().pixels.at((128U * 2U * side + 96U) * 4U), 0.F);
 }
 
 namespace {

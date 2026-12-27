@@ -936,6 +936,15 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
         row(rows, L"Primary texture policy", std::wstring(renderer::effective_method_label(plan, "primary_material_sampling")));
         row(rows, L"Cutout texture policy", L"Resident base mip · magnification filter");
     }
+    auto const mip_policy = renderer::material_mip_policy(plan);
+    auto       residency_label = std::wstring(mip_policy.label);
+    if (mip_policy.full_chain_reader) {
+        auto const stage = *mip_policy.full_chain_reader;
+        residency_label += L" · ";
+        residency_label +=
+            stage == renderer::Stage::Reference ? L"Path integration" : renderer::stages.at(static_cast<unsigned>(stage)).label;
+    }
+    row(rows, L"Texture residency", std::move(residency_label));
     if (plan.transport.surface || plan.transport.paths) {
         row(rows, L"Light transport",
             std::format(L"{} → {}{}", plan.requested.path_transport ? L"Path" : L"Composable",
@@ -1057,6 +1066,9 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
             std::format(L"{} mapped tiles · {} suffix data reused", mips.mapped_tiles, bytes(mips.reused_bytes)));
         row(rows, L"Material mips",
             std::format(L"{} streamed · {} pinned · {} pending · {} deferred", mips.streamed, mips.pinned, mips.pending, mips.deferred));
+        if (mips.chart_cache_hits || mips.chart_builds)
+            row(rows, L"Texture UV charts",
+                std::format(L"{} reused · {} meshes built · {:.2f} ms CPU", mips.chart_cache_hits, mips.chart_builds, mips.chart_build_ms));
         if (mips.gpu_admission_blocked)
             row(rows, L"Texture backing", L"GPU allocation denied for finer detail", true);
         row(rows, L"Texture demand",

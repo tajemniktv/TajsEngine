@@ -1,5 +1,6 @@
 #include "tests/support/graphics.h"
 #include "engine/graphics/diagnostics/options.h"
+#include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/render_fixture.h"
 
 #include <array>
@@ -7,6 +8,7 @@
 #include <thread>
 #include <cmath>
 #include <iostream>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 
@@ -411,6 +413,128 @@ void verify_fogged_transmission(renderer::Renderer& renderer) {
     require_color(renderer, {0, 0, 0}, "A covered layer cannot leak the opaque scene when transmission and emission are disabled.");
 }
 } // namespace
+
+TEST(RendererViewLayersGpu, BlendedShadowRaysDuringMipPromotion) {
+    using namespace renderer;
+    using test::material_trial::Texel;
+    using test::material_trial::texture;
+    constexpr unsigned side = 128U;
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    viewer.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {0, 0, -12};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 4.F;
+    world.camera.near_distance_m = 1.F;
+    world.camera.far_distance_m = 33.F;
+    world.environment.strength = 0.F;
+    // At 45 degrees this gives unit response for a white Lambertian receiver.
+    auto& light = world.lights.front().properties;
+    light.direction = {0, -.70710678F, -.70710678F};
+    light.intensity = std::numbers::pi_v<float> * std::numbers::sqrt2_v<float>;
+    light.color = {1, 1, 1};
+    light.shadows = true;
+
+    auto const mesh = quad();
+    world.sections = {layer(1, mesh, 0, {1, 1, 1}, 1, false), layer(2, mesh, -1, {1, 0, 0}, .5F, true),
+                      layer(3, mesh, -7, {1, 1, 1}, 1, true)};
+    auto& caster = world.sections[2];
+    test::set_translation(caster, {0, -6, -7});
+    caster.casts_shadows = true;
+    caster.material.double_sided = true;
+    for (auto& row : world.sections) {
+        row.bounds = test::bounds(row);
+        row.material.unlit = false;
+        row.material.specular_factor = 0.F;
+    }
+    world.bounds = {{-2, -8, -7}, {2, 2, 0}};
+    ASSERT_LT(caster.bounds.max.y, world.sections[1].bounds.min.y);
+    world.sections[0].material.base_color_texture.image =
+        texture(side, [](unsigned x, unsigned) { return Texel{0, 255, static_cast<std::uint8_t>(x % 2U ? 255 : 0), 255}; });
+    auto& pane = world.sections[1];
+    pane.material.base_color_texture.image =
+        texture(side, [](unsigned x, unsigned) { return Texel{255, 255, 255, static_cast<std::uint8_t>(((x + 1U) / 2U) % 2U ? 255 : 0)}; });
+    // The blend mask stays pinned. White data makes the pane's projected
+    // demand observable without changing the Lambertian response.
+    pane.material.occlusion_texture.image = texture(side, [](unsigned, unsigned) { return Texel{255, 255, 255, 255}; });
+    // A ray from the red layer reaches (x,y) on the off-screen caster.
+    // The opaque receiver is one metre deeper. Its ray reaches (x,y+32), flipping the shadow.
+    auto& mask = caster.material.base_color_texture;
+    mask.sampling.magnification = assets::TextureFilter::Nearest;
+    mask.image = texture(side, [](unsigned x, unsigned y) {
+        bool const closed = x % 2U != (y / 32U) % 2U;
+        return Texel{255, 255, 255, static_cast<std::uint8_t>(closed ? 255 : 0)};
+    });
+
+    FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::Off};
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.direct_specular = frame.environment_lighting = false;
+    frame.ray_build.asynchronous = false;
+    frame.material_mip_upload_kib = 1U;
+    auto const check = [&](unsigned offset, unsigned mip, bool pane_visible = true) {
+        SCOPED_TRACE(offset);
+        SCOPED_TRACE(mip);
+        SCOPED_TRACE(pane_visible);
+        viewer.draw(world.camera, frame);
+        auto const& plan = viewer.frame_plan();
+        ASSERT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
+        ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
+        for (auto stage : {Stage::Visibility, Stage::ViewLayers}) {
+            if (stage == Stage::ViewLayers && !pane_visible)
+                continue;
+            ASSERT_TRUE(plan.executes(stage));
+            ASSERT_TRUE(includes(plan.pass(stage).reads, FrameProduct::RayScene));
+        }
+        for (auto stage : {Stage::Occlusion, Stage::Reflections, Stage::Probes, Stage::Reference}) {
+            ASSERT_FALSE(plan.pass(stage).required);
+        }
+        auto const done = viewer.latest_completed_frame();
+        ASSERT_TRUE(done);
+        EXPECT_EQ(done->workload.submissions[static_cast<unsigned>(Stage::ViewLayers)].direct, pane_visible ? 1U : 0U);
+        EXPECT_EQ(viewer.material_mips().pinned, 2U);
+        ASSERT_EQ(viewer.material_mips().streamed, 2U);
+        EXPECT_EQ(viewer.material_mips().requests, pane_visible ? 2U : 1U);
+        ASSERT_EQ(viewer.material_mips().resident_mip, mip);
+        auto const image = viewer.capture_linear();
+        auto const ids = viewer.capture_surface_ids();
+        for (unsigned y : {40U, 72U}) {
+            for (unsigned x = 16U; x < 24U; ++x) {
+                SCOPED_TRACE(::testing::Message() << x << "," << y);
+                bool const  covered = pane_visible && (x % 4U == 1U || x % 4U == 2U);
+                float const alpha = covered ? .5F : 0.F;
+                bool const  front_lit = (x + offset) % 2U == (y == 40U ? 1U : 0U);
+                float const background = front_lit ? 0.F : 1.F - alpha;
+                // Alternating black and white average to sRGB 188 at mip one.
+                float const blue = mip ? .502886F : static_cast<float>(x % 2U);
+                auto const  index = y * side + x;
+                EXPECT_EQ(ids.pixels.at(index), covered ? 2U : 1U);
+                EXPECT_NEAR(image.pixels.at(4U * index), front_lit ? alpha : 0.F, .002F);
+                EXPECT_NEAR(image.pixels.at(4U * index + 1U), background, .002F);
+                EXPECT_NEAR(image.pixels.at(4U * index + 2U), background * blue, .003F);
+            }
+        }
+    };
+    viewer.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(0U, 1U));
+    // Change only the pane's camera role. The same ray shadow still
+    // alternates on the exposed receiver while the pane is absent.
+    pane.readers.camera = false;
+    viewer.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(0U, 1U, false));
+    pane.readers.camera = true;
+    viewer.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(0U, 1U));
+    mask.transform.offset = {1.F / side, 0.F};
+    viewer.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(check(1U, 1U));
+    frame.material_mip_upload_kib = 128U;
+    for (unsigned i = 0; i < 2; ++i) {
+        viewer.prepare(world.camera, frame);
+        device.wait_idle();
+    }
+    check(1U, 0U);
+}
 
 TEST(RendererViewLayersGpu, LayerQueriesRequireInstrumentation) {
     struct RestoreOptions {
