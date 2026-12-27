@@ -979,8 +979,8 @@ private:
                 continue;
             if (auto level = scene_runtimes_.find(view.id); level != scene_runtimes_.end()) {
                 ++level->second.cadence_epoch;
-                if (auto id = level->second.viewport.diagnostics_id())
-                    graphics::publish_residency_demand(gpu_->device.native(), id, {});
+                if (auto const& view_state = level->second.viewport.render_view(); view_state && view_state->renderer)
+                    view_state->renderer->withdraw_residency_demand();
             }
         }
         if (inactive_views_.empty())

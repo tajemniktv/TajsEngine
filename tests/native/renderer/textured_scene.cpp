@@ -1325,6 +1325,37 @@ TEST(RendererTexturedSceneGpu, StaleSparsePrefixRetiresExpandedMapping) {
     view.prepare(camera, frame);
     EXPECT_EQ(view.material_mips().resident_mip, 2U);
     EXPECT_GT(view.material_mips().mapped_tiles, 0U);
+
+    // Pause with mip 2 still bound after extending that same sparse resource.
+    // The measured limit fits the new suffix once, without a duplicate.
+    auto const streaming = [&] { return device.gpu_memory_snapshot().streaming; };
+    auto const initial = streaming().allocated_bytes;
+    auto const reused = view.material_mips().reused_bytes;
+    project(200.F);
+    view.prepare(camera, frame);
+    ASSERT_EQ(view.material_mips().requested_mip, 1U);
+    ASSERT_EQ(view.material_mips().pending, 1U);
+    ASSERT_GT(view.material_mips().reused_bytes, reused);
+    auto const expanded = streaming().allocated_bytes;
+    ASSERT_GT(expanded, initial);
+    device.set_streaming_allocation_limit(expanded);
+    view.withdraw_residency_demand();
+    device.wait_idle();
+    auto const paused = view.footprints().textures;
+    ASSERT_EQ(paused.size(), 1U);
+    ASSERT_TRUE(paused.front().stream);
+    EXPECT_EQ(paused.front().stream->resident, 2U);
+    EXPECT_EQ(paused.front().levels, 8U);
+
+    // Allow a rebind, two bounded uploads from coarse and final publication.
+    for (unsigned update = 0; update < 4; ++update) {
+        view.prepare(camera, frame);
+        device.wait_idle();
+        EXPECT_LE(streaming().allocated_bytes, expanded);
+    }
+    EXPECT_EQ(view.material_mips().resident_mip, 1U);
+    EXPECT_EQ(view.material_mips().pending, 0U);
+    EXPECT_EQ(view.material_mips().gpu_admission_blocked, 0U);
 }
 
 static tajs::assets::Texture2DAsset roughness_ramp(std::uint8_t base) {
@@ -1439,6 +1470,14 @@ static void check_roughness_replacement(bool constrain_backing) {
         ASSERT_EQ(view.material_mips().pending, 1U);
         ASSERT_GT(view.material_mips().pending_bytes, 0U);
         auto const promotion = device.last_submission();
+        if (constrain_backing) {
+            // A live reader of B must actually fund the arriving suffix.
+            // A coarse descriptor alone only protects its own allocation.
+            closing->prepare(close, frame);
+            ASSERT_EQ(closing->material_mips().admitted_mip, 1U);
+            ASSERT_EQ(closing->material_mips().pending, 1U);
+            EXPECT_EQ(device.last_submission(), promotion);
+        }
         EXPECT_EQ(replace(edited), 1U);
         EXPECT_TRUE(attached(superseded));
         if (!constrain_backing) {
@@ -1494,6 +1533,7 @@ static void check_roughness_replacement(bool constrain_backing) {
     // reader through completion to separate fence lifetime from reader lifetime.
     device.wait_idle();
     if (constrain_backing) {
+        read(*closing, close, 1, 80 + 4);
         read(view, close, 3, 160 + 28);
         EXPECT_EQ(view.material_mips().gpu_admission_blocked, 1U);
         EXPECT_EQ(view.capture_source_hits().at(center).entity, 1U);
@@ -1653,6 +1693,31 @@ TEST(RendererTexturedSceneGpu, SharedPromotionSurvivesClosingUploaderAndRepeated
     device.wait_idle();
     EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
     EXPECT_EQ(streaming().pending_retirement_bytes, 0U);
+
+    // Left keeps revision A at mip 3. Only right ever binds the next
+    // promotion of A, then needs that capacity for revision B.
+    left.withdraw_residency_demand();
+    right.prepare(near_view, funded);
+    ASSERT_EQ(right.material_mips().pending, 1U);
+    device.wait_idle();
+    read(right, funded, 0, true);
+    ASSERT_EQ(streaming().allocated_bytes, full_charge);
+    auto const paused = left.footprints().textures;
+    ASSERT_EQ(paused.size(), 1U);
+    ASSERT_TRUE(paused.front().stream);
+    ASSERT_EQ(paused.front().stream->resident, 3U);
+    binding.image = revisions[1].image;
+    right.set_interactive_world(world, funded);
+    device.wait_idle();
+    EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
+    right.prepare(near_view, funded);
+    ASSERT_EQ(right.material_mips().pending, 1U);
+    device.wait_idle();
+    read(right, funded, 1, true);
+    read(left, tight, 0, false);
+    right.prepare(far_view, funded);
+    device.wait_idle();
+    EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
 }
 
 enum class RequiredMaterialAllocation { Destination, CopyStaging, DirectStaging };

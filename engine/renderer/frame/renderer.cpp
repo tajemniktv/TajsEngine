@@ -764,6 +764,7 @@ void Renderer::set_viewport_focused(bool focused) {
 }
 
 void Renderer::withdraw_residency_demand() {
+    scene_.withdraw_material_mip_demand();
     graphics::publish_residency_demand(graphics_.native(), diagnostics_id_, {});
     if (resources_->focused_view_ == this)
         resources_->focused_pages_.clear();

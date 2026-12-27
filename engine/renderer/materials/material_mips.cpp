@@ -320,6 +320,25 @@ unsigned scheduled_mip(MaterialMipStream const& stream) {
     return stream.mip(*stream.resident) - (stream.partial_bytes != 0);
 }
 
+// Upload submissions retain their own targets until completion. Dropping
+// an unpublished suffix never changes an existing reader's descriptor.
+void abandon_promotion(MaterialMipStream& stream, bool preserve_backing, MaterialMipStats& stats) {
+    auto const& resident = stream.resident->texture;
+    if ((stream.partial_bytes && stream.partial.resource == resident.resource) ||
+        (stream.pending && stream.pending->texture.resource == resident.resource &&
+         stream.pending->texture.mapped_tiles > resident.mapped_tiles)) {
+        // A peer still funding this sparse suffix needs the cursor for its
+        // already mapped prefix. Only the resource can retire those tiles.
+        if (preserve_backing)
+            return;
+        stream.resident = stream.coarse;
+    }
+    stream.partial = {};
+    stream.partial_bytes = 0;
+    stream.pending.reset();
+    ++stats.stale;
+}
+
 std::uint64_t pending_payload(MaterialMipStream const& stream) {
     if (stream.pending) {
         auto const shared = stream.pending->texture.resource == stream.resident->texture.resource;
@@ -479,6 +498,34 @@ std::shared_ptr<MaterialMipReader> MaterialMipStream::attach() {
     return request;
 }
 
+void MaterialTextures::withdraw_mip_demand() { release_mip_demand(nullptr); }
+
+void MaterialTextures::release_mip_demand(Publication const* replacement) {
+    for (auto const& [slot, view] : current_.streams) {
+        if (replacement) {
+            auto const next = replacement->streams.find(slot);
+            if (next != replacement->streams.end() && next->second.demand == view.demand)
+                continue;
+        }
+        auto&      stream = *view.stream;
+        auto const coarse = stream.mip(*stream.coarse);
+        // Last-use protection belongs to the actual bound descriptors.
+        // Keeping an inactive claim can also retain an unbound promotion
+        // observed by another reader, even after that reader leaves.
+        *view.demand = {coarse, coarse};
+        if (stream.reload.valid() && stream.reload_reader.lock() == view.demand)
+            stream.reload = {};
+        auto const [requested, funding] = merge_demand(stream, *view.demand);
+        if ((stream.pending || stream.partial_bytes) && funding > scheduled_mip(stream))
+            abandon_promotion(stream, funding < coarse, mip_stats_);
+        // A live reader can already be displaying a completed suffix
+        // another view paid for. Let it renew or release that binding on
+        // its own next prepare, without discarding it on the payer's exit.
+        if (requested == coarse)
+            stream.resident = stream.coarse;
+    }
+}
+
 bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, RenderMeshMap const& meshes, scene::Camera const& camera,
                                    unsigned width, unsigned height, unsigned budget_kib, unsigned gpu_mib, unsigned cpu_mib,
                                    bool yield_detail) {
@@ -594,13 +641,8 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
         // transfer was abandoned. Its attached tiles drain with that resource.
         auto const preserve_peer_backing = yield_detail && peer_funds_detail;
         auto const cancel_partial = unfunded || (!yield_detail && (merged >= stream.mip(*stream.resident) || stats.memory_pressure));
-        if (stream.partial_bytes && cancel_partial) {
-            if (!preserve_peer_backing && stream.partial.resource == stream.resident->texture.resource)
-                stream.resident = stream.coarse;
-            stream.partial = {};
-            stream.partial_bytes = 0;
-            ++stats.stale;
-        }
+        if (stream.partial_bytes && cancel_partial)
+            abandon_promotion(stream, preserve_peer_backing, stats);
         auto const& levels = stream.product.mips;
         stats.requested_bytes += stream.coarse->payload_bytes + levels[coarse].offset - levels[view.demand->requested].offset;
         stats.shared += stream.demands.size() > 1U;
@@ -608,13 +650,7 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
         stats.merged_mip = std::min(stats.merged_mip, merged);
         if (stream.pending && device_.submission_complete(stream.submission)) {
             if (stream.mip(*stream.pending) < merged || unfunded) {
-                ++stats.stale;
-                // In-place growth attached new heaps to the resident resource.
-                // Retire it through the descriptor swap when no peer needs its SRV.
-                if (!preserve_peer_backing && stream.pending->texture.resource == stream.resident->texture.resource &&
-                    stream.pending->texture.mapped_tiles > stream.resident->texture.mapped_tiles)
-                    stream.resident = stream.coarse;
-                stream.pending.reset();
+                abandon_promotion(stream, preserve_peer_backing, stats);
             } else {
                 stream.resident = std::move(stream.pending);
             }

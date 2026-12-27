@@ -2005,8 +2005,11 @@ budget but could not obtain GPU backing during this update. A denied
 promotion keeps the current levels usable and can retry on later demand.
 For a shared chain each attached view records its requested level and the
 detail its local budget admits. A view over its own target can report excess
-while a second view still funds the detail. Closing that reader removes its
-claim. Device pressure can still evict shared detail. Per-view payload totals
+while a second view still funds the detail. Closing, hiding or failing a
+view withdraws its demand. A retained descriptor still protects its last
+image. Submitted copies keep their targets through completion. An unbound
+promotion without another funder can retire without another view polling
+the stream. Device pressure can still evict shared detail. Per-view payload totals
 can include the same backing more than once and exclude allocator
 alignment and retired resources. Disabling streaming preserves the authored
 product. Coverage maps and fixed captures use full products.

@@ -108,6 +108,7 @@ public:
                               unsigned cpu_mib = 512, bool yield_detail = false) {
         return material_textures_.update_mips(instances_, meshes_, camera, width, height, budget_kib, gpu_mib, cpu_mib, yield_detail);
     }
+    void withdraw_material_mip_demand() { material_textures_.withdraw_mip_demand(); }
     [[nodiscard]] scene::WorldChangeHistory const& changes() const { return changes_; }
     [[nodiscard]] std::uint64_t visibility_bytes(bool layers) const;
     [[nodiscard]] bool visibility_fits_budget(bool layers) const;

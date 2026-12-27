@@ -601,6 +601,7 @@ void MaterialTextures::publish(Publication publication) {
                 mip_stats_.resident_bytes += coarse->payload_bytes;
         }
     }
+    release_mip_demand(&publication);
     current_ = std::move(publication);
 }
 std::vector<MaterialTextures::TextureFootprint> MaterialTextures::footprints() const {

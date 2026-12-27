@@ -93,6 +93,8 @@ public:
     Publication prepare(std::span<SceneInstance const> instances, unsigned stream_cpu_mib = 0);
     bool update_mips(std::span<SceneInstance const> instances, RenderMeshMap const& meshes, scene::Camera const& camera, unsigned width,
                      unsigned height, unsigned budget_kib, unsigned gpu_mib = 2048, unsigned cpu_mib = 512, bool yield_detail = false);
+    // Keep the bound suffix, relinquish finer requests until the next prepare.
+    void withdraw_mip_demand();
     struct TextureFootprint {
         // Product mip indices for this view. Admission may include pending
         // work. Resident is the bound suffix base, independent of sampling.
@@ -115,6 +117,7 @@ public:
     void publish(Publication publication);
 
 private:
+    void release_mip_demand(Publication const* replacement);
     void write_descriptor(unsigned index, RenderTexture const* entry) const;
 
     RenderResources&                resources_;

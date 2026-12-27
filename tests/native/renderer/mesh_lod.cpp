@@ -2501,37 +2501,82 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     EXPECT_EQ(memory().allocated_bytes, full + promotion);
     EXPECT_EQ(memory().peak_allocated_bytes, full + promotion);
 
-    // A background upload can lose its funding before its fence signals.
-    // If the focused reader prepares first after completion it must not
-    // publish that abandoned promotion based on the other view's request.
-    texture.prepare(far_view, coarse);
-    geometry.prepare(far_view, coarse);
-    device.wait_idle();
-    ASSERT_EQ(memory().allocated_bytes, pinned);
-    device.set_streaming_allocation_limit(limit);
-    auto const stale = geometry.material_mips().stale;
-    test::run_with_gpu_held(device, [&] {
-        texture.prepare(near_view, coarse);
-        EXPECT_EQ(texture.material_mips().pending, 1U);
-        auto const upload = device.last_submission();
+    auto const check_binding = [&](unsigned mip) {
+        auto const textures = texture.footprints().textures;
+        ASSERT_EQ(textures.size(), 1U);
+        ASSERT_TRUE(textures.front().stream);
+        EXPECT_EQ(textures.front().stream->resident, mip);
+        EXPECT_EQ(textures.front().levels, 10U - mip);
+    };
+    // A background upload can lose funding by yielding on the next frame
+    // or by pausing before that frame. Both must protect the submitted copy.
+    enum class Handoff { Yield, Pause, PauseStrip };
+    for (auto const handoff : {Handoff::Yield, Handoff::PauseStrip, Handoff::Pause}) {
+        bool const pause = handoff != Handoff::Yield;
+        bool const strip = handoff == Handoff::PauseStrip;
+        SCOPED_TRACE(strip ? "paused strip" : pause ? "paused uploader" : "yielding uploader");
+        texture.prepare(far_view, coarse);
+        geometry.prepare(far_view, coarse);
+        device.wait_idle();
+        ASSERT_EQ(memory().allocated_bytes, pinned);
+        device.set_streaming_allocation_limit(limit);
+        auto const stale = geometry.material_mips().stale;
+        auto       upload_options = coarse;
+        if (strip) {
+            // Mip 2 is 128 x 128 RGBA8. Submit only its first 32 rows.
+            upload_options.material_mip_upload_kib = 16;
+        }
+        test::run_with_gpu_held(device, [&] {
+            auto const before = texture.material_mips().uploaded_bytes;
+            texture.prepare(near_view, upload_options);
+            EXPECT_EQ(texture.material_mips().pending, 1U);
+            EXPECT_EQ(texture.material_mips().admitted_mip, strip ? 2U : 0U);
+            auto const upload = device.last_submission();
+            auto const charged = memory().allocated_bytes;
+            if (strip) {
+                // No peer observes this upload. Measure the actual backing
+                // since native suffixes and sparse tails can differ.
+                EXPECT_EQ(texture.material_mips().uploaded_bytes - before, 16U << 10);
+                EXPECT_GT(charged, pinned);
+                EXPECT_LE(charged, limit);
+            } else {
+                EXPECT_EQ(charged, limit);
+                geometry.prepare(far_view, detail);
+                EXPECT_GT(geometry.mesh_lods().paging.device_denied, 0U);
+            }
+            if (pause) {
+                texture.withdraw_residency_demand();
+            } else {
+                texture.prepare(near_view, coarse);
+                EXPECT_EQ(texture.material_mips().pressure_reduced, 1U);
+            }
+            check_binding(3U);
+            EXPECT_FALSE(device.submission_complete(upload));
+            EXPECT_EQ(memory().allocated_bytes, charged);
+        });
+        device.wait_idle();
+        if (pause) {
+            // No reader should need to poll this stream to retire unbound work.
+            EXPECT_EQ(memory().allocated_bytes, pinned);
+            EXPECT_EQ(memory().pending_retirement_bytes, 0U);
+        }
+        // Only the focused reader runs after completion. Allow one prepare
+        // and one draw to recover the page.
         geometry.prepare(far_view, detail);
-        EXPECT_GT(geometry.mesh_lods().paging.device_denied, 0U);
-        texture.prepare(near_view, coarse);
-        EXPECT_EQ(texture.material_mips().pressure_reduced, 1U);
-        EXPECT_FALSE(device.submission_complete(upload));
-        EXPECT_EQ(memory().allocated_bytes, limit);
-    });
-    device.wait_idle();
-    geometry.prepare(far_view, detail);
-    EXPECT_EQ(geometry.material_mips().resident_mip, 3U);
-    EXPECT_EQ(geometry.material_mips().pending, 0U);
-    EXPECT_EQ(geometry.material_mips().stale, stale + 1);
-    device.wait_idle();
-    geometry.draw(far_view, detail);
-    EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
-    EXPECT_EQ(memory().allocated_bytes, full);
+        EXPECT_EQ(geometry.material_mips().resident_mip, 3U);
+        EXPECT_EQ(geometry.material_mips().pending, 0U);
+        if (!pause) {
+            EXPECT_EQ(geometry.material_mips().stale, stale + 1);
+        }
+        device.wait_idle();
+        geometry.draw(far_view, detail);
+        EXPECT_EQ(geometry.mesh_lods().paging.resident, 1U);
+        EXPECT_EQ(geometry.capture_visibility().depth, fine_depth);
+        ASSERT_NO_FATAL_FAILURE(check_binding(3U));
+        ASSERT_EQ(memory().allocated_bytes, full);
+    }
 
-    // The background view wins when its subsystem has higher priority.
+    // Resume the background view with higher subsystem priority.
     // Neither viewport changes its requested detail during the handoff.
     auto const saved = device.gpu_memory_snapshot().residency.policy;
     auto       policy = saved;
@@ -2541,6 +2586,7 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     materials.hard_bytes = baseline + promotion - 1;
     device.set_residency_policy(policy);
     texture.prepare(near_view, coarse);
+    EXPECT_EQ(texture.material_mips().requested_mip, 0U);
     EXPECT_EQ(texture.material_mips().gpu_admission_blocked, 1U);
     geometry.prepare(far_view, detail);
     EXPECT_EQ(geometry.mesh_lods().paging.resident, 1U);
@@ -2559,6 +2605,7 @@ TEST(RendererMeshLodGpu, StreamingFocusTransfersBetweenPagesAndMips) {
     geometry.draw(far_view, detail);
     texture.prepare(near_view, coarse);
     EXPECT_EQ(texture.material_mips().resident_mip, 0U);
+    ASSERT_NO_FATAL_FAILURE(check_binding(0U));
     EXPECT_EQ(memory().allocated_bytes, limit);
     EXPECT_EQ(geometry.mesh_lods().paging.resident, 0U);
     ASSERT_NO_FATAL_FAILURE(check_coverage(geometry));
