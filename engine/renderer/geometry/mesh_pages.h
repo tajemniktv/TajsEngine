@@ -171,12 +171,13 @@ private:
         std::shared_ptr<assets::ClusteredMesh const> clustered;
         unsigned                                     level = 0;
         bool                                         seen = false;
-        bool                                         recover = false;
-        std::size_t                                  source_order = 0;
-        std::size_t                                  instances = 0;
-        bool                                         clusters = false;
-        MeshPageSet                                  pinned;
-        std::shared_ptr<MeshPageSet const>           published;
+        enum class Route { Pages, Recovered, RowLimit };
+        Route                              route = Route::Pages;
+        std::size_t                        source_order = 0;
+        std::size_t                        instances = 0;
+        bool                               clusters = false;
+        MeshPageSet                        pinned;
+        std::shared_ptr<MeshPageSet const> published;
     };
     void publish(Entry& entry, RenderResources& resources, bool clusters, MeshLodSelection& result, std::size_t& alive, std::size_t& growth,
                  std::size_t& feedback_remaining, std::vector<PendingMeshPage>& uploads, bool yield_detail);

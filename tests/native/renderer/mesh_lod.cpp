@@ -1707,6 +1707,56 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     EXPECT_EQ(freed.requested_bytes, both_fit.status.paging.requested_bytes);
     ASSERT_TRUE(recovered.choices.back().pages);
     EXPECT_EQ(std::ranges::count_if(*recovered.choices.back().pages, refined), 1);
+
+    // Neither grid can refine at 1 KiB. Both exact streams are already
+    // required by the map, including the grid admitted only after the
+    // first recovery frees its rows. Repeating A must not degrade B.
+    closer.casts_shadows = true;
+    frame.mesh_page_budget_kib = 1;
+    for (auto copies : {std::size_t{1}, capacity}) {
+        SCOPED_TRACE(copies);
+        auto const  both = compete(copies, 1U, true);
+        auto const& pages = both.status.paging;
+        ASSERT_EQ(both.choices.size(), copies + 1U);
+        EXPECT_EQ(pages.requested_bytes, both_fit.status.paging.requested_bytes);
+        EXPECT_EQ(pages.recovery_growth_bytes, 0U);
+        EXPECT_EQ(pages.routing.recovered, copies + 1U);
+        EXPECT_EQ(pages.row_denied, 0U);
+        EXPECT_EQ(pages.unmet_pages, 0U);
+        EXPECT_EQ(pages.page_rows, 0U);
+        auto const& last = both.choices.back();
+        ASSERT_TRUE(last.cuts);
+        EXPECT_EQ(last.cuts->camera, GeometryCut::Source);
+        EXPECT_EQ(last.cuts->shadows, GeometryCut::Source);
+        EXPECT_EQ(last.mesh, closer.mesh);
+        EXPECT_FALSE(last.pages);
+    }
+
+    // A cold pin fails after row admission. B already has reusable pinned
+    // pages, but was excluded from funding and recovery for this publication.
+    // Do not slip a degraded cut into rows released by the allocation failure.
+    frame.recover_mesh_detail = false;
+    auto const retained = compete(0U, 1U, true);
+    ASSERT_TRUE(retained.choices.back().pages);
+    ASSERT_EQ(retained.status.paging.resident, 0U);
+    auto cold = std::make_shared<assets::MeshAsset>(*row.mesh);
+    cold->source_primitive_index += 2;
+    row.mesh = cold;
+    row.primitive = static_cast<unsigned>(cold->source_primitive_index);
+    row.casts_shadows = false;
+    frame.recover_mesh_detail = true;
+    device.set_optional_resources_enabled(false);
+    auto const failed = compete(capacity, 1U, true);
+    device.set_optional_resources_enabled(true);
+    EXPECT_TRUE(failed.retry_admission);
+    EXPECT_EQ(failed.status.paging.device_denied, 1U);
+    EXPECT_FALSE(failed.choices.front().pages);
+    EXPECT_FALSE(failed.choices.back().pages);
+    EXPECT_EQ(failed.status.paging.unmet_pages, 0U);
+    auto const retry_cold = compete(capacity, 1U, true);
+    EXPECT_FALSE(retry_cold.retry_admission);
+    ASSERT_TRUE(retry_cold.choices.front().pages);
+    EXPECT_FALSE(retry_cold.choices.back().pages);
     device.wait_idle();
 }
 

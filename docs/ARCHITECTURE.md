@@ -1528,7 +1528,11 @@ The fixed camera path reserves up to 4,096 CPU page rows in publication
 order. A source must fit every page times every placement before it can
 spend refinement bytes. Recovered sources free their rows. If others were
 excluded, the renderer reruns the same priority order with the remaining
-budget. GPU feedback has its own capacity checks.
+budget and checks newly exposed misses for recovery. Each such pass removes
+at least one recovered source from row competition. The reservation holds
+through publication. A later allocation refusal keeps excluded meshes on
+their original geometry until a new selection. GPU feedback has its own
+capacity checks.
 
 For both fixed pages and GPU detail, missing the current camera target
 under the payload budget triggers a whole-source recovery check. A
