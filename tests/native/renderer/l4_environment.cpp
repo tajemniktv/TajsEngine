@@ -471,6 +471,59 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
         std::cout << "Reflected paint footprint=" << footprint << " nominal_lod=" << std::log2(footprint)
                   << " integral_RMSE=" << std::sqrt(error / count) << " motion_RMSE=" << std::sqrt(motion / count) << '\n';
     }
+
+    // At four texels per pixel, a nearer card behind the camera cuts the
+    // reflected chart at X = 0.5 texel. The integral now depends on both
+    // surfaces. Filtering the center hit alone cannot reproduce this edge.
+    auto& edge = world.sections.emplace_back(test::section(3));
+    edge.material.unlit = true;
+    edge.material.base_color = {0, 1, 1};
+    test::set_scale(edge, {1, 1, .125F});
+    test::set_translation(edge, {.5F + .5F / size, 0, -7});
+    edge.bounds = test::bounds(edge);
+    world.bounds.max.x = edge.bounds.max.x;
+    ASSERT_LT(edge.bounds.max.z, world.camera.position.z);
+    ASSERT_GT(edge.bounds.min.z, world.sections[1].bounds.max.z);
+    viewer.set_interactive_world(world, frame);
+    // Center at -1, 0, +1 texels. At zero the interval [-2,2] covers
+    // half a white texel, one green, one blue and 1.5 cyan. The adjacent
+    // pixels always see a full period on the left and only cyan on the right.
+    constexpr std::array edge_integrals{RGB{.375, .625, .625}, RGB{.125, .75, .75}, RGB{0, .75, .875}};
+    constexpr RGB        cyan{0, 1, 1};
+    constexpr unsigned   center = side * side / 2;
+    for (unsigned phase = 0; phase < edge_integrals.size(); ++phase) {
+        SCOPED_TRACE(phase);
+        std::array<RGB, 3> sums{};
+        // Every discontinuity is on a half-texel boundary. One ray per
+        // half texel integrates the piecewise-constant signal exactly in X.
+        // The entire footprint is uniform in Y.
+        for (unsigned tap = 0; tap < 8; ++tap) {
+            SCOPED_TRACE(tap);
+            float const x = float(phase) - 1.F + (float(tap) - 3.5F) * .5F;
+            world.camera.position.x = x / size;
+            viewer.camera_moved();
+            auto const column = static_cast<unsigned>(float(size / 2) + 1.5F - x);
+            ASSERT_NO_FATAL_FAILURE(reflected(x > .5F ? cyan : colors[column % 4]));
+            for (unsigned pixel = 0; pixel < sums.size(); ++pixel) {
+                unsigned const offset = (center - 1 + pixel) * 4;
+                ASSERT_GT(image.pixels.at(offset + 3), 0.F);
+                for (unsigned k = 0; k < 3; ++k)
+                    sums[pixel][k] += image.pixels.at(offset + k) / 8.;
+            }
+        }
+        for (unsigned k = 0; k < 3; ++k) {
+            EXPECT_NEAR(sums[0][k], .5, .0015);
+            EXPECT_NEAR(sums[1][k], edge_integrals[phase][k], .0015);
+            EXPECT_NEAR(sums[2][k], cyan[k], .0015);
+        }
+    }
+    world.sections.pop_back();
+    world.bounds.max.x = world.sections.front().bounds.max.x;
+    world.camera.position.x = 0;
+    viewer.camera_moved();
+    viewer.set_interactive_world(world, frame);
+    ASSERT_NO_FATAL_FAILURE(reflected(colors[1]));
+    check(image, colors[1], center + 1);
 }
 
 TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
