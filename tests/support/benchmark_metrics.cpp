@@ -206,6 +206,7 @@ Json metrics(renderer::Renderer& view, bool diagnostic) {
             counts[prefix + "bindings"] = draws.bindings;
             counts[prefix + "direct"] = draws.direct;
             counts[prefix + "indirect"] = draws.indirect;
+            counts[prefix + "primitive_base_calls"] = draws.primitive_base_calls;
             counts[prefix + "candidates"] = draws.candidates;
             counts[prefix + "direct_fallbacks"] = draws.direct_fallbacks;
         }

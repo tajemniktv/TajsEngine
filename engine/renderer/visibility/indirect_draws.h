@@ -60,9 +60,12 @@ struct CullingBlock {
     unsigned row_count;
     unsigned first_argument;
     unsigned parent_bounds = ~0U;
+
+    // Packed meshes and whole-instance blocks always start at local primitive zero.
+    [[nodiscard]] bool needs_primitive_base() const { return command_count > 1; }
 };
 
-// The visibility pass consumes one extra root constant before each draw.
+// Only visibility subranges consume a root constant before each draw.
 struct IdentityDraw {
     unsigned                     first_primitive;
     D3D12_DRAW_INDEXED_ARGUMENTS arguments;
@@ -104,6 +107,8 @@ struct IndirectDrawLayout {
                         std::function<CullingBounds(unsigned, unsigned)> const& read) const;
     [[nodiscard]] unsigned shadow_capacity() const { return view_bytes ? shadow_budget / view_bytes : 0U; }
     [[nodiscard]] unsigned count_offset(unsigned block) const { return block * sizeof(unsigned); }
+    // Mixed camera blocks reserve the largest stride. Inside a block the
+    // records are tightly packed at the stride of its own command signature.
     [[nodiscard]] unsigned argument_offset(unsigned block, bool identity) const;
     // Explicit diagnostics only. Decode merged draws back to the same per-
     // cluster counts for all visibility providers and verify source ranges.

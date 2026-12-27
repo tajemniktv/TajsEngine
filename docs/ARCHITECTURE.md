@@ -2039,10 +2039,12 @@ each view's descriptor, which can still expose an older suffix until
 that view prepares again.
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
-at most 64 vertices and 124 triangles. Visibility-buffer draws prepend
-the first triangle of each range to the indexed arguments. The pixel shader
-adds this base to the draw-relative primitive ID before tagging the facing
-bit, so material resolve addresses the same triangle after culling.
+at most 64 vertices and 124 triangles. When a visibility block selects
+between ranges of a mesh, each indirect draw supplies the first triangle
+as a root constant. The pixel shader adds this base to the draw-relative
+primitive ID before tagging the facing bit. Whole meshes use plain indexed
+arguments with base zero, including in the same camera. Blocks reserve the
+largest stride for that view and pack records at their own signature's stride.
 Extra bounds, commands and camera draw records have a 16 MiB budget. A mesh that exceeds the remaining
 budget falls back to whole-instance culling.
 

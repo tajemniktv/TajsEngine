@@ -10,6 +10,7 @@ struct GeometrySubmissions {
     std::uint64_t bindings = 0;
     std::uint64_t direct = 0;
     std::uint64_t indirect = 0;
+    std::uint64_t primitive_base_calls = 0;
     std::uint64_t candidates = 0;
     std::uint64_t direct_fallbacks = 0;
     std::uint64_t gpu_commands = 0;

@@ -651,15 +651,23 @@ void FrustumCulling::predicate_recovery(ID3D12GraphicsCommandList& list) const {
         list.SetPredication(draw_arguments_.Get(), predicate_offset(layout_), D3D12_PREDICATION_OP_EQUAL_ZERO);
 }
 
-void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow, unsigned view) const {
+void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, GeometrySubmissions& submissions, bool shadow,
+                          unsigned view) const {
     if ((shadow ? view >= shadow_count_ : !recorded_ || view != 0U) || !batch.block_count || batch.first_block >= layout_.blocks.size() ||
         batch.block_count > layout_.blocks.size() - batch.first_block)
         throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
-    auto*       arguments = shadow ? shadow_arguments_.Get() : draw_arguments_.Get();
-    bool const  identity = !shadow && recorded_identity_;
-    auto* const signature = identity ? recorded_identity_.Get() : signature_.Get();
-    auto const  base = std::uint64_t{view} * layout_.view_bytes;
+    auto*      arguments = shadow ? shadow_arguments_.Get() : draw_arguments_.Get();
+    bool const identity = !shadow && recorded_identity_;
+    submissions.indirect += batch.block_count;
+    submissions.candidates += batch.submission_span * batch.count * batch.command_count;
+    submissions.batches += batch.submission_span;
+    auto const base = std::uint64_t{view} * layout_.view_bytes;
     for (unsigned i = batch.first_block; i < batch.first_block + batch.block_count; ++i) {
+        // The visibility pass starts at base zero. ExecuteIndirect resets
+        // the modified root constant to zero after each subrange call.
+        bool const  primitive_base = identity && layout_.blocks[i].needs_primitive_base();
+        auto* const signature = primitive_base ? recorded_identity_.Get() : signature_.Get();
+        submissions.primitive_base_calls += primitive_base;
         list.ExecuteIndirect(signature, layout_.blocks[i].row_count, arguments, base + layout_.argument_offset(i, identity), arguments,
                              base + layout_.count_offset(i));
     }

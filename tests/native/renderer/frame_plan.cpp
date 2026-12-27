@@ -1218,7 +1218,20 @@ TEST(RendererFramePlan, PackedCommandsSplitAtCapacityAndPreserveLocalClusterBase
     IdentityDraw           draw{2, {6, 1, 3 * size + 6, 230, size}};
     std::memcpy(data.data() + layout.count_offset(block), &count, sizeof(count));
     std::memcpy(data.data() + layout.argument_offset(block, true), &draw, sizeof(draw));
-    EXPECT_EQ(layout.counts(data, true).back(), 1U);
+    // The packed tail starts after the camera's full-width reservation,
+    // but its second ordinary indexed draw follows the first by 20 bytes.
+    constexpr unsigned first = size - 2U;
+    auto const         tail = batches[first].first_block;
+    auto const         offset = 2U * layout.blocks.size() * sizeof(unsigned) + first * sizeof(IdentityDraw);
+    ASSERT_EQ(layout.argument_offset(tail, true), offset);
+    constexpr D3D12_DRAW_INDEXED_ARGUMENTS packed[] = {{3, 1, 3 * first, 0, first}, {3, 1, 3 * (first + 1), 0, first + 1}};
+    count = 2;
+    std::memcpy(data.data() + layout.count_offset(tail), &count, sizeof(count));
+    std::memcpy(data.data() + offset, packed, sizeof(packed));
+    auto const counts = layout.counts(data, true);
+    EXPECT_EQ(counts.at(first), 1U);
+    EXPECT_EQ(counts.at(first + 1), 1U);
+    EXPECT_EQ(counts.back(), 1U);
     draw.first_primitive += size;
     std::memcpy(data.data() + layout.argument_offset(block, true), &draw, sizeof(draw));
     EXPECT_THROW(static_cast<void>(layout.counts(data, true)), std::runtime_error);
@@ -1229,13 +1242,14 @@ TEST(RendererFramePlan, MergedIndirectDrawsReportVisibleBounds) {
     auto const layout = IndirectDrawLayout::prepare(batches, {{0, 4, 3, 0, 0}, {4, 2, 3, 4, 0}, {6, 2, 6, 4, 3}, {8, 2, 3, 4, 9}}, 10, 6);
     ASSERT_EQ(layout.row_count(), 10U);
     std::vector<std::byte> data(layout.camera_bytes);
-    auto const             emit = [&](unsigned block, IdentityDraw draw) {
+    auto const             emit = [&](unsigned block, auto draw) {
         unsigned const count = 1;
         std::memcpy(data.data() + layout.count_offset(block), &count, sizeof(count));
         std::memcpy(data.data() + layout.argument_offset(block, true), &draw, sizeof(draw));
     };
-    emit(0, {0, {3, 2, 0, 0, 1}}); // Instances 1 and 2.
-    emit(1, {1, {9, 1, 3, 0, 5}}); // Clusters 1 and 2 of instance 5.
+    // Both blocks reserve room for a primitive base. Only the second draws subranges.
+    emit(0, D3D12_DRAW_INDEXED_ARGUMENTS{3, 2, 0, 0, 1}); // Instances 1 and 2.
+    emit(1, IdentityDraw{1, {9, 1, 3, 0, 5}});            // Clusters 1 and 2 of instance 5.
     std::vector<std::uint8_t> rows(layout.row_count(), 7U);
     auto const                counts = layout.counts(data, true, rows);
     EXPECT_EQ(counts, (std::vector<unsigned>{2, 0, 1, 1}));

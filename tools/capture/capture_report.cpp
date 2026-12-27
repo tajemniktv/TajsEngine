@@ -466,12 +466,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
             auto const& draws = sample->submissions[i];
             if (!draws.batches && !draws.gpu_counts_valid)
                 continue;
-            out << std::format("{}\"{}\": {{\"batches\": {}, \"bindings\": {}, \"direct\": {}, \"indirect\": {}, "
-                               "\"candidates\": {}, \"direct_fallbacks\": {}, \"gpu_commands\": {}, \"rejected\": {}}}",
-                               comma ? ", " : "", renderer::stages[i].key, draws.batches, draws.bindings, draws.direct, draws.indirect,
-                               draws.candidates, draws.direct_fallbacks,
-                               draws.gpu_counts_valid ? std::to_string(draws.gpu_commands) : "null",
-                               draws.gpu_counts_valid ? std::to_string(draws.rejected) : "null");
+            out << std::format(
+                "{}\"{}\": {{\"batches\": {}, \"bindings\": {}, \"direct\": {}, \"indirect\": {}, "
+                "\"primitive_base_calls\": {}, \"candidates\": {}, \"direct_fallbacks\": {}, \"gpu_commands\": {}, \"rejected\": {}}}",
+                comma ? ", " : "", renderer::stages[i].key, draws.batches, draws.bindings, draws.direct, draws.indirect,
+                draws.primitive_base_calls, draws.candidates, draws.direct_fallbacks,
+                draws.gpu_counts_valid ? std::to_string(draws.gpu_commands) : "null",
+                draws.gpu_counts_valid ? std::to_string(draws.rejected) : "null");
             comma = true;
         }
         out << "}, ";

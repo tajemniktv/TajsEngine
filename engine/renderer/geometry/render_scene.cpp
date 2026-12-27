@@ -2889,10 +2889,7 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
             bound_pool = batch.pool;
         }
         if (indirect) {
-            culling_.draw(list, batch, visibility.shadow, visibility.view);
-            submissions_.indirect += batch.block_count;
-            submissions_.candidates += batch.submission_span * batch.count * batch.command_count;
-            submissions_.batches += batch.submission_span;
+            culling_.draw(list, batch, submissions_, visibility.shadow, visibility.view);
             index += batch.submission_span - 1;
         } else {
             list.DrawIndexedInstanced(batch.index_count, batch.count, batch.first_index, batch.base_vertex, batch.first);

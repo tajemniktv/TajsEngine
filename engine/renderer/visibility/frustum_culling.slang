@@ -203,10 +203,14 @@ uint run_length(uint2 bits, uint lane)
     return 64u - lane;
 }
 
-void emit_draw(uint base, uint offset, uint indices, uint instances, Command first, uint source)
+void emit_draw(uint base, Block block, uint draw, uint indices, uint instances, Command first, uint source)
 {
-    uint address = base + block_count * 8u + offset * (20u + 4u * identity_draws);
-    if (identity_draws != 0u)
+    // Blocks reserve a common stride. Pack whole meshes as ordinary indexed
+    // draws even when another block in the same camera uses primitive bases.
+    const uint start = base + block_count * 8u + block.first_argument * (20u + 4u * identity_draws);
+    const bool primitive_base = identity_draws != 0u && block.command_count > 1u;
+    uint address = start + draw * (primitive_base ? 24u : 20u);
+    if (primitive_base)
     {
         draw_arguments.Store(address, first.first_index / 3u);
         address += 4u;
@@ -341,7 +345,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             const bool pass = selected_group(command, 0u, group.y) && visible(bounds[command.first], group.y);
             if (pass)
             {
-                emit_draw(base, block.first_argument, command.index_count, 1u, command, command.source_first);
+                emit_draw(base, block, 0u, command.index_count, 1u, command, command.source_first);
             }
             draw_arguments.Store(base + index * 4u, pass ? 1u : 0u);
             const uint address = base + (block_count + index) * 4u;
@@ -374,7 +378,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 if (accepted_block)
                 {
                     const Command first = commands[block.first_command];
-                    emit_draw(base, block.first_argument, first.index_count, block.row_count, first, first.source_first + block.first_row);
+                    emit_draw(base, block, 0u, first.index_count, block.row_count, first, first.source_first + block.first_row);
                 }
                 draw_arguments.Store(base + work * 4u, accepted_block ? 1u : 0u);
                 draw_arguments.Store(base + (block_count + work) * 4u, accepted_block ? 0u : block.row_count);
@@ -412,7 +416,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             const uint2 bits = group_mask(pass, lane);
             compare_prediction(block, work, chunk, block.row_count, bits, lane);
             if (pass)
-                emit_draw(base, block.first_argument + draws + prefix(bits, lane), cmd.index_count, 1u, cmd, cmd.source_first);
+                emit_draw(base, block, draws + prefix(bits, lane), cmd.index_count, 1u, cmd, cmd.source_first);
             draws += countbits(bits.x) + countbits(bits.y);
         }
         if (lane == 0u)
@@ -454,7 +458,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if ((starts[lane / 32u] & (1u << (lane % 32u))) != 0u)
             {
                 const Command cmd = commands[block.first_command + uint(!fine)];
-                emit_draw(base, block.first_argument + draws + prefix(starts, lane), cmd.index_count,
+                emit_draw(base, block, draws + prefix(starts, lane), cmd.index_count,
                         run_length(fine ? a : b, lane), cmd, cmd.source_first + instance);
             }
             draws += countbits(starts.x) + countbits(starts.y);
@@ -491,7 +495,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             {
                 if (lane == 0u)
                 {
-                    emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first,
+                    emit_draw(base, block, draws, first.index_count, dense_instances, first,
                             first.source_first + block.first_row + chunk + active - dense_instances);
                 }
                 ++draws;
@@ -502,7 +506,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             if (lane == 0u)
             {
-                emit_draw(base, block.first_argument + draws, first.index_count, dense_instances, first,
+                emit_draw(base, block, draws, first.index_count, dense_instances, first,
                         first.source_first + block.first_row + chunk - dense_instances);
             }
             ++draws;
@@ -519,7 +523,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if ((starts[lane / 32u] & bit) != 0u)
         {
             const uint run = run_length(bits, lane);
-            const uint draw = block.first_argument + draws + prefix(starts, lane);
+            const uint draw = draws + prefix(starts, lane);
             uint indices = first.index_count;
             if (block.command_count > 1u)
             {
@@ -527,7 +531,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 const Command last = commands[block.first_command + last_cluster];
                 indices = last.first_index + last.index_count - first.first_index;
             }
-            emit_draw(base, draw, indices, block.command_count == 1u ? run : 1u, first,
+            emit_draw(base, block, draw, indices, block.command_count == 1u ? run : 1u, first,
                     first.source_first + instance);
         }
         draws += countbits(starts.x) + countbits(starts.y);

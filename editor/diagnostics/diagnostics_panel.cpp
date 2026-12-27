@@ -536,6 +536,9 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
                         std::format(L"{} candidates · {:.1f} per call", draws.candidates,
                                     static_cast<double>(draws.candidates) / static_cast<double>(draws.indirect)));
                     rows.back().indent = 2;
+                    row(rows, L"Primitive base updates",
+                        std::format(L"{} of {} indirect calls", draws.primitive_base_calls, draws.indirect));
+                    rows.back().indent = 2;
                 }
                 if (draws.direct_fallbacks) {
                     row(rows, L"Direct fallbacks", std::to_wstring(draws.direct_fallbacks));

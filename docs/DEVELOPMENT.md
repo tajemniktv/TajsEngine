@@ -913,7 +913,10 @@ bytes and viewport GPU time. Neither GPU busy time nor the compiler's
 register limit measures achieved CU occupancy.
 
 Bindings count geometry buffer sets. Indirect calls can emit zero or more
-draws. Candidate capacity is an upper bound. Enable **GPU draw counts**
+draws. `primitive_base_calls` counts the subset that supply a triangle
+offset through the command signature. Check this and total calls when CPU
+recording changes with cluster culling. Candidate capacity is an upper
+bound. Enable **GPU draw counts**
 in diagnostics settings for asynchronous counts of compacted commands
 and rejected bounds by culling dispatch. These counts describe the
 producer, including ranges skipped by a consumer or drawn directly.

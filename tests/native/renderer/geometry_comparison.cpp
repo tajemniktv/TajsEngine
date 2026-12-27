@@ -482,6 +482,41 @@ TEST(RendererGeometryComparisonGpu, FullDetailClusterIsolation) {
                                              [](unsigned total, auto const& row) { return total + row.index_count; });
         EXPECT_EQ(indices, world.sections.front().mesh->indices.size());
     }
+    // Leave a hole in a whole-mesh instance run immediately after the
+    // clustered relief. This emits two indexed records in one block. A
+    // stale primitive base or the wider cluster stride loses a visible face.
+    world.camera.position.x = 0;
+    auto box = test::section(2);
+    test::set_scale(box, {.25F, .25F, .25F});
+    for (float x : {-.42F, 30.F, .42F}) {
+        test::set_translation(box, {x, 0, -.6F});
+        box.bounds = test::bounds(box);
+        world.sections.push_back(box);
+        ++box.id;
+    }
+    world.bounds.min.z = -1;
+    world.bounds.max.x = 31;
+    source.set_capture_world(world, {&direct, 1});
+    clustered.set_capture_world(world, {&clusters, 1});
+    auto const truth = capture_geometry_truth(source, world.camera, direct);
+    for (unsigned id : {1U, 2U, 4U})
+        ASSERT_GT(std::ranges::count(truth.hits, id, &Renderer::SourceHit::entity), 100);
+    ASSERT_EQ(std::ranges::count(truth.hits, 3U, &Renderer::SourceHit::entity), 0);
+    for (bool wave : {false, true}) {
+        if (wave && !device.capabilities().wave_operations)
+            continue;
+        clusters.wave_culling = wave;
+        check_geometry_truth(truth, capture_geometry_truth(clustered, world.camera, clusters));
+        auto const completed = clustered.latest_completed_frame();
+        ASSERT_TRUE(completed);
+        ASSERT_EQ(completed->plan.effective.wave_culling, wave);
+        auto const& draws = completed->workload.submissions[static_cast<unsigned>(Stage::DepthPrepass)];
+        EXPECT_GT(draws.primitive_base_calls, 0U);
+        EXPECT_EQ(draws.indirect - draws.primitive_base_calls, 1U);
+        auto const counts = clustered.capture_culling_counts();
+        ASSERT_FALSE(counts.empty());
+        EXPECT_EQ(counts.back(), 2U);
+    }
     device.wait_idle();
 }
 

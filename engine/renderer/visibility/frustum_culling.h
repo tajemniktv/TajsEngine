@@ -125,7 +125,8 @@ public:
                          DirectX::XMFLOAT4X4 const& projection, DirectX::XMFLOAT4 const& forward, float near_plane, bool perspective) const;
     SubmissionReadback copy_counts(ID3D12GraphicsCommandList& list, bool shadows) const;
     void predicate_recovery(ID3D12GraphicsCommandList& list) const;
-    void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, bool shadow = false, unsigned view = 0) const;
+    void draw(ID3D12GraphicsCommandList& list, CullingBatch const& batch, GeometrySubmissions& submissions, bool shadow,
+              unsigned view) const;
     // Explicit diagnostics only. Never read back indirect arguments in a normal frame.
     [[nodiscard]] std::vector<unsigned> capture_counts();
     [[nodiscard]] CullingDecisions capture_decisions();
