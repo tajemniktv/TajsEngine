@@ -2046,9 +2046,11 @@ Preserve links into other placements. If a required remap cannot be verified
 or its owner cannot participate, explain the conflict before Detach and
 leave the connected documents unchanged.
 
-The [current resolver](ARCHITECTURE.md#registering-an-authored-component)
-restricts references from linked members to their own placement. Connections
-between placements and the full set of local edits above are design targets.
+The [current editor](ARCHITECTURE.md#identity-and-placement) supports local
+children, component suppression and restoration, and bindings between
+placements. **Repair missing edits** lets the author remap or discard a
+dormant edit. When Detach rewrites paths in containing Scenes, the editor
+keeps those changes together through Undo, Redo and Save.
 
 ### World membership
 
@@ -2916,14 +2918,16 @@ and return to the player's view. The player remains controllable while the
 observer moves independently. Detaching changes neither the player's pose nor
 the authored Camera. A Scene can run without a player or gameplay controller.
 
-The [current Play host](ARCHITECTURE.md#play-and-simulation) opens a separate
-window and pauses workspace interaction. Its optional in-memory checkpoint
-lasts only until Stop. Starting Play already creates a fresh session.
+The [current editor](ARCHITECTURE.md#play-and-simulation) runs Play in the
+active viewport. Its Outliner and Inspector show the Play World with a
+separate selection. Other Edit views can change the original documents
+while Play retains the working state it started from. The optional in-memory
+checkpoint lasts only until Stop.
 
 Follow the [input routing](#input-behavior-and-scripting) and
 [listener](#audio) rules when detaching. **Open.** Choose default device
-bindings and decide whether authors can also edit the original documents
-concurrently.
+bindings and decide whether concurrent editing of the original documents
+should be guaranteed.
 
 ## Research and comparison
 
@@ -3079,6 +3083,12 @@ variants, requested outputs, checks and stopping conditions. For a live
 Scene include the starting World state, clock, steps, camera and seeds.
 An editor run can use unsaved edits. Show the selected inputs before starting.
 Saving an Experiment leaves Project Settings unchanged.
+
+The current [quick comparison](ARCHITECTURE.md#matched-edit-captures)
+freezes an Edit viewport when **Compare renderers** opens. It preserves
+the working Scene, camera, evaluation time and resource versions for two
+renderer configurations. The [same comparison can run headlessly](DEVELOPMENT.md#compare-renderers).
+Authored Experiment and Fixture assets remain design targets.
 
 | Operation               | Guarantee                                                                                                                                                                        |
 |-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
