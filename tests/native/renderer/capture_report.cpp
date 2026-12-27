@@ -1029,6 +1029,19 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
     first.pages.partial_pages = 1;
     first.pages.backing_denied = 7;
     first.route_sample.value().mesh_lod.paging = first.pages;
+    // Both samples belong to the same pass. Preserve its identity through
+    // overflow without publishing the wrapped counts as measured work.
+    for (auto& frame : report.scenes.at(0).captures) {
+        auto& sample = frame.route_sample.value();
+        sample.ray_counter_stage = renderer::Stage::Visibility;
+        auto& counts = sample.ray_counters;
+        counts.instrumented = true;
+        counts.status = diagnostics::Status::Valid;
+        counts.overflow = &frame != &first;
+        counts.values[0] = 0xffffffffU;
+        counts.values[1] = 13;
+        counts.values[22] = 7;
+    }
     std::ostringstream stream;
     capture::write_capture_report(stream, report);
     auto const  data = document_json::Json::parse(stream.str());
@@ -1050,6 +1063,17 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
         EXPECT_EQ(residency.at("degraded"), i ? 0U : 2U);
         EXPECT_EQ(sample.at("partial_pages"), residency.at("partial_pages"));
         EXPECT_EQ(sample.at("degraded"), residency.at("degraded"));
+        auto const& counted = frames.at(i).at("route_sample");
+        EXPECT_EQ(counted.at("ray_counter_stage"), "visibility");
+        EXPECT_TRUE(counted.at("ray_instrumented").get<bool>());
+        if (i == 0) {
+            EXPECT_EQ(counted.at("ray_queries"), 0x10000000cULL);
+            EXPECT_EQ(counted.at("ray_any_hit_queries"), 13);
+            EXPECT_EQ(counted.at("ray_blockers"), 7);
+        } else {
+            for (auto key : {"ray_queries", "ray_any_hit_queries", "ray_blockers"})
+                EXPECT_TRUE(counted.at(key).is_null());
+        }
     }
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
     std::ofstream(route) << "[null,[0,0,0,0,0]]";
@@ -1116,6 +1140,9 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
         EXPECT_GT(submission, previous);
         previous = submission;
         EXPECT_GE(sample.at("gpu_ms").get<double>(), 0.0);
+        EXPECT_FALSE(sample.at("ray_instrumented").get<bool>());
+        for (auto key : {"ray_counter_stage", "ray_queries", "ray_any_hit_queries", "ray_blockers"})
+            EXPECT_TRUE(sample.at(key).is_null());
         EXPECT_GT(sample.at("draw_wait_ms").get<double>(), 0.0);
         EXPECT_TRUE(frame.at("stages").at("lighting").at("executed").get<bool>());
         EXPECT_TRUE(frame.at("stages").at("sky").at("executed").get<bool>());

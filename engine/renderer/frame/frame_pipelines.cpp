@@ -523,6 +523,11 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
           "Create visibility primitive range signature");
 
     auto const material_shader = [&](std::filesystem::path file) { return assets / file; };
+    auto const create_counters = [&](Description desc, Pipeline& destination, char const* file, char const* operation) {
+        desc.pixel = material_shader(file);
+        create_pipeline(desc, destination, operation);
+        entries_.at(std::addressof(destination)).recipe.instrumented = true;
+    };
     auto const create_receiver = [&](Description desc, Pipeline& destination, std::filesystem::path file) {
         static_cast<void>(file.replace_filename(file.stem().wstring() + L"-receiver.dxil"));
         desc.pixel = material_shader(file);
@@ -672,6 +677,9 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
             layout_pipelines(visibility_desc, ray_visibility_, "RayVisibility", "Create ray visibility pipeline");
             layout_pipelines(visibility_desc, projected_ray_visibility_, "RayVisibility-projected",
                              "Create projected ray visibility pipeline");
+            create_counters(visibility_desc, ray_visibility_counters_, "RayVisibilityCounters.dxil", "Create instrumented ray visibility");
+            create_counters(visibility_desc, projected_ray_visibility_counters_, "RayVisibilityCounters-projected.dxil",
+                            "Create instrumented projected ray visibility");
             create_receiver(visibility_desc, receiver_ray_visibility_, techniques[index].shader_file);
         } else {
             create_tail(visibility_desc, tail_visibility_[index], "Create point and line visibility pipelines");
@@ -838,9 +846,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     desc.RTVFormats[0] = visibility_format;
     create_pipeline(desc, occlusion_pipeline_, "Create ambient occlusion pipeline");
     layout_pipelines(desc, ray_ao_, "RayAmbientOcclusion", "Create ray AO pipeline");
-    desc.pixel = material_shader("RayAmbientOcclusionCounters.dxil");
-    create_pipeline(desc, ray_ao_counters_, "Create instrumented ray AO");
-    entries_.at(std::addressof(ray_ao_counters_)).recipe.instrumented = true;
+    create_counters(desc, ray_ao_counters_, "RayAmbientOcclusionCounters.dxil", "Create instrumented ray AO");
     desc.pixel = sky_ps;
     desc.RTVFormats[0] = lighting_format;
     create_pipeline(desc, sky_pipeline_, "Create HDR sky pipeline");
@@ -910,9 +916,7 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(desc, reflections_pipeline_, "Create screen reflection pipeline");
     layout_pipelines(desc, ray_reflections_, "RayTracedReflections", "Create software ray reflection pipeline");
     secondary(secondary_rays_, "RayTracedReflections-secondary.dxil");
-    desc.pixel = material_shader("RayTracedReflectionsCounters.dxil");
-    create_pipeline(desc, ray_reflection_counters_, "Create instrumented ray reflections");
-    entries_.at(std::addressof(ray_reflection_counters_)).recipe.instrumented = true;
+    create_counters(desc, ray_reflection_counters_, "RayTracedReflectionsCounters.dxil", "Create instrumented ray reflections");
     desc.pixel = temporal_ps;
     desc.NumRenderTargets = 2U;
     desc.RTVFormats[1] = DXGI_FORMAT_R32G32B32A32_UINT;
@@ -1094,7 +1098,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add_tail(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off) {
-        add(visibility_pipeline(frame));
+        add(visibility_pipeline(frame, ray_counters && plan.ray_counter_stage() == Stage::Visibility));
         if (nontriangles.any() && resolves_map_visibility(frame))
             add_tail(tail_visibility_[static_cast<unsigned>(frame.technique)]);
     }

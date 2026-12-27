@@ -216,7 +216,7 @@ private:
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
     void require_frame_products() const;
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
-    void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
+    void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options, bool counters) const;
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, FrameOptions const& options,
                         bool counters) const;
     void draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan const& plan);

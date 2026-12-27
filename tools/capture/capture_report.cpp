@@ -427,8 +427,18 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            sample->frame_id, sample->submission_id, sample->settings_identity, sample->adapter_luid_low,
                            sample->adapter_luid_high, sample->draw_wait_ms, sample->cpu_record_ms,
                            sample->gpu_ms ? std::format("{}", *sample->gpu_ms) : "null", sample->terrain_chunks, sample->terrain_triangles);
-        out << std::format(R"("pixel_samples": {}, "ray_instrumented": {}, "ray_queries": {}, )", sample->pixel_samples,
-                           sample->ray_instrumented, sample->ray_queries ? std::to_string(*sample->ray_queries) : "null");
+        auto const& counters = sample->ray_counters;
+        auto const  stage = sample->ray_counter_stage;
+        auto const  owner = counters.instrumented && stage != renderer::Stage::Count;
+        auto const  valid = owner && counters.status == diagnostics::Status::Valid && !counters.overflow;
+        // A projected receiver can issue both a nearest query and more than
+        // one blocker test. These are attempts in one pass, not pixel counts.
+        auto const& counts = counters.values;
+        out << std::format(R"("pixel_samples": {}, "ray_instrumented": {}, "ray_counter_stage": {}, )", sample->pixel_samples,
+                           counters.instrumented, owner ? json_string(renderer::stages[static_cast<unsigned>(stage)].key) : "null");
+        out << std::format(R"("ray_queries": {}, "ray_any_hit_queries": {}, "ray_blockers": {}, )",
+                           valid ? std::to_string(std::uint64_t{counts[0]} + counts[1]) : "null",
+                           valid ? std::to_string(counts[1]) : "null", valid ? std::to_string(counts[22]) : "null");
         auto const& updates = sample->geometry_updates;
         out << std::format(
             R"("geometry_updates": {{"publications": {}, "repacks": {}, "upload_bytes": {}, "gpu_copy_bytes": {}, "peak_overlap_bytes": {}, "peak_cpu_triangle_upload_bytes": {}}}, )",

@@ -1,4 +1,5 @@
 #include "engine/assets/native_asset_codec.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/scene/geometry_fixture.h"
 #include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/graphics.h"
@@ -379,6 +380,13 @@ TEST(RendererMaterialCoverageGpu, LayeredCutoutsAcrossMipPromotions) {
 
 TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
     using namespace renderer;
+    struct Restore {
+        graphics::GraphicsDiagnosticsOptions saved = graphics::graphics_diagnostics_options();
+        ~Restore() { graphics::configure_graphics_diagnostics(saved); }
+    } restore;
+    auto options = restore.saved;
+    options.ray_counters = false;
+    graphics::configure_graphics_diagnostics(options);
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());
     view.resize(2U * side, side);
@@ -469,6 +477,34 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
         // 82 and 250 average in linear light to sRGB 191. Allow device
         // sRGB conversion and half-float storage error.
         EXPECT_NEAR(red(side + 128U), mip ? .520996F : .955973F, .003F);
+        if (offset == 0U) {
+            // Repeat this exact pose with counters. The left panel alone
+            // casts a segment at every pixel and half its mask is opaque.
+            // The paint grid can add tests, including projection retries.
+            options.ray_counters = true;
+            graphics::configure_graphics_diagnostics(options);
+            view.draw(world.camera, frame);
+            auto const done = view.latest_completed_frame();
+            ASSERT_TRUE(done && done->frame_id == view.last_recorded_frame_id());
+            EXPECT_EQ(done->plan.ray_counter_stage(), traced ? Stage::Visibility : Stage::Count);
+            EXPECT_EQ(done->ray_counters.instrumented, traced);
+            if (traced) {
+                ASSERT_EQ(done->ray_counters.status, diagnostics::Status::Valid);
+                ASSERT_FALSE(done->ray_counters.overflow);
+                EXPECT_EQ(done->stage_shader(Stage::Visibility),
+                          frame.gpu_geometry ? "RayVisibilityCounters-projected.dxil" : "RayVisibilityCounters.dxil");
+                auto const& counts = done->ray_counters.values;
+                EXPECT_GE(counts[1], side * side);
+                EXPECT_GE(counts[22], side * side / 2);
+                ASSERT_LE(counts[22], counts[1]);
+                EXPECT_GE(counts[1] - counts[22], side * side / 2);
+                if (!frame.gpu_geometry)
+                    EXPECT_EQ(counts[0], 0U);
+            }
+            EXPECT_TRUE(view.capture_linear().pixels == image.pixels);
+            options.ray_counters = false;
+            graphics::configure_graphics_diagnostics(options);
+        }
     };
     view.set_interactive_world(world, frame);
     ASSERT_NO_FATAL_FAILURE(check(0U, 2U));

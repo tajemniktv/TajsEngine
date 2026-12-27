@@ -288,8 +288,8 @@ struct FramePlan {
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
-    // A submission has one counter buffer. Preserve path and glossy attribution
-    // when several providers coexist. Screen reflections issue no ray queries.
+    // A submission has one counter buffer. Preserve path, reflection and AO
+    // priority. A receiver probe owns the same visibility UAV.
     [[nodiscard]] Stage ray_counter_stage() const {
         if (pass(Stage::Reference).required)
             return Stage::Reference;
@@ -297,6 +297,9 @@ struct FramePlan {
             return Stage::Reflections;
         if (pass(Stage::Occlusion).required && effective.ray_ambient_occlusion)
             return Stage::Occlusion;
+        if (pass(Stage::Visibility).required && traces_shadows(effective.technique) && effective.visibility_buffer() &&
+            !effective.shadow_receiver)
+            return Stage::Visibility;
         return Stage::Count;
     }
     [[nodiscard]] bool has_camera_depth() const { return executes(Stage::DepthPrepass) || executes(Stage::Surface); }

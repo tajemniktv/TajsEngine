@@ -315,13 +315,9 @@ RouteSample draw_route_frame(graphics::Device& device, Renderer& renderer, scene
     auto const& terrain = renderer.terrain_lods();
     auto        lod = renderer.mesh_lods();
     lod.paging = completed->workload.detail_pages;
-    auto const&                  counters = completed->ray_counters;
-    std::optional<std::uint64_t> queries;
-    if (counters.instrumented && counters.status == diagnostics::Status::Valid && !counters.overflow)
-        queries = std::uint64_t{counters.values[0]} + counters.values[1];
     return {.pixel_samples = completed->workload.pixel_samples,
-            .ray_instrumented = counters.instrumented,
-            .ray_queries = queries,
+            .ray_counter_stage = completed->ray_counters.instrumented ? completed->plan.ray_counter_stage() : Stage::Count,
+            .ray_counters = completed->ray_counters,
             .geometry_updates = completed->geometry_updates,
             .frame_id = completed->frame_id,
             .submission_id = completed->submission_id,

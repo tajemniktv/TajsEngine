@@ -174,7 +174,7 @@ private:
         return traces_shadows(frame.technique) ? self.layers_[walk_index(frame)] : self.raster_layers_;
     }
     [[nodiscard]] Pipeline& primary_lighting_pipeline(FramePlan const& plan, unsigned mask);
-    [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame) {
+    [[nodiscard]] auto& visibility_pipeline(this auto& self, FrameOptions const& frame, bool counters) {
         bool const receiver = frame.shadow_receiver.has_value();
         bool const projected = frame.mesh_page_budget_kib && !frame.match_camera_geometry;
         if (resolves_map_visibility(frame)) {
@@ -187,6 +187,8 @@ private:
                             : self.primary_visibility_[frame.technique == Technique::RayTraced ? walk_index(frame) : 0U];
         if (receiver)
             return self.receiver_ray_visibility_;
+        if (counters)
+            return projected ? self.projected_ray_visibility_counters_ : self.ray_visibility_counters_;
         return (projected ? self.projected_ray_visibility_ : self.ray_visibility_)[walk_index(frame)];
     }
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, unsigned mask);
@@ -200,6 +202,7 @@ private:
     [[nodiscard]] Pipeline& local_mask_pipeline(FramePlan const& plan);
     Pipeline secondary_probes_, secondary_rays_;
     Pipeline ray_reflection_counters_, ray_ao_counters_;
+    Pipeline ray_visibility_counters_, projected_ray_visibility_counters_;
     static Pipeline compile(Recipe const& recipe, ID3D12Device& device, bool warm, std::stop_token cancel);
     static Signature create_ray_diagnostic_root(ID3D12Device& device, std::vector<std::byte> const& root_bytes);
     PipelinePreparation prepare_ray_diagnostics(bool wait);

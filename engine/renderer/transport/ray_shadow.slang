@@ -43,3 +43,10 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
     return directional_surface_visibility(world, normal, 1u, 0u, 1.0, float3(0.0), position.xy, projection_source, projection_origin);
 }
+
+#ifdef TAJS_RAY_DIAGNOSTICS
+float RayVisibilityCounters(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
+{
+    return RayVisibility(position, uv);
+}
+#endif

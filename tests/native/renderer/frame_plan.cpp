@@ -213,16 +213,28 @@ TEST(RendererFramePlan, LocalShadowTraversalIsIndependentOfPrimaryAndDirectional
             verify_dependencies(plan);
             ASSERT_TRUE(plan.executes(Stage::Lighting));
             EXPECT_TRUE(includes(plan.pass(Stage::Visibility).reads, Product::RayScene));
+            EXPECT_EQ(plan.ray_counter_stage(), frame.visibility_buffer() ? Stage::Visibility : Stage::Count);
             EXPECT_EQ(plan.trace_local_shadows, local);
             EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, Product::RayScene), local || frame.software_primary());
         }
     }
     tajs::test::visibility_buffer.apply(frame);
+    frame.shadow_receiver = ShadowReceiverRequest{2, 1, 0};
+    EXPECT_EQ(make_frame_plan(frame, ready).ray_counter_stage(), Stage::Count);
+    frame.shadow_receiver.reset();
+    frame.ray_ambient_occlusion = true;
+    EXPECT_EQ(make_frame_plan(frame, ready).ray_counter_stage(), Stage::Occlusion);
+    frame.ray_ambient_occlusion = false;
+    ready.has_shadow_casting_sun = false;
+    EXPECT_EQ(make_frame_plan(frame, ready).ray_counter_stage(), Stage::Count);
+    ready.has_shadow_casting_sun = true;
     ready.ray_scene = RaySceneStatus::Unavailable;
     EXPECT_FALSE(make_frame_plan(frame, ready).trace_local_shadows);
+    EXPECT_EQ(make_frame_plan(frame, ready).ray_counter_stage(), Stage::Count);
     ready.ray_scene = RaySceneStatus::Populated;
     frame.technique = Technique::Hard;
     EXPECT_FALSE(make_frame_plan(frame, ready).trace_local_shadows);
+    EXPECT_EQ(make_frame_plan(frame, ready).ray_counter_stage(), Stage::Count);
 }
 
 TEST(RendererFramePlan, OpaqueLocalShadowMaskUsesOnlyReceiverInputs) {

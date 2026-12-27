@@ -57,8 +57,8 @@ struct CaptureOptions {
 
 struct RouteSample {
     std::uint64_t                                                                            pixel_samples = 0;
-    bool                                                                                     ray_instrumented = false;
-    std::optional<std::uint64_t>                                                             ray_queries;
+    renderer::Stage                                                                          ray_counter_stage = renderer::Stage::Count;
+    renderer::RayCounterResult                                                               ray_counters{};
     renderer::FrameGeometryUpdates                                                           geometry_updates{};
     std::uint64_t                                                                            frame_id;
     std::uint64_t                                                                            submission_id;
