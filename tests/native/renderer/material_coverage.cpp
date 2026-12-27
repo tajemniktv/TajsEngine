@@ -4,6 +4,7 @@
 #include "tests/native/renderer/material_trial_fixture.h"
 #include "tests/support/graphics.h"
 #include "tests/support/primary_cases.h"
+#include "tests/support/tm1_specular.h"
 
 #include <algorithm>
 #include <array>
@@ -774,6 +775,153 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
     EXPECT_EQ(streaming().allocated_bytes, occupied);
     std::cout << "Cutout and paint backing baseline=" << baseline.allocated_bytes << " with_promotion=" << occupied << '\n';
     device.set_streaming_allocation_limit(baseline.limit_bytes);
+}
+
+TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2.F;
+    world.camera.near_distance_m = 1.F;
+    world.camera.far_distance_m = 33.F;
+    auto& light = world.lights.front().properties;
+    light.direction = {0, -.70710678F, -.70710678F};
+    light.intensity = 16.F;
+    light.color = {1, 1, 1};
+    light.shadows = true;
+
+    // Depth varies across cuts. Hold the authored tangent frame flat so a
+    // changed sample or a shadow error cannot hide in changed vertex normals.
+    auto mesh = std::make_shared<assets::MeshAsset>(*scene::geometry_fixture("geo-relief").sections.front().mesh);
+    for (auto& vertex : mesh->vertices) {
+        vertex.normal = {0, 0, -1};
+        vertex.tangent = {1, 0, 0, -1};
+    }
+    auto& grid = world.sections.emplace_back(test::section(paint));
+    grid.mesh = mesh;
+    grid.transform = {.125F, 0, 0, 0, 0, .25F, 0, 0, 0, 0, .125F, 0, 0, 0, 0, 1};
+    grid.casts_shadows = false;
+    world.bounds = grid.bounds = test::bounds(grid);
+    auto& surface = grid.material;
+    surface.double_sided = true;
+    surface.base_color = {0, 0, 0};
+    surface.metallic = 0;
+    surface.roughness = 1;
+    surface.index_of_refraction = 1.5F;
+    surface.specular_factor = 1;
+    surface.normal_scale = .25F;
+    auto& binding = surface.metallic_roughness_texture;
+    binding.image = texture(side, [](unsigned x, unsigned) { return (x & 2U) ? Texel{184, 192, 255, 255} : Texel{72, 96, 255, 255}; });
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    surface.normal_texture = binding;
+
+    // Every light segment keeps X. The extra height covers the changing
+    // receiver depth. In each four-column period one column of each
+    // material is visible and the adjacent column is in shadow.
+    auto& caster = world.sections.emplace_back(test::section(front, assets::PrimitiveKind::Plane));
+    caster.transform = {2, 0, 0, 0, 0, 0, -1, 0, 0, 2.25F, 0, 0, 0, -3, -3, 1};
+    caster.bounds = test::bounds(caster);
+    ASSERT_LT(caster.bounds.max.y, world.bounds.min.y);
+    world.bounds.min = caster.bounds.min;
+    caster.material.double_sided = true;
+    caster.material.alpha_cutoff = .5F;
+    caster.material.base_color_texture.image = texture(
+        side, [](unsigned x, unsigned) { return Texel{255, 255, 255, static_cast<std::uint8_t>(x % 4 == 1 || x % 4 == 2 ? 0 : 255)}; });
+    FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false, .capture_guides = true};
+    frame.ray_build.asynchronous = false;
+    frame.direct_diffuse = frame.environment_lighting = frame.surface_emission = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.recover_mesh_detail = false;
+
+    // RGB supplies tangent-space XYZ. The linear green byte is also
+    // roughness. The 4x4 box average is exactly (128,144,255).
+    struct Signal {
+        test::tm1::Vec normal;
+        double         roughness, lit;
+    };
+    auto const reference = [](double red, double green) {
+        auto const n = test::tm1::unit({.25 * (2 * red / 255. - 1), .25 * (2 * green / 255. - 1), -1});
+        auto const r = green / 255.;
+        return Signal{n, r, 16. * test::tm1::specular(n, {0, 0, -1}, {0, -1, -1}, r)};
+    };
+    auto const low = reference(72, 96), high = reference(184, 192), coarse = reference(128, 144);
+    ASSERT_GT(std::min(std::abs(coarse.lit - low.lit), std::abs(coarse.lit - high.lit)), .01);
+    std::vector<std::uint8_t> source_depth;
+    for (bool reduced : {false, true}) {
+        SCOPED_TRACE(reduced);
+        frame.gpu_geometry = frame.mesh_cluster_culling = reduced;
+        frame.static_mesh_lod_error_pixels = reduced ? .001F : 0.F;
+        frame.mesh_page_budget_kib = reduced ? 1U : 0U;
+        frame.material_mip_upload_kib = 0;
+        view.set_capture_world(world, {&frame, 1});
+        std::vector<Renderer::SourceHit> pinned;
+        std::vector<std::uint8_t>        depth;
+        for (bool streamed : {false, true}) {
+            SCOPED_TRACE(streamed);
+            if (streamed) {
+                frame.material_mip_upload_kib = 1;
+                view.set_interactive_world(world, frame);
+            }
+            view.draw(world.camera, frame);
+            auto const& plan = view.frame_plan();
+            ASSERT_EQ(plan.effective.gpu_geometry, reduced);
+            ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
+            ASSERT_TRUE(plan.executes(Stage::Visibility));
+            ASSERT_TRUE(plan.executes(Stage::Lighting));
+            ASSERT_EQ(view.material_mips().pinned, streamed ? 1U : 2U);
+            ASSERT_EQ(view.material_mips().streamed, streamed ? 1U : 0U);
+            if (streamed)
+                ASSERT_EQ(view.material_mips().resident_mip, 2U);
+            auto const hits = view.capture_source_hits();
+            auto const guides = view.capture_linear(Output::Normals);
+            auto const lighted = view.capture_linear();
+            auto const finite = [](float sample) { return std::isfinite(sample); };
+            ASSERT_TRUE(std::ranges::all_of(guides.pixels, finite));
+            ASSERT_TRUE(std::ranges::all_of(lighted.pixels, finite));
+            if (streamed) {
+                EXPECT_TRUE(pinned == hits);
+                EXPECT_TRUE(depth == view.capture_visibility().depth);
+            } else {
+                pinned = hits;
+                depth = view.capture_visibility().depth;
+                if (reduced) {
+                    EXPECT_TRUE(depth != source_depth);
+                    EXPECT_GT(view.mesh_lods().paging.unmet_pages, 0U);
+                    EXPECT_EQ(view.mesh_lods().paging.routing.recovered, 0U);
+                } else {
+                    source_depth = depth;
+                }
+            }
+            unsigned approximate = 0, wrong_shadow = 0;
+            double   worst_normal = 0, worst_roughness = 0, worst_light = 0;
+            for (unsigned i = 0; i < side * side; ++i) {
+                ASSERT_EQ(hits.at(i).entity, paint) << i;
+                approximate += hits[i].triangle == ~0U;
+                bool const   blocked = i % 4 == 0 || i % 4 == 3;
+                auto const&  signal = streamed ? coarse : ((i & 2U) ? high : low);
+                double const expected = blocked ? 0. : signal.lit;
+                wrong_shadow += (lighted.pixels.at(4U * i) < .01F) != blocked;
+                worst_roughness = std::max(worst_roughness, std::abs(guides.pixels.at(4U * i + 3) - signal.roughness));
+                for (unsigned c = 0; c < 3; ++c) {
+                    worst_normal = std::max(worst_normal, std::abs(guides.pixels.at(4U * i + c) - signal.normal[c]));
+                    worst_light = std::max(worst_light, std::abs(lighted.pixels.at(4U * i + c) - expected));
+                }
+            }
+            EXPECT_EQ(approximate > 0, reduced);
+            EXPECT_EQ(wrong_shadow, 0U);
+            EXPECT_LT(worst_roughness, .001);
+            EXPECT_LT(worst_normal, .0025);
+            EXPECT_LT(worst_light, .0015);
+            std::cout << "Lit relief reduced=" << reduced << " streamed=" << streamed << " approximate=" << approximate
+                      << " wrong_shadow=" << wrong_shadow << " normal=" << worst_normal << " roughness=" << worst_roughness
+                      << " radiance=" << worst_light << '\n';
+        }
+    }
 }
 
 namespace {

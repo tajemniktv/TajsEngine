@@ -39,6 +39,7 @@ string(JOIN "|" qualification_tests
     "RendererL4VisibilityGpu[.](OpaqueBlocker|PartialAperture|TexturedMask)"
     "RendererLightingFrameHardware[.]ReferenceLighting"
     "RendererMaterialCoordinates[.].+"
+    "RendererMaterialCoverageGpu[.]FilteredReliefUnderCutoutShadow"
     "RendererOutdoorSkyGpu[.](ClearSkyAgainstDoublePrecisionReference|LunarScatteringUsesSourceIlluminance|MatchedRasterAndSoftwarePath)"
     "RendererPbrtTransportGpu[.].+"
     "RendererPixelReference(Cpu|Gpu)[.].+"
