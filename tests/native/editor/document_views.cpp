@@ -148,6 +148,32 @@ TEST(EditorViewportGpu, PlayPreviewSharesGeometryButOwnsItsAccumulation) {
     EXPECT_EQ(edit.path_samples(), 3U);
 }
 
+namespace {
+// One preparation and one submission. Advancing either reader a second
+// time here would conceal a stale binding or a late publication.
+void draw_view_once(tajs::graphics::Device& device, SIZE extent, tajs::editor::SceneViewport& viewport,
+                    tajs::editor::SceneDocumentViewState const& state) {
+    auto work = viewport.plan(device, extent, false);
+    ASSERT_TRUE(work.render);
+    auto request = viewport.request(extent, work, viewport.display_camera(state), {}, {});
+    request.prepare(extent, work, {});
+    ASSERT_TRUE(work.render) << request.target->detail;
+    auto const submit = [&] {
+        static_cast<void>(device.begin());
+        request.record(work);
+        device.submit(true);
+        request.target->submission = device.last_submission();
+        request.target->renderer->collect_diagnostics();
+    };
+    if (viewport.playing()) {
+        ASSERT_TRUE(request.play);
+        ASSERT_EQ(request.play->view->submit(request.play->observation.version, submit), 0U);
+    } else {
+        submit();
+    }
+}
+} // namespace
+
 TEST(EditorViewportGpu, FailedEditPublicationWithdrawsPromotionBeforePlayResumes) {
     using namespace tajs;
     graphics::Device device(test::validation(graphics::ValidationMode::Api));
@@ -187,26 +213,9 @@ TEST(EditorViewportGpu, FailedEditPublicationWithdrawsPromotionBeforePlayResumes
     play.play()->drain();
     ASSERT_TRUE(play.poll_play(extent, 1.F));
 
-    // Record exactly one prepare per view. Play skips the entire Edit update.
+    // Play skips the entire Edit update.
     auto const draw = [&](editor::SceneViewport& viewport, editor::SceneDocumentViewState const& state) {
-        auto work = viewport.plan(device, extent, false);
-        ASSERT_TRUE(work.render);
-        auto request = viewport.request(extent, work, viewport.display_camera(state), {}, {});
-        request.prepare(extent, work, {});
-        ASSERT_TRUE(work.render) << request.target->detail;
-        auto const submit = [&] {
-            static_cast<void>(device.begin());
-            request.record(work);
-            device.submit(true);
-            request.target->submission = device.last_submission();
-            request.target->renderer->collect_diagnostics();
-        };
-        if (viewport.playing()) {
-            ASSERT_TRUE(request.play);
-            ASSERT_EQ(request.play->view->submit(request.play->observation.version, submit), 0U);
-        } else {
-            submit();
-        }
+        draw_view_once(device, extent, viewport, state);
     };
     ASSERT_NO_FATAL_FAILURE(draw(play, observer));
     auto&      running = *play.render_view()->renderer;
@@ -258,6 +267,126 @@ TEST(EditorViewportGpu, FailedEditPublicationWithdrawsPromotionBeforePlayResumes
     EXPECT_EQ(restored.capture_surface_ids().pixels.at(65 * 65 / 2), entity);
     EXPECT_EQ(running.world_revision(), revision);
     play.stop_play();
+}
+
+TEST(EditorViewportGpu, PlayKeepsItsPaintUntilEditCanFundTheLatestRevision) {
+    using namespace tajs;
+    graphics::Device device(test::validation(graphics::ValidationMode::Api));
+    auto const       resources = std::make_shared<renderer::RenderResources>(device);
+    auto const       shaders = test::shader_assets();
+    auto             draft = std::make_shared<scene::SceneDocument>();
+    auto             catalog = std::make_shared<assets::AssetDatabase>();
+    auto const       box = assets::engine_primitive_id(assets::PrimitiveKind::Box);
+    auto const       entity = scene::place_mesh(*draft, box, "Box", {0, 0, 3});
+    auto const&      mesh = *assets::engine_asset(box)->get<assets::StaticMeshAsset>();
+    // Even columns are bright. Mip 3 averages four bright and four black
+    // columns to sRGB 188. Each version of the same asset has its own channel.
+    auto const stripes = [](unsigned channel) {
+        std::vector<std::uint8_t> pixels(512 * 512 * 4);
+        for (unsigned i = 0; i < 512 * 512; ++i) {
+            pixels[4 * i + channel] = i % 2 ? 0 : 255;
+            pixels[4 * i + 3] = 255;
+        }
+        auto image =
+            std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({512, 512, std::move(pixels)})});
+        return assets::Texture2DAsset{.image = std::move(image), .color_space = assets::TextureColorSpace::SRgb};
+    };
+    auto const            texture = catalog->create("Stripes", stripes(0));
+    assets::MaterialAsset paint;
+    paint.surface.base_color = {1, 1, 1};
+    paint.surface.unlit = true;
+    auto const                  material = catalog->create("Paint", paint);
+    assets::AssetTextureBinding binding{texture};
+    binding.transform.offset = {.5F / 512, .5F / 512};
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    catalog->set_material_texture(material, "base_color_texture", binding);
+    scene::set_material_slot(*draft, entity, mesh.slots.at(mesh.primitives.front().slot).identifier(), material);
+    scene::RenderSettings settings;
+    settings.ao_enabled = settings.shadows_enabled = false;
+    settings.mip_streaming_enabled = true;
+    auto const                     options = renderer::frame_options(settings);
+    editor::SceneViewport          edit, play;
+    editor::SceneDocumentViewState author, observer(author.document);
+    author.framed = observer.framed = true;
+    author.camera.projection_kind = scene::CameraProjection::Orthographic;
+    author.camera.orthographic_width_m = author.camera.orthographic_height_m = 8.F;
+    auto const far_camera = author.camera;
+    observer.camera = author.camera;
+    observer.camera.orthographic_width_m = observer.camera.orthographic_height_m = .125F;
+    edit.refresh(*draft, *catalog, author, options, shaders, resources);
+    play.refresh(*draft, *catalog, observer, options, shaders, resources);
+    play.start_play(runtime::PlayPreview(assets::new_asset_id(), draft, catalog, renderer::render_extraction(settings),
+                                         runtime::SessionMode::PlayWithoutPlayer),
+                    observer.camera);
+    constexpr SIZE extent{65, 65};
+    play.poll_play(extent, 1.F);
+    play.play()->drain();
+    ASSERT_TRUE(play.poll_play(extent, 1.F));
+    auto const check = [&](editor::SceneViewport& viewport, unsigned channel, unsigned mip) {
+        auto& renderer = *viewport.render_view()->renderer;
+        ASSERT_EQ(renderer.material_mips().streamed, 1U);
+        EXPECT_EQ(renderer.material_mips().resident_mip, mip);
+        constexpr unsigned center = 65 * 65 / 2;
+        ASSERT_EQ(renderer.capture_surface_ids().pixels.at(center), entity);
+        auto const image = renderer.capture_linear();
+        for (unsigned i = 0; i < 3; ++i)
+            EXPECT_NEAR(image.pixels.at(4 * center + i), i == channel ? (mip ? .502886F : 1.F) : 0.F, .004F) << i;
+    };
+    auto const memory = [&] { return device.gpu_memory_snapshot().streaming; };
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));
+    ASSERT_NO_FATAL_FAILURE(check(edit, 0, 3));
+    auto const cold = memory();
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, play, observer));
+    device.wait_idle();
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, play, observer));
+    ASSERT_NO_FATAL_FAILURE(check(play, 0, 0));
+    auto const full = memory().allocated_bytes;
+    ASSERT_GT(full, cold.allocated_bytes);
+    device.set_streaming_allocation_limit(full);
+    edit.set_camera(author, observer.camera);
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));
+    ASSERT_NO_FATAL_FAILURE(check(edit, 0, 0));
+    EXPECT_EQ(edit.render_view()->renderer->material_mips().shared, 1U);
+    EXPECT_EQ(memory().allocated_bytes, full);
+
+    // Both views have drawn A. Keep Play's immutable snapshot while Edit
+    // replaces the same texture twice and neither replacement can promote.
+    auto const live = play.render_view()->renderer->world_revision();
+    auto       edited = *catalog;
+    for (unsigned channel : {1U, 2U}) {
+        SCOPED_TRACE(channel);
+        auto const before = edit.render_view()->renderer->world_revision();
+        edited.replace(texture, stripes(channel));
+        edit.refresh(*draft, edited, author, options, shaders, resources);
+        ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));
+        ASSERT_NO_FATAL_FAILURE(check(edit, channel, 3));
+        auto& current = *edit.render_view()->renderer;
+        EXPECT_NE(current.world_revision(), before);
+        EXPECT_EQ(current.material_mips().requested_mip, 0U);
+        EXPECT_EQ(current.material_mips().gpu_admission_blocked, 1U);
+        EXPECT_EQ(current.material_mips().pending, 0U);
+        ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, play, observer));
+        ASSERT_NO_FATAL_FAILURE(check(play, 0, 0));
+        EXPECT_EQ(play.render_view()->renderer->world_revision(), live);
+        EXPECT_EQ(memory().allocated_bytes, full);
+    }
+    play.stop_play();
+    device.wait_idle();
+    EXPECT_EQ(memory().allocated_bytes, cold.allocated_bytes);
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));
+    ASSERT_NO_FATAL_FAILURE(check(edit, 2, 3));
+    ASSERT_EQ(edit.render_view()->renderer->material_mips().pending, 1U);
+    device.wait_idle();
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));
+    ASSERT_NO_FATAL_FAILURE(check(edit, 2, 0));
+    EXPECT_EQ(memory().allocated_bytes, full);
+    edit.set_camera(author, far_camera);
+    ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));
+    ASSERT_NO_FATAL_FAILURE(check(edit, 2, 3));
+    device.wait_idle();
+    EXPECT_EQ(memory().allocated_bytes, cold.allocated_bytes);
+    EXPECT_EQ(memory().pending_retirement_bytes, 0U);
+    device.set_streaming_allocation_limit(cold.limit_bytes);
 }
 
 TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {
