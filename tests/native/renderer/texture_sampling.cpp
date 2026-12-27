@@ -352,10 +352,19 @@ TEST(RendererTextureSamplingGpu, L0NormalDecodeAndFiltering) {
 
 TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
     using namespace renderer;
-    constexpr unsigned size = 192, extent = 512;
-    constexpr double   focal = size / 2., distance = .3125, slope = .375;
-    auto               world = test::world();
-    world.lights.front().properties.shadows = false;
+    constexpr unsigned   size = 192, extent = 512;
+    constexpr double     focal = size / 2., distance = .3125, slope = .375;
+    constexpr std::array rows{40U, 96U, 152U};
+    constexpr unsigned   first_column = 32, end_column = 160;
+    // Keep the mirror direction between sampled rows. Even the smoothest
+    // bands then have a bounded response to filter-weight quantization.
+    auto const incident = test::tm1::unit({slope, .3, -1.});
+    auto       world = test::world();
+    auto&      light = world.lights.front().properties;
+    light.shadows = false;
+    light.color = {1, 1, 1};
+    light.intensity = 1;
+    light.direction = {float(incident[0]), float(incident[1]), float(incident[2])};
     auto& box = world.sections.emplace_back(test::section(1));
     auto  mesh = std::make_shared<assets::MeshAsset>(*box.mesh);
     for (auto& vertex : mesh->vertices) {
@@ -367,6 +376,10 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
     world.bounds = box.bounds = test::bounds(box);
     world.camera.position = {0, 0, -.5F - distance};
     world.camera.vertical_fov_degrees = 90;
+    box.material.base_color = {0, 0, 0};
+    box.material.metallic = 0;
+    box.material.index_of_refraction = 1.5F;
+    box.material.specular_factor = 1.F;
     box.material.roughness = 1.F;
     auto& binding = box.material.metallic_roughness_texture;
     binding.texcoord = 1;
@@ -403,7 +416,13 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
     Renderer         view(device, test::shader_assets());
     view.resize(size, size);
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
-    auto const   camera_at = [&](unsigned phase) {
+    // Keep the interactive Lighting output so the tested suffix stays bound.
+    // The only nonzero contribution is direct dielectric reflection (F0=.04).
+    frame.direct_diffuse = frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    auto const camera_at = [&](unsigned phase) {
         auto camera = world.camera;
         camera.position.x = static_cast<float>(phase * .25 * distance / focal);
         return camera;
@@ -431,6 +450,13 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
         device.set_optional_resources_enabled(false);
         unsigned wrong = 0, changed = 0;
         double   worst = 0;
+        struct Previous {
+            double                radiance;
+            std::array<double, 3> residual;
+        };
+        std::array<Previous, rows.size() * (end_column - first_column)> previous{};
+        auto const                                                      square = [](double x) { return x * x; };
+        double energy = 0, error = 0, wrong_energy = 0, motion = 0, motion_error = 0;
         for (unsigned phase = 0; phase < pinned.size(); ++phase) {
             SCOPED_TRACE(phase);
             auto const camera = camera_at(phase);
@@ -442,6 +468,7 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
             ASSERT_EQ(view.material_mips().pending, 0U);
             auto const hits = view.capture_source_hits();
             auto const image = view.capture_linear(Output::Normals);
+            auto const lighting = view.capture_linear(Output::Lighting);
             // Intersect a pixel ray with the front plane z = -.5 + slope*x.
             // Its chart is (x + .5, x - y + .5). Use the two actual quad
             // centers for dx. The depth is constant down a screen column.
@@ -449,8 +476,9 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
                 double const ray = (column + .5 - focal) / focal;
                 return (camera.position.x + ray * distance) / (1. - slope * ray);
             };
-            for (unsigned y : {40U, 96U, 152U}) {
-                for (unsigned x = 32; x < 160; ++x) {
+            std::size_t probe = 0;
+            for (unsigned y : rows) {
+                for (unsigned x = first_column; x < end_column; ++x) {
                     auto const index = y * size + x;
                     ASSERT_EQ(hits.at(index).entity, 1U);
                     double const position = world_x(x);
@@ -467,17 +495,50 @@ TEST(RendererTextureSamplingGpu, PerspectiveRoughnessAcrossMipPromotions) {
                     worst = std::max(worst, std::abs(value - wanted));
                     // A source-sized derivative applied to a suffix adds its
                     // offset twice. At full residency challenge a base read.
-                    wrong += std::abs(value - sample(position + .5, base ? lod + base : 0.)) > .025;
+                    double const wrong_level = sample(position + .5, base ? lod + base : 0.);
+                    wrong += std::abs(value - wrong_level) > .025;
                     double const reference = pinned[phase].pixels.at(4 * index + 3);
                     changed += std::abs(value - reference) > .025;
                     if (!base) {
                         ASSERT_NEAR(value, reference, .001);
                     }
+
+                    // Outward plane normal and reversed pixel ray. Neither
+                    // direction nor roughness comes from the rendered guides.
+                    auto const shade = [&](double roughness) {
+                        return test::tm1::specular({slope, 0, -1}, {focal - x - .5, y + .5 - focal, -focal}, incident, roughness);
+                    };
+                    double const expected = shade(wanted);
+                    auto&        prior = previous[probe++];
+                    energy += square(expected);
+                    wrong_energy += square(shade(wrong_level) - expected);
+                    if (phase)
+                        motion += square(expected - prior.radiance);
+                    prior.radiance = expected;
+                    for (unsigned c = 0; c < 3; ++c) {
+                        double const actual = lighting.pixels.at(4 * index + c);
+                        ASSERT_NEAR(actual, expected, .005) << x << "," << y << " channel=" << c << " lod=" << lod;
+                        double const residual = actual - expected;
+                        error += square(residual);
+                        if (phase)
+                            motion_error += square(residual - prior.residual[c]);
+                        prior.residual[c] = residual;
+                    }
                 }
             }
         }
+        // Normalize against the whole signal and its consecutive differences,
+        // avoiding ratios at dark pixels or stationary samples.
+        ASSERT_GT(energy, square(.01) * previous.size() * pinned.size());
+        ASSERT_GT(motion, square(.04) * energy);
+        double const nrmse = std::sqrt(error / (3 * energy));
+        double const motion_nrmse = std::sqrt(motion_error / (3 * motion));
+        double const wrong_nrmse = std::sqrt(wrong_energy / energy);
         std::cout << "Perspective roughness base=" << base << " worst=" << worst << " wrong_lod=" << wrong << " vs_pinned=" << changed
-                  << '\n';
+                  << " GGX_NRMSE=" << nrmse << " motion_NRMSE=" << motion_nrmse << " wrong_lod_NRMSE=" << wrong_nrmse << '\n';
+        EXPECT_LT(nrmse, .025);
+        EXPECT_LT(motion_nrmse, .25);
+        EXPECT_GT(wrong_nrmse, .15);
         EXPECT_GT(wrong, 100U);
         if (base == 3) {
             EXPECT_GT(changed, 100U);
