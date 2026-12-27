@@ -75,28 +75,38 @@ void preview(SceneViewport view, scene::RenderWorldSnapshot const& world, render
     view.viewport.set_drag_world(&world, 1);
 }
 
-TEST(EditorResidencyDesktop, MinimizedReaderReleasesDetailAndRestoresItsCamera) {
-    if (test::execute_in_fresh_process())
-        return;
+scene::RenderWorldSnapshot streaming_grid(float texture_scale) {
     auto  world = test::world();
     auto& row = world.sections.emplace_back(test::section(7));
     row.mesh = test::grid();
     row.material.double_sided = true;
     row.material.normal_texture.image = std::make_shared<assets::ImageAsset const>(
         assets::ImageAsset{platform::encode_texture_png({512, 512, std::vector<std::uint8_t>(512 * 512 * 4, 128)})});
-    row.material.normal_texture.transform.scale = {3.F, 3.F};
+    row.material.normal_texture.transform.scale = {texture_scale, texture_scale};
     row.bounds = world.bounds = test::bounds(row);
     world.camera.position = {0, 0, -25};
     world.camera.projection_kind = scene::CameraProjection::Orthographic;
     world.camera.orthographic_width_m = world.camera.orthographic_height_m = 128;
-    auto close = world;
-    close.camera.orthographic_width_m = close.camera.orthographic_height_m = 1;
+    return world;
+}
+
+renderer::FrameOptions grid_frame() {
     renderer::FrameOptions coarse{.technique = renderer::Technique::Off, .output = renderer::Output::Lighting, .ambient_occlusion = false};
     coarse.static_mesh_lod_error_pixels = .000001F;
     coarse.mesh_page_budget_kib = 1;
     coarse.material_mip_upload_kib = 4096;
     coarse.material_gpu_budget_mib = coarse.material_cpu_budget_mib = 8;
-    auto detail = coarse;
+    return coarse;
+}
+
+TEST(EditorResidencyDesktop, MinimizedReaderReleasesDetailAndRestoresItsCamera) {
+    if (test::execute_in_fresh_process())
+        return;
+    auto const world = streaming_grid(3.F);
+    auto       close = world;
+    close.camera.orthographic_width_m = close.camera.orthographic_height_m = 1;
+    auto const coarse = grid_frame();
+    auto       detail = coarse;
     detail.mesh_page_budget_kib = 14;
     enum { Start, Promote, Contend, FocusWins, FocusDetached, FocusMain, PriorityWins, Hidden, Restore, Done } step = Start;
     constexpr auto    materials = static_cast<size_t>(MemorySubsystem::Materials);
@@ -245,21 +255,48 @@ TEST(EditorResidencyDesktop, MinimizedReaderReleasesDetailAndRestoresItsCamera) 
 TEST(EditorResidencyDesktop, DeniedShadowRecordingLeavesOtherWindowRunning) {
     if (test::execute_in_fresh_process())
         return;
+    auto const grid = streaming_grid(.01F);
+    auto       grid_options = grid_frame();
     auto const level = scene::open_scene(test::lab_level("Cornell.tscene"));
-    auto const world = scene::extract_render_world(level.document, level.assets);
-    auto       frame = renderer::frame_options(level.render_settings);
+    auto       world = scene::extract_render_world(level.document, level.assets);
+    auto const normal = std::make_shared<assets::ImageAsset const>(
+        assets::ImageAsset{platform::encode_texture_png({256, 256, std::vector<std::uint8_t>(256 * 256 * 4, 132)})});
+    for (auto& row : world.sections) {
+        row.material.normal_texture.image = normal;
+        row.material.normal_texture.transform.scale = {.01F, .01F};
+    }
+    auto frame = renderer::frame_options(level.render_settings);
     frame.technique = renderer::Technique::Hard;
     frame.ambient_occlusion = false;
+    frame.material_mip_upload_kib = grid_options.material_mip_upload_kib;
+    frame.material_gpu_budget_mib = frame.material_cpu_budget_mib = 8;
+    constexpr auto materials = static_cast<size_t>(MemorySubsystem::Materials);
     constexpr auto shadows = static_cast<size_t>(MemorySubsystem::Shadows);
-    enum { Start, Deny, Progress, Retry, Resize, Recover, Done } step = Start;
+    enum { Start, Promote, Deny, Progress, Retry, Resize, Recover, Done } step = Start;
+    std::uint64_t  streaming_limit = 0;
+    unsigned       progress_frames = 0;
     std::uint64_t  before = 0, denied = 0, prior_submission = 0;
     unsigned       original_width = 0;
     constexpr auto frames = static_cast<size_t>(MemorySubsystem::FrameTargets);
     exercise_pair([&](graphics::Device& device, SceneViewport main, SceneViewport detached) {
         auto const  memory = device.gpu_memory_snapshot();
+        auto const* peer = main.viewport.render_view().get();
         auto const* target = detached.viewport.render_view().get();
         if (step == Start && main.host.scene_image_id && detached.host.scene_image_id) {
+            preview(main, grid, grid_options);
+            main.host.window.show();
+            focus(main);
+            step = Promote;
+        } else if (step == Promote && peer && peer->focused && peer->renderer && peer->renderer->material_mips().streamed &&
+                   peer->renderer->material_mips().resident_mip == 0) {
+            // Either promotion fits on its own. Keep the larger one live so the
+            // second reader must wait for capacity before recording fails.
+            require(memory.streaming.allocated_bytes > 512 * 512 * 4 && !peer->renderer->mesh_lods().paging.resident,
+                    "Expected the main texture at full detail with only coarse geometry");
+            streaming_limit = memory.streaming.limit_bytes;
+            device.set_streaming_allocation_limit(memory.streaming.allocated_bytes);
             auto policy = memory.residency.policy;
+            policy.budgets[materials].priority = 2;
             // Room for the projection table but not the first depth array.
             policy.budgets[shadows].hard_bytes = memory.subsystems[shadows].allocated_bytes + (128U << 10);
             device.set_residency_policy(policy);
@@ -270,20 +307,42 @@ TEST(EditorResidencyDesktop, DeniedShadowRecordingLeavesOtherWindowRunning) {
             require(target->pipelines == renderer::PipelinePreparation::State::Failed && !target->pending_world,
                     "Expected denial while recording, after successful World publication");
             EXPECT_NE(target->detail.find("local shadow depth array"), std::string::npos) << target->detail;
+            auto const& mips = target->renderer->material_mips();
+            require(mips.streamed == 1 && mips.requested_mip == 0 && mips.resident_mip > 0 && mips.gpu_admission_blocked &&
+                        mips.shortfall == graphics::ResidencyShortfall::Device,
+                    "Expected a denied texture promotion in the failed viewport");
+            // The last prepare remains observable. Its failed reader can no
+            // longer make other views yield while waiting for explicit Retry.
+            EXPECT_FALSE(graphics::pending_residency_demand(device.native()).device[materials]);
+            EXPECT_FALSE(graphics::residency_pressure(device.native(), peer->renderer->diagnostics_id()).yield(MemorySubsystem::MeshPages));
+            device.set_streaming_allocation_limit(streaming_limit);
             before = main.host.scene_image_id;
             prior_submission = detached.host.submission;
             detached.view.camera.position.x += .1F;
             detached.viewport.camera_moved();
+            grid_options.mesh_page_budget_kib = 14;
+            preview(main, grid, grid_options);
             main.viewport.retry_pipelines();
             step = Progress;
-        } else if (step == Progress && main.host.scene_image_id > before && detached.host.submission > prior_submission) {
+        } else if (step == Progress && main.host.scene_image_id > before) {
+            before = main.host.scene_image_id;
+            if (!peer->renderer->mesh_lods().paging.resident) {
+                require(++progress_frames < 8, "Failed viewport suppressed main geometry after streaming capacity returned");
+                return true;
+            }
+            if (detached.host.submission <= prior_submission) {
+                return true;
+            }
             EXPECT_EQ(memory.residency.denied[shadows], denied + 1);
             EXPECT_EQ(target->pipelines, renderer::PipelinePreparation::State::Failed);
+            EXPECT_EQ(peer->renderer->mesh_lods().paging.resident, 1U);
             device.set_residency_policy({});
             detached.viewport.retry_pipelines();
             step = Retry;
-        } else if (step == Retry && main.host.scene_image_id > before && target->renderer->local_shadow_pages().resident_pages) {
+        } else if (step == Retry && main.host.scene_image_id > before && target->renderer->local_shadow_pages().resident_pages &&
+                   target->renderer->material_mips().resident_mip == 0) {
             EXPECT_EQ(target->pipelines, renderer::PipelinePreparation::State::Ready);
+            EXPECT_EQ(target->renderer->material_mips().streamed, 1U);
             require(detached.host.scene_image_id != 0, "Retry must present the recovered image");
             // Resize must keep the last image bound when the new pair is denied.
             before = detached.host.last_presented_image_id;

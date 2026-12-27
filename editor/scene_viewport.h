@@ -132,6 +132,7 @@ public:
         RenderView(renderer::FrameOptions const& frame, std::shared_ptr<renderer::RenderResources> const& shared_resources,
                    std::filesystem::path const& shader_assets)
             : ray_geometry_mode(frame.ray_geometry_mode), ray_build(frame.ray_build), resources(shared_resources), shaders(shader_assets) {}
+        void set_pipeline_status(renderer::PipelinePreparation status);
         scene::RayGeometryMode const               ray_geometry_mode;
         scene::RayBuildSettings const              ray_build;
         std::shared_ptr<renderer::RenderResources> resources;

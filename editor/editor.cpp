@@ -1769,8 +1769,7 @@ private:
             } catch (std::exception const& error) {
                 if (!level.target)
                     throw;
-                level.target->pipelines = PipelinePreparation::State::Failed;
-                level.target->detail = error.what();
+                level.target->set_pipeline_status({PipelinePreparation::State::Failed, error.what()});
                 core::log_format(core::LogLevel::Warning, "editor", "Viewport preparation failed: {}", error.what());
                 work.render = work.refresh_overlay = false;
                 // Let preview_texture expose the last usable image if the
@@ -1818,8 +1817,7 @@ private:
                     if (sampled)
                         gpu_->gpa->cancel();
                     gpu_->device.cancel_recording();
-                    level.target->pipelines = PipelinePreparation::State::Failed;
-                    level.target->detail = error.what();
+                    level.target->set_pipeline_status({PipelinePreparation::State::Failed, error.what()});
                     core::log_format(core::LogLevel::Warning, "editor", "Viewport recording failed: {}", error.what());
                     return;
                 }

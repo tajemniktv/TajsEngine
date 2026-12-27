@@ -77,6 +77,9 @@ public:
              scene::RayGeometryMode ray_geometry_mode = scene::RayGeometryMode::Rebuild, scene::RayBuildSettings ray_build = {});
     ~Renderer();
     void set_viewport_focused(bool focused);
+    // Stop competing for optional allocations until the next prepare.
+    // The last submitted image and all of its bindings remain valid.
+    void withdraw_residency_demand();
 
     // Independent views can reuse immutable resources published on the same device.
     // Explicit publication is reserved for low-level fixtures and fixed previews.

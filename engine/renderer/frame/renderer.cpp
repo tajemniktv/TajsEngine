@@ -763,8 +763,14 @@ void Renderer::set_viewport_focused(bool focused) {
     resources_->focused_pages_.clear();
 }
 
-Renderer::~Renderer() {
+void Renderer::withdraw_residency_demand() {
     graphics::publish_residency_demand(graphics_.native(), diagnostics_id_, {});
+    if (resources_->focused_view_ == this)
+        resources_->focused_pages_.clear();
+}
+
+Renderer::~Renderer() {
+    withdraw_residency_demand();
     set_viewport_focused(false);
     TAJS_PROFILE_SCOPE_CATEGORY("Renderer.Destroy", diagnostics::Category::Render);
     if (lifetime_ == RendererLifetime::SubmissionOwned) {
@@ -1080,11 +1086,8 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
                                      meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
     geometry_sources_ = std::move(inventory);
     mesh_window_.reset();
-    if (interactive_world_ && !interactive) {
-        graphics::publish_residency_demand(graphics_.native(), diagnostics_id_, {});
-        if (resources_->focused_view_ == this)
-            resources_->focused_pages_.clear();
-    }
+    if (interactive_world_ && !interactive)
+        withdraw_residency_demand();
     interactive_world_ = interactive;
     if (patch_source) {
         auto        rows = std::move(lod_source_->sections);

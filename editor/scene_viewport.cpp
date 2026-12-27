@@ -533,6 +533,15 @@ void SceneViewport::set_output(scene::SceneDocument const& document, assets::Ass
     dirty_ = true;
 }
 
+void SceneViewport::RenderView::set_pipeline_status(renderer::PipelinePreparation status) {
+    pipelines = status.state;
+    detail = status.detail;
+    // A failed view can still be composited, but it cannot spend a freed
+    // allocation until an input change or Retry wakes it again.
+    if (renderer && pipelines == renderer::PipelinePreparation::State::Failed)
+        renderer->withdraw_residency_demand();
+}
+
 ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, bool moving) {
     if (!renderer_ || failed_ || viewport.cx <= 0 || viewport.cy <= 0) {
         return {};
@@ -647,8 +656,7 @@ void SceneViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
         gpu.camera_moved();
     gpu.prepare(camera, frame);
     auto const status = gpu.poll_pipelines(camera, frame);
-    target->pipelines = status.state;
-    target->detail = status.detail;
+    target->set_pipeline_status(status);
     if (status.state != renderer::PipelinePreparation::State::Ready) {
         work.render = false;
         work.refresh_overlay = false;
