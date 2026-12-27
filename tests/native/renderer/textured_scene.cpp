@@ -1195,26 +1195,30 @@ TEST(RendererTexturedSceneGpu, StaleSparsePrefixRetiresExpandedMapping) {
     EXPECT_GT(view.material_mips().mapped_tiles, 0U);
 }
 
+static tajs::assets::Texture2DAsset roughness_ramp(std::uint8_t base) {
+    using namespace tajs;
+    constexpr unsigned        extent = 512;
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(extent * extent * 4);
+    for (unsigned y = 0; y < extent; ++y) {
+        for (unsigned x = 0; x < extent; ++x) {
+            bytes.insert(bytes.end(), {255, static_cast<std::uint8_t>(base + 8 * (x % 8)), 0, 255});
+        }
+    }
+    auto image =
+        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({extent, extent, std::move(bytes)})});
+    return {.image = std::move(image), .color_space = assets::TextureColorSpace::Linear};
+}
+
 static void check_roughness_replacement(bool constrain_backing) {
     using namespace tajs;
     using namespace renderer;
     using namespace assets;
     constexpr unsigned size = 257, center = size * size / 2;
     constexpr unsigned extent = 512;
-    auto const         texture = [](std::uint8_t base) {
-        std::vector<std::uint8_t> bytes;
-        bytes.reserve(extent * extent * 4);
-        for (unsigned y = 0; y < extent; ++y) {
-            for (unsigned x = 0; x < extent; ++x) {
-                bytes.insert(bytes.end(), {255, static_cast<std::uint8_t>(base + 8 * (x % 8)), 0, 255});
-            }
-        }
-        auto image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png({extent, extent, std::move(bytes)})});
-        return Texture2DAsset{.image = std::move(image), .color_space = TextureColorSpace::Linear};
-    };
 
     AssetDatabase assets;
-    auto const    original = texture(16), superseded = texture(80), edited = texture(160);
+    auto const    original = roughness_ramp(16), superseded = roughness_ramp(80), edited = roughness_ramp(160);
     auto const    texture_id = assets.create("Roughness", original);
     MaterialAsset paint{};
     paint.surface.roughness = 1.F;
@@ -1396,6 +1400,128 @@ static void check_roughness_replacement(bool constrain_backing) {
 TEST(RendererTexturedSceneGpu, ReplacedRoughnessRejectsPendingMipPublication) { check_roughness_replacement(false); }
 
 TEST(RendererTexturedSceneGpu, ReplacedRoughnessRetriesAfterBackingRetires) { check_roughness_replacement(true); }
+
+TEST(RendererTexturedSceneGpu, SharedPromotionSurvivesClosingUploaderAndRepeatedReplacement) {
+    using namespace tajs;
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    if (auto const budget = device.video_memory_budget();
+        budget && budget->budget_bytes && budget->budget_bytes - std::min(budget->budget_bytes, budget->usage_bytes) < (128ULL << 20)) {
+        GTEST_SKIP() << "Requires device headroom to isolate the streaming allocation limit";
+    }
+    auto               resources = std::make_shared<RenderResources>(device);
+    Renderer           left(device, test::shader_assets(), resources);
+    Renderer           right(device, test::shader_assets(), resources);
+    auto               preview = std::make_unique<Renderer>(device, test::shader_assets(), resources, RendererLifetime::SubmissionOwned);
+    constexpr unsigned size = 129, center = size * size / 2;
+    auto               world = test::world();
+    world.lights.front().properties.shadows = false;
+    auto& box = world.sections.emplace_back(test::section(1));
+    world.bounds = box.bounds = test::bounds(box);
+    box.material.roughness = 1.F;
+    auto& binding = box.material.metallic_roughness_texture;
+    binding.transform.offset = {1.5F / 512, 1.5F / 512};
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    constexpr std::array bases{16U, 80U, 160U};
+    auto const           revisions = std::array{roughness_ramp(16), roughness_ramp(80), roughness_ramp(160)};
+    binding.image = revisions.front().image;
+    auto& far_view = world.camera;
+    far_view.position = {0, 0, -6};
+    far_view.projection_kind = scene::CameraProjection::Orthographic;
+    far_view.orthographic_width_m = far_view.orthographic_height_m = size / 60.F;
+    auto near_view = far_view;
+    near_view.orthographic_width_m = near_view.orthographic_height_m = size / 800.F;
+    FrameOptions funded{.technique = Technique::Off,
+                        .ambient_occlusion = false,
+                        .material_mip_upload_kib = 2048U,
+                        .material_gpu_budget_mib = 4U,
+                        .capture_guides = true};
+    auto         tight = funded;
+    tight.material_gpu_budget_mib = 1U;
+    auto read = [&](Renderer& view, FrameOptions const& frame, std::size_t revision, bool full) {
+        view.draw(near_view, frame);
+        ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+        ASSERT_EQ(view.capture_source_hits().at(center).entity, 1U);
+        auto const& stats = view.material_mips();
+        EXPECT_EQ(stats.streamed, 1U);
+        EXPECT_EQ(stats.requested_mip, 0U);
+        EXPECT_EQ(stats.resident_mip, full ? 0U : 3U);
+        EXPECT_EQ(stats.pending, 0U);
+        // The same pixel samples texel 257 at full resolution (+8) and the
+        // mean of eight columns (+28) at mip 3. Allow half-float rounding.
+        auto const green = bases[revision] + (full ? 8U : 28U);
+        EXPECT_NEAR(view.capture_linear(Output::Normals).pixels.at(4 * center + 3), green / 255., .001);
+    };
+    auto const streaming = [&] { return device.gpu_memory_snapshot().streaming; };
+    for (auto* view : {&left, &right, preview.get()}) {
+        view->resize(size, size);
+        view->set_interactive_world(world, funded);
+        view->prepare(far_view, funded);
+        ASSERT_EQ(view->material_mips().resident_mip, 3U);
+    }
+    device.wait_idle();
+    auto const    cold = streaming();
+    std::uint64_t full_charge = 0;
+    test::run_with_gpu_held(device, [&] {
+        preview->prepare(near_view, funded);
+        ASSERT_EQ(preview->material_mips().pending, 1U);
+        auto const upload = device.last_submission();
+        full_charge = streaming().allocated_bytes;
+        ASSERT_GT(full_charge, cold.allocated_bytes);
+        left.prepare(near_view, funded);
+        right.prepare(near_view, tight);
+        EXPECT_EQ(left.material_mips().pending, 1U);
+        EXPECT_EQ(right.material_mips().resident_mip, 3U);
+        EXPECT_GT(right.material_mips().gpu_over_budget_bytes, 0U);
+        preview.reset();
+        EXPECT_EQ(streaming().allocated_bytes, full_charge);
+        EXPECT_EQ(device.last_submission(), upload);
+        EXPECT_FALSE(device.submission_complete(upload));
+    });
+    device.wait_idle();
+    // The tight view polls first. Left can fund the transferred level, so
+    // losing the original uploader must not discard the shared promotion.
+    read(right, tight, 0, true);
+    read(left, funded, 0, true);
+    ASSERT_EQ(streaming().allocated_bytes, full_charge);
+
+    device.set_streaming_allocation_limit(full_charge);
+    for (unsigned turn = 0; turn < 6; ++turn) {
+        SCOPED_TRACE(turn);
+        auto&      next = turn % 2 ? right : left;
+        auto&      previous = turn % 2 ? left : right;
+        auto const revision = (turn + 1U) % bases.size();
+        binding.image = revisions[revision].image;
+        auto const old_world = previous.world_revision();
+        next.set_interactive_world(world, funded);
+        read(next, funded, revision, false);
+        EXPECT_EQ(next.material_mips().gpu_admission_blocked, 1U);
+        EXPECT_EQ(previous.world_revision(), old_world);
+        read(previous, funded, turn % bases.size(), true);
+        ASSERT_EQ(streaming().allocated_bytes, full_charge);
+        ASSERT_EQ(previous.set_interactive_world(world, tight).texture_uploads, 0U);
+        device.wait_idle();
+        ASSERT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
+        next.prepare(near_view, funded);
+        ASSERT_EQ(next.material_mips().pending, 1U);
+        device.wait_idle();
+        if (turn % 2) {
+            read(next, funded, revision, true);
+            read(previous, tight, revision, true);
+        } else {
+            read(previous, tight, revision, true);
+            read(next, funded, revision, true);
+        }
+        EXPECT_EQ(streaming().allocated_bytes, full_charge);
+        EXPECT_EQ(streaming().peak_allocated_bytes, full_charge);
+    }
+    left.prepare(far_view, tight);
+    right.prepare(far_view, funded);
+    left.prepare(far_view, tight);
+    device.wait_idle();
+    EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
+    EXPECT_EQ(streaming().pending_retirement_bytes, 0U);
+}
 
 enum class RequiredMaterialAllocation { Destination, CopyStaging, DirectStaging };
 
