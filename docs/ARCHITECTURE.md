@@ -2007,7 +2007,9 @@ For a shared chain each attached view records its requested level and the
 detail its local budget admits. A view over its own target can report excess
 while a second view still funds the detail. Closing, hiding or failing a
 view withdraws its demand. A retained descriptor still protects its last
-image. Submitted copies keep their targets through completion. An unbound
+image. A reader that can fund the same initialized suffix can reuse it
+through a weak reference without a second allocation or upload. Submitted
+copies keep their targets through completion. An unbound
 promotion without another funder can retire without another view polling
 the stream. Device pressure can still evict shared detail. Per-view payload totals
 can include the same backing more than once and exclude allocator

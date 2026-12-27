@@ -1715,6 +1715,22 @@ TEST(RendererTexturedSceneGpu, SharedPromotionSurvivesClosingUploaderAndRepeated
     device.wait_idle();
     read(right, funded, 1, true);
     read(left, tight, 0, false);
+
+    // Right pauses with B fully bound. Left now needs that exact suffix.
+    // A second allocation cannot fit, and no new upload should be needed.
+    right.withdraw_residency_demand();
+    auto const retained = right.footprints().textures;
+    ASSERT_EQ(retained.size(), 1U);
+    ASSERT_TRUE(retained.front().stream);
+    ASSERT_EQ(retained.front().stream->resident, 0U);
+    ASSERT_EQ(streaming().allocated_bytes, full_charge);
+    auto const uploaded = left.material_mips().uploaded_bytes;
+    ASSERT_EQ(left.set_interactive_world(world, funded).texture_uploads, 0U);
+    read(left, funded, 1, true);
+    EXPECT_EQ(left.material_mips().gpu_admission_blocked, 0U);
+    EXPECT_EQ(left.material_mips().uploaded_bytes, uploaded);
+    EXPECT_EQ(streaming().allocated_bytes, full_charge);
+    left.prepare(far_view, funded);
     right.prepare(far_view, funded);
     device.wait_idle();
     EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);

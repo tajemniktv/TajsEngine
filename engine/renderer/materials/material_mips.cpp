@@ -521,8 +521,10 @@ void MaterialTextures::release_mip_demand(Publication const* replacement) {
         // A live reader can already be displaying a completed suffix
         // another view paid for. Let it renew or release that binding on
         // its own next prepare, without discarding it on the payer's exit.
-        if (requested == coarse)
+        if (requested == coarse && stream.resident != stream.coarse) {
+            stream.retained = stream.resident;
             stream.resident = stream.coarse;
+        }
     }
 }
 
@@ -576,17 +578,29 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
     stats.requested_mip = stats.merged_mip = stats.resident_mip = std::numeric_limits<unsigned>::max();
     stats.coarser_than_requested = 0;
     project_mip_demand(current_, stats, instances, meshes, camera, width, height);
+    auto const budget = device_.video_memory_budget();
+    auto const pressure = budget ? mip_pressure(budget->budget_bytes, budget->usage_bytes, stats.memory_pressure) : MipPressure::Normal;
+    stats.memory_pressure = pressure != MipPressure::Normal;
     for (auto const& [slot, view] : current_.streams) {
-        auto const& stream = *view.stream;
+        auto& stream = *view.stream;
+        // A newly funded reader can reuse an initialized suffix held by a
+        // paused view, even when there is no room for a second allocation.
+        // Only restore it within this reader's payload budget, before
+        // admitting a transfer or changing any descriptors.
+        if (!yield_detail && !gpu_trimming_ && pressure != MipPressure::Release && stream.resident == stream.coarse && !stream.pending &&
+            !stream.partial_bytes && view.demand->requested < stream.mip(*stream.coarse)) {
+            if (auto held = stream.retained.lock(); held && held->payload_bytes <= stats.gpu_budget_bytes - usage) {
+                usage += held->payload_bytes;
+                stream.resident = std::move(held);
+                stream.retained.reset();
+            }
+        }
         view.demand->admitted =
             yield_detail || gpu_trimming_ ? stream.mip(*stream.coarse) : std::max(view.demand->requested, scheduled_mip(stream));
     }
 
-    auto       candidate = current_.streams.end();
-    auto&      streams = current_.streams;
-    auto const budget = device_.video_memory_budget();
-    auto const pressure = budget ? mip_pressure(budget->budget_bytes, budget->usage_bytes, stats.memory_pressure) : MipPressure::Normal;
-    stats.memory_pressure = pressure != MipPressure::Normal;
+    auto  candidate = current_.streams.end();
+    auto& streams = current_.streams;
     stats.pressure_reduced = 0;
     // Prefer a small projected footprint across all sharing views. Retire
     // at most one promoted chain per update while the device is short.
