@@ -63,11 +63,17 @@ names alone. Report blocked renames and the dependency.
 
 ## Tests and delivery
 
-- For a change across systems, use [dependency checks](docs/DESIGN.md#dependency-checks).
-  Identify the contract, what may change and what must remain valid.
-  Exercise both. Check work separately from output when claiming reuse or
-  independence. See [surface exercises](docs/DESIGN.md#exercising-surface-contracts)
-  for geometry, materials and residency.
+- For a change [across systems](docs/DESIGN.md#working-across-systems),
+  trace the user operation to its readers. State
+  [what should change](docs/DESIGN.md#what-should-change) and what must
+  remain valid. Check a fixed input, then let the result drive
+  [the downstream workflow](docs/DEVELOPMENT.md#check-a-change-across-systems).
+  Check work separately from output when claiming reuse or independence.
+- An intentional approximation needs a suitable reference and explicit
+  limits for the intended use. Keep the claim open if either is missing.
+  A previous screenshot can miss the detail under study. Check
+  [combined effects](docs/DESIGN.md#expected-visual-differences) before
+  treating agreement at one stage as evidence for the whole.
 - Before writing a test, name the plausible break and observable outcome. Exercise
   the real entry point against an independent expectation. For working behavior,
   show the check rejects a known bad case or temporary fault. Remove injected

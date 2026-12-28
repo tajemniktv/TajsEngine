@@ -90,6 +90,20 @@ the affected editor interaction as well as the renderer.
 See `python tools/tajs.py test --help` for selection options and `python tools/tajs.py --help`
 for sanitizer, coverage and cleanup commands.
 
+### Check a change across systems
+
+Start with the [user operation](DESIGN.md#working-across-systems). Record
+the starting state and the action, the first answer that should differ,
+one that should remain valid and how to tell. For a change intended to
+preserve behavior, vary a real dependency as a control against stale reuse.
+
+Check the affected operation directly with prescribed inputs, then let its
+result drive the next steps through the ordinary host. Include a delayed
+or denied input where relevant. Check the first response, recovery, final
+state and what was actually used. For persistent edits include Undo or
+reopening. Keep results for the individual checks and the combined workflow
+distinct. Extend an existing Fixture when it exercises the same risk.
+
 ### Inspect a model or image import
 
 In an open project, select one source for import or reimport.
@@ -736,6 +750,8 @@ python tools/tajs.py test --list --filter 'PlacementSurvivesPageExpansionAndReor
 python tools/tajs.py test --list --filter 'SourceProjectionDistinguishesContactAndAmbiguity|SourceProjectionFollowsReaderAndSurfaceChanges'
 python tools/tajs.py test --list --filter 'LinearMipDemandUsesEachBindingAndProtectsSharedPins|SharedMipProgressUsesTheFundingView|SharedPromotionSurvivesClosingUploaderAndRepeatedReplacement'
 python tools/tajs.py test --list --filter 'CameraPagePressureRecoversExactSourceWhenItFits|MovingCameraConsumesBoundedFeedback'
+python tools/tajs.py test --list --filter 'RendererL4VisibilityGpu[.](OpaqueBlocker|MovingBlockerAndLight|TexturedMask|GrazingThinBlocker)'
+python tools/tajs.py test --list --filter 'GeometryQualitySweep|OffscreenCutoutShadowsDuringMipPromotion|MixedPageNeedsAnExactBlocker'
 ```
 
 The [geometry cases](../tests/native/renderer/geometry_comparison.cpp)
@@ -747,11 +763,28 @@ The [texture cases](../tests/native/renderer/textured_scene.cpp) exercise
 shared pins and transfer lifetimes. Extend the relevant sequence for a
 layered edit or a different order of view updates.
 
-Record the changed input, the fixed reader's expected answer, the work
-observed and any missing counters. A single final capture can miss an
-earlier rebuild. For scaling, use [interactive geometry demand](#interactive-geometry-demand)
-and compare matched poses with [motion regression limits](#motion-regression-limits).
-Keep diagnostic replays separate from timings.
+For [shadow detail](DESIGN.md#checking-shadow-detail), use the
+[known blockers and masks](../tests/native/renderer/l4_visibility.cpp).
+Check the effective light and provider. Use the [receiver probe](#capture-fixtures)
+to explain an endpoint. It cannot certify the whole route. A fixed hard
+map can reveal a change in its consumers even if it cannot resolve the
+feature under study.
+
+For [expected differences](DESIGN.md#expected-visual-differences), start
+with `GeometryQualitySweep`. It varies camera error and texture availability
+over unlit relief and seams. Inspect actual cuts and mips. Extend the route
+with the intended lighting, motion and history before drawing conclusions
+about final appearance. The [off-screen cutout](../tests/native/renderer/material_coverage.cpp)
+checks shadows during mip promotion. The [mixed page](../tests/native/renderer/shadow_segment.cpp)
+checks evidence for an exact blocker. Neither establishes streamed
+secondary shading.
+
+Record the changed input, expected answers, observed work and missing
+counters. A final capture can miss an earlier rebuild. Compare matched
+poses with [interactive geometry demand](#interactive-geometry-demand)
+and [motion regression limits](#motion-regression-limits). Check whether
+a diagnostic forced full residency or changed the provider. Keep such
+replays separate from the interaction being qualified and from timings.
 
 ### Interactive geometry demand
 
@@ -988,6 +1021,8 @@ frames each. Read `qualification` in `render.json`.
 The split control allocates 3 ms each to material evaluation and direct
 lighting. Inline shadow sampling is charged to lighting. The split and
 fused endpoints must agree within 0.2% scene-linear RGB relative RMSE.
+This limit tests two executions of the same workload. It sets no quality
+target for simplified geometry, streamed textures or shadow detail.
 The remaining allowance is enforced through the complete frame limit.
 No percentile is derived by adding other percentiles. The memory check
 compares both peak tracked allocations and sampled DXGI local usage with

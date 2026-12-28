@@ -1456,11 +1456,13 @@ TajsGeometry resolves every view through [GeometryDemand](../engine/renderer/geo
 The ordinary default is exact indexed geometry. A single unchanged source is
 implicit, avoiding a per-placement choice table. CPU whole-mesh and fixed-page
 comparisons, indexed clusters and the virtualized provider obey the same
-reader rules. Camera simplification preserves a separate exact source for
-active shadow and ray readers. A level-zero cluster reorder with complete
-face correspondence can serve all three readers in one row. A scene with
-no eligible static detail and no pending page cooks reuses its mesh selection across camera poses. Terrain
-selection and GPU visibility still evaluate the current view.
+reader rules. With projected camera LOD, active shadow and ray readers
+normally request the exact source. The [world-space path setting](#world-space-path-lod)
+and matched-cut control have different requirements. A level-zero cluster
+reorder with complete face correspondence can serve all three readers
+in one row. A scene with no eligible static detail and no pending page
+cooks reuses its mesh selection across camera poses. Terrain selection
+and GPU visibility still evaluate the current view.
 
 Every selected section retains its evaluated surface key (entity, foliage
 owner, primitive and source page) and its source mesh, including sections
@@ -1929,6 +1931,8 @@ one immutable GPU allocation and retire together.
 Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
+#### World-space path LOD
+
 World-space path LOD is an optional placement-level error budget in
 metres. A conservative transform norm scales each source simplification
 error. The selected triangles serve both primary and secondary path hits.
@@ -1943,6 +1947,8 @@ the world bounds and the projection's diagonal field of view. This covers
 any rotation at the current eye position plus the translation allowance.
 Offscreen placements stay available for secondary rays. Distance changes
 can still change the selected level and require new atlas membership.
+
+#### Camera selection and reuse
 
 Interactive CPU paging can keep exact source streams when the aligned
 vertex and index buffers of all unique eligible meshes fit the page
@@ -2059,11 +2065,19 @@ view layers. Retaining an exact source for a caster or ray alongside
 camera pages cannot add a second projected request or draw a second pane.
 
 Software primary hits, traced reflections, probe updates and path integration
-can shade surfaces outside the camera footprint. These views keep complete
-products even while waiting for the acceleration structure. Diagnostic
-outputs also keep complete products. The GPU panel and the capture's
-`material_mips` report show the publication policy and the first ray
-consumer blocking a streaming request, even if admission denies the output.
+can need shading inputs outside projected raster demand. In
+[`publication_for`](../engine/renderer/frame/frame_plan.cpp), a required
+ray stage classified by `ray_needs_full_material` as a shading reader
+disables mip streaming for the publication. These views keep complete
+products even while waiting for acceleration. Diagnostic outputs also
+keep complete products. This policy is separate from
+[geometry selection](../engine/renderer/geometry/geometry_demand.h).
+Changing path LOD alone does not enable
+[streamed shading at ray hits](DESIGN.md#streamed-ray-queries).
+
+The GPU panel and the capture's `material_mips` report show the publication
+policy and the first ray consumer blocking a streaming request, even if
+admission denies the output.
 The completed pass list identifies what actually executed. A streaming
 policy alone establishes neither a promotion nor a particular sampled level.
 
@@ -2425,7 +2439,9 @@ authoritative when availability changes.
 The evaluated snapshot supplies geometry, material slots, lights, media
 and environment to primary visibility, shadow queries, indirect lighting
 and path transport. Draw and acceleration structures may reorder primitives.
-Each hit must recover the same source instance row and vertex modulation.
+For the same evaluated hit, recover the matching source instance and
+vertex modulation through the [current row mapping](#surface-publication-limits).
+A different cut can change the hit and its interpolation.
 
 Rasterization supplies texture gradients directly. Visibility-buffer
 resolve reconstructs them from the triangle. Ray hits and deferred guide
@@ -2547,10 +2563,12 @@ screen-space resolve. The receiver position and normal come from the same
 homogeneous interpolation and explicit triangle derivatives as lighting.
 Native raster interpolation can round those values differently. A small
 change in projected position or bias can cross a shadow texel or depth
-threshold and flip a hard-shadow sample. Check scene-linear differences
-alongside exact coverage, triangle IDs and an unshadowed control when
-comparing historical results. Points and lines use a native
-depth-tested draw.
+threshold and flip a hard-shadow sample. For matching exact surfaces,
+check coverage and triangle IDs alongside scene-linear differences and an
+unshadowed control. For different cuts, inspect
+[changed coverage](DESIGN.md#expected-visual-differences) and
+[shadow detail](DESIGN.md#checking-shadow-detail) separately. Points
+and lines use a native depth-tested draw.
 Post-depth occlusion requires a consuming geometry pass, depth prediction
 or explicit measurement. With composable visibility-buffer shading and
 frustum culling, the occlusion switch requests previous-depth prediction.
