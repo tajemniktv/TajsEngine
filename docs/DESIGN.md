@@ -43,6 +43,7 @@ what works for a particular revision and workload.
 | Who owns time, poses, terrain, audio or behavior  | [Simulation and other domains](#simulation-and-other-domains)                                                                                                                                                                                                                                                                  |
 | Who decides what gets drawn                       | [Rendering](#rendering) · [TajsGeometry](#tajsgeometry) · [TajsMaterials](#tajsmaterials) · [Light transport](#light-transport)                                                                                                                                                                                                |
 | How lighting methods cooperate                    | [TajsLighting](#tajslighting) · [TajsShadows](#tajsshadows) · [TajsGI](#tajsgi) · [Reconstruction and presentation](#reconstruction-and-presentation)                                                                                                                                                                          |
+| How geometry and materials work together          | [Surface identity](#surface-identity-across-readers) · [Reader requirements](#one-surface-several-readers) · [Material inputs](#material-requirements-for-geometry) · [Agreement](#surface-agreement) · [Exercises](#exercising-surface-contracts)                                                                             |
 | What a change affects                             | [Settings](#settings-and-effective-behavior) · [Geometry execution](#geometry-execution) · [Invalidation](#what-changes-invalidate)                                                                                                                                                                                            |
 | How to judge a result                             | [Qualification](#qualification) · [Design checks](#design-checks)                                                                                                                                                                                                                                                              |
 | Which choices remain unsettled                    | [Open and deferred work](#open-and-deferred-work)                                                                                                                                                                                                                                                                              |
@@ -946,13 +947,21 @@ eviction order, fallback and retirement condition. An address or descriptor
 index is insufficient identity.
 
 Protect required coverage for admitted readers before allocating memory for
-optional detail. A view's local quality budget limits what that view requests.
-Lowering the budget or closing the view changes only that view's demand.
-For example, a distant view can request a coarser mip while a close view
-still needs the finer levels. The distant view cannot evict those levels.
-Under memory pressure, shared resource management decides which optional
-detail to release. Report the resulting loss of detail to affected readers.
-If required coverage no longer fits, report the unmet requirement.
+optional detail. A view's budget limits the optional detail it can fund.
+Keep its desired quality visible even when the budget falls short. It can
+use compatible detail funded by another view. Under pressure, shared resource
+management decides what to release and reports lost detail or unmet
+requirements.
+
+**Contract.** A view submits, changes or withdraws its own demand. For each
+shared product, streaming reconciles all admitted claims before starting
+or canceling a transfer. The producer rechecks them before publication.
+Closing the view that started a copy cannot cancel another reader's funded
+work. If the last claim goes away, discard obsolete results and
+[retire submitted work](#recording-submission-and-retirement) safely.
+A descriptor can protect an old version without requesting more detail.
+Remaining readers must make progress without waiting for a paused view
+to poll. Views need no common frame boundary.
 
 **Direction.** Assess a new reader against the peak during the transition.
 Try approved reductions in optional detail first. If a new Lab comparison
@@ -3225,6 +3234,37 @@ resident backing. World owns placement and time. Readers declare their extent,
 projection, tolerance, completeness and freshness requirements. Shared resource
 management arbitrates physical capacity across domains and views.
 
+### Surface identity across readers
+
+**Contract.** A hit must remain interpretable in the publication that
+produced it. Trace it through these relationships in either direction.
+
+| Question | What identifies the answer | What can vary independently |
+| --- | --- | --- |
+| What did the author define? | Native source and revision, element where known, material assignment | Cooking, cache eviction and allocation |
+| What did preparation produce? | Source dependencies and the rules used to build a hierarchy, acceleration input or texture product | Which placements share compatible products |
+| What exists here and now? | World, placement and section at the observed pose and time, with resolved bindings and deformation | Which reader observes it and at what detail |
+| What supplied this hit? | Reader, selected representation, primitive and coordinates in the matching publication | Ordering and storage in another reader or a later publication |
+
+For example, splitting a tree canopy into camera pages leaves one placed
+canopy. The camera can compact its draws while a ray still identifies the
+same off-screen leaf. A pick from the previous frame uses that frame's
+mapping before resolving the target in the current document. Reusing the
+row of a deleted tree cannot make the pick select its replacement.
+
+Share records when convenient. A consumer may use compact indices within
+a publication. Reordering or relocating another reader's records must
+preserve this reader's answer for fixed inputs. Preserve semantic order
+where it matters, including ordered layers and any declared tie rule.
+Protect prior mappings through their [last use](#recording-submission-and-retirement).
+
+**Direction.** Let each reader pack its work independently. For a fixed
+ray population with unchanged geometry, transforms, bindings and backing,
+raster compaction alone should require neither a ray topology rebuild nor
+reconstruction of material bindings. Account for address updates separately
+from changes to the evaluated surface. Table layout and indirection remain
+open. See [current limits](ARCHITECTURE.md#surface-publication-limits).
+
 ### Canonical geometry
 
 The **native mesh** is the editable geometric definition at a named source
@@ -3328,6 +3368,18 @@ those responsibilities intact.
 | Rasterization and visibility                                                            | GPU                                      | Hardware rasterization feeds shared visibility. Optional compute rasterization must match the visibility contract and justify its cost. |
 | Material evaluation and lighting                                                        | GPU                                      | Resolve the winning surface against the matching publication through TajsMaterials and the selected lighting providers.                 |
 
+**Direction.** In an ordinary interactive frame, the GPU decides which
+published regions to draw. It can emit different work for a camera and a
+light without a CPU round trip to enumerate the current cut. Distinguish
+three observations for each reader and region.
+
+1. **Desired** detail would meet the requested error even if absent.
+2. **Available** alternatives have valid, ready mappings and satisfy the
+   reader's mandatory inputs, including material coverage.
+3. **Selected** detail covers the region coherently now. Record any unmet
+   target and request missing inputs for a later publication. A selected
+   cluster can still lose visibility at a sample.
+
 A missing child must be identifiable without first drawing it. Keep enough
 reachable metadata to request it and enough resident coverage to finish the
 frame. Replace a region only when the replacement covers it coherently. Avoid
@@ -3341,32 +3393,48 @@ with another view's demand. Once the upload completes, publish the refinement
 only if its source and mapping are still valid. Turning away cancels the
 camera's need. It says nothing about the shadow reader's remaining demand.
 
-**Under pressure**, prefer exact source geometry when compatible backing is
-already retained or the complete replacement is safely affordable. Otherwise
-keep bounded proxy coverage and report unmet detail. If even required coverage
-cannot be supplied, report unavailability. An exact query must be able to
-decline a degraded result. Count exact recovery separately from a successful
-page cut. A ray acceleration structure alone does not establish reusable raster
-streams.
+**Under pressure**, compare the complete exact source with eligible cuts.
+Price incremental backing, transition peak, transfer and work capacity
+across the affected readers. A retained raster stream may cost no new
+backing but still cost more to draw. A ray acceleration structure alone
+does not establish reusable raster streams. Prefer the exact source for
+unmet detail when compatible backing is retained or the complete replacement
+is safely affordable. Count exact recovery separately from a successful
+page cut. Otherwise keep bounded proxy coverage and report unmet detail.
+If required coverage cannot be supplied, report unavailability. An exact
+query must be able to decline a degraded result.
+
+**Research.** Does pricing the exact source during initial selection avoid
+repeated work? Compare with
+[recovery after page admission](ARCHITECTURE.md#page-admission-and-recovery).
+Hold available inputs and limits fixed. Check the chosen coverage, work spent
+revisiting decisions, physical peak and time to usable detail. Neither a
+specific number of passes nor a CPU row limit defines geometric quality.
 
 ### One surface, several readers
 
-- Preserve placement, section, pose, material and known face correspondence
-  through reordering, clustering and compaction. Report a simplified face as
-  approximate. A displaced child can have an exact evaluated triangle without
-  a known original polygon. Never present its local index as proof of ancestry.
-- Camera, shadow, ray and GI readers can select different cuts. A camera turn
-  alone must leave fixed readers valid. Retain off-screen casters and indirect
-  contributors when required. Check receiver and blocker together. A coarse
-  receiver inside an exact caster can shadow itself despite matching identity.
-- Preserve authored topology and surface classes. Declare support for masks,
-  ordered layers, transmission, media boundaries, hair, points, lines,
-  deformation and procedural producers. A specialized representation has to
-  expose its coverage, validity and fallback to the same system.
-- Distinguish selecting a visible object, editing its source, intersecting an
-  evaluated surface and querying collision. Each operation names the surface
-  it promises. Picking an exact masked surface must honor its sampler and
-  cutoff at the agreed sample.
+Camera, shadow, ray and GI readers may select different cuts. A camera
+turn alone must leave fixed readers valid. Preserve placement, section,
+pose, material and known face correspondence through clustering and
+compaction. Report a simplified face as approximate. A displaced child
+can identify an exact evaluated triangle without identifying an original
+polygon. Preserve authored topology and declare supported surface classes.
+
+A reader names the observation, region, question, required inputs and
+acceptable error before choosing a representation. State what an unavailable
+input means for this answer. Apply the
+[surface class rules](#surface-support-by-reader) to each row, including
+specialized geometry and procedural producers.
+
+| Reader | Required agreement | When detail is missing |
+| --- | --- | --- |
+| Interactive camera | Visible cut, pose, coverage, reconstruction attributes and footprint | Draw a complete permitted substitute and request refinement. |
+| Shadow map or ray | Compatible receiver and eligible casters over the projection or segment, including off-screen masks and transmission | Use a qualified alternative or report the gap. A missing caster cannot prove a clear segment. |
+| Reflection or GI | Secondary region, accepted hits and the signals needed by the estimator, with a declared footprint policy | State the approximation or incomplete result. A camera rejection cannot exclude an indirect contributor. |
+| Path Reference | Frozen evaluated source, full required products and reference sampling rules | Wait or report unavailable. Keep interactive substitutions out of the reference. |
+| Visible pick | Winning object and layer from the presented sample | Resolve the retained publication or report that the sample expired. |
+| Face editing or painting | Valid ancestry for the named element or coordinates on the editing target, with the agreed sampler and cutoff for a masked pick | Refine or reject an ambiguous target before writing. |
+| Physics | Collision shapes and filters for the simulation step | Follow the [collision contract](#physics-and-collision) independently of render detail. |
 
 The [current GPU detail implementation](ARCHITECTURE.md#geometry) is an
 opt-in path. Production intent does not qualify today's defaults. CPU reference
@@ -3374,6 +3442,31 @@ selection and exact controls remain useful. Existing LOD selectors, dense
 instance optimizations and special fallbacks need a named purpose and evidence
 before consolidation or removal. Hierarchy topology, page encoding, proxy
 algorithm and compute raster thresholds remain open.
+
+### Surface agreement
+
+**Contract.** Evaluate the receiver and blocker together. A coarse camera
+triangle can sit inside its exact caster even when both identify the same
+section. Distinguish the position that won visibility, the point and frame
+used for shading and the endpoints used to test a connection. If any differ,
+identify the mapping, the quantities evaluated at each point and the error
+the reader allows. Moving only a shadow origin is a visibility approximation.
+It cannot establish an exact shading point for a reflection or a paint edit.
+
+Report correspondence independently of error. A hit can identify a source
+element exactly, map to a region, represent an aggregate such as a canopy,
+or lack a known mapping. A small positional bound alone proves no ancestry.
+A mapping to a face alone proves no bound on UV, silhouette or coverage
+error. Where the required relationship is ambiguous, refine, use a compatible
+representation or disclose the permitted fallback or incomplete answer.
+Matching section identity cannot justify dropping a blocker. A fold in
+the same section may cast a real shadow.
+
+**Research.** Compare compatible cuts, stored source mappings, selective
+refinement and [runtime projection](ARCHITECTURE.md#shadow-receiver-projection).
+Test each against known geometry before combining methods. Include failed
+searches, additional storage and genuine contact in the
+[comparison](#exercising-surface-contracts).
 
 ### Spatial queries and acceleration
 
@@ -3500,6 +3593,49 @@ A shared evaluation can be specialized by question. A shadow test can
 read the mask without evaluating every lobe. A reference can evaluate
 the full response independently against the same physical definitions.
 Report when a cheaper evaluation changes the answer.
+
+### Material requirements for geometry
+
+**Contract.** TajsMaterials derives requirements from each resolved signal
+use before geometry selection and texture admission. Follow the active
+inputs through layers and overrides. Carry meaning, channels, transfer,
+mapping, sampler, required attributes and evaluation stage together. The
+same rules apply to a base normal and a layer normal. Any difference in
+support needs an explicit reason. A field's address or an image's identity
+alone cannot tell a reader what the sample means.
+
+For example, consider three placements of one wall.
+
+- A constant material needs no UVs for its color.
+- A tiled normal map requires the chosen chart and tangent orientation.
+  A two-triangle proxy may preserve depth while reversing a mirrored seam.
+- A cutout needs coverage before accepting a hit. If its alpha shares an
+  image with color, preserve the stricter sampling requirement on compatible
+  shared data. Incompatible filtering can require distinct products.
+
+TajsGeometry checks these requirements against each product's guarantees.
+Protect relevant seams, material boundaries, pose and displacement bounds.
+Describe applicable error in position, silhouette, frame, mapping and
+coverage under the intended motion. A hard restriction can rule out a
+simplification without storing a metric for every attribute. Distinguish
+measured errors from guaranteed bounds.
+
+Share products across placements whose requirements they satisfy. A
+roughness-only override can reuse the hierarchy. A proxy that removes triangles
+proven transparent depends on the mask, sampling rules and cutoff. When any
+of those change, withdraw the affected optimization. Use compatible
+geometry while it rebuilds or report the gap. Keep unrelated placements
+and their products valid.
+
+**Check the whole path.** Start Play, then edit a leaf mask in the original
+Scene while a finer camera page and a mip for the old mask are in flight.
+Trace the new [signal requirements](#shared-material-contract) through
+camera and shadow acceptance, secondary hits and a visible pick. A page
+independent of the mask can still serve both Worlds. A proxy derived from
+the old mask can still serve Play but must pass a new compatibility check
+before use in Edit. The old mip can satisfy Play without overwriting the
+edit. Stop Play and check the remaining claims and final release. Repeat
+with a color-only edit to expose unnecessary coverage work.
 
 ### Definition and resolution
 
@@ -3848,6 +3984,15 @@ coverage, displacement or a measurement. Let the reader demand a minimum
 or decline the substitute. Merge compatible demand across views and keep
 needed detail when a distant reader closes.
 
+**Direction.** A selected cluster can supply projected extent and UV
+bounds for early demand. Sampling feedback can refine it. CPU prediction
+can cover first use and abrupt motion. A secondary hit supplies its own
+footprint or declares it unknown. Require complete products where necessary
+and identify the reader and signals that require them. Qualify narrower
+demand against off-screen hits before relaxing a conservative policy.
+The choice of chart metadata, ray footprint estimator and feedback
+granularity remains open.
+
 #### Residency
 
 A resident whole-mip view publishes a contiguous suffix `[b,L]` of a named
@@ -4161,6 +4306,11 @@ difference between a camera sample, a pick and a secondary hit.
 | Page or mip arrival                       | Resident bindings, actual selected surface, samples and affected history | Authored identity and unrelated readers           |
 | View, origin or camera cut                | Visibility, reprojection, temporal confidence and demand                 | Other views' cameras, histories and fixed readers |
 
+A change in draw order or address can require new indices and descriptors.
+Preserve the resolved signal uses and unaffected texture products. Conversely,
+a new sampler or UV transform can change coverage and demand even when the
+image bytes and resource address stay the same.
+
 A signal used for displacement or coverage carries those dependencies even if
 it also supplies shading. The name of a texture slot alone cannot determine
 the affected work.
@@ -4309,7 +4459,9 @@ that point? The direct lighting calculation uses that answer when evaluating
 the light. A shadow is a factor on the connection. Adding a separate darkening
 pass over already shadowed light would count the same occlusion twice.
 
-The receiver supplies its position, geometric orientation and surface identity.
+Apply [surface agreement](#surface-agreement) when receiver and caster
+representations differ. The receiver supplies its position, geometric
+orientation and surface identity.
 The light supplies the connection to test. TajsGeometry supplies eligible
 casters over the required region, including objects outside the camera view.
 TajsMaterials supplies coverage and the applicable transmission rules.
@@ -4575,6 +4727,28 @@ mistake are insufficient grounds for promotion.
   unmeasured, the conditions for adoption and the changes that invalidate
   the result. Keep run data and milestone history with the validation work.
 
+### Exercising surface contracts
+
+Use a small Fixture with independently known hits, mask samples and
+blockers. Vary one dependency at a time. Verify both the intended change
+and what must survive it. A correct image alone cannot establish that an
+unrelated reader stayed independent. A low work count alone can hide a
+missed update. Record the actual route, including fallback, across **all**
+publications and submissions in the observation.
+
+| Exercise | Check the answer | Check the work or falsify the claim |
+| --- | --- | --- |
+| Insert and remove camera pages before and between fixed ray records. Reorder them with a prior pick in flight. | Bracket a known off-screen triangle with short and long segments. Check placement, section, source hit and the old pick. Then move the triangle so the longer segment must miss. | With inputs fixed, distinguish remapping from rebuilding ray topology, regenerating bindings and uploading unchanged products. Replaying only a change at the end of the array misses this case. |
+| Change roughness on one of two layered placements. Then share a compatible image between color and a mask and reverse enumeration order. | Compare the response to a known parameter and check samples on both sides of the cutoff. Changing the cutoff must change acceptance where expected. | Separate parameter writes, binding preparation, coverage invalidation and physical uploads. The roughness edit alone leaves intersections and the other placement intact. |
+| Reverse view updates, pause a reader and close the uploader mid-transfer. Repeat with and without another funded claim. | The remaining reader retains valid coverage and can progress with sufficient capacity. An obsolete completion cannot replace newer data. | Compare peak backing, transfer bytes and retirement after the last use. Allow different intermediate descriptors and completion order. |
+| Move a reduced receiver through a buried region, real contact and overlapping layers. Include a blocker beyond a finite light. | Compare with exact geometry and independently known clear and blocked segments. Measure false shadows and leaks separately through motion. | Record attempted and failed projections, retries, extra storage and frame cost. Matching cuts isolate representation error but do not validate shared intersection code. |
+| Increase off-screen placements and hierarchy size at fixed visible work. Deny a child page, then restore capacity. | Check complete coverage, no double draws and eventual refinement under stable funded demand. Distinguish exact recovery from a page win. | Separate CPU selection and publication, GPU traversal and compaction, feedback, waits and transfer. Indirect draws alone do not demonstrate GPU selection. |
+
+Start with the [existing checks](DEVELOPMENT.md#check-surface-contracts) for the
+parts they exercise. Keep short failure cases distinct from algorithm
+comparisons and scaling runs. Missing evidence leaves the corresponding
+claim open.
+
 ### Workloads on the target PC
 
 Before a performance claim, pin a Scene or Fixture, route, resolution,
@@ -4599,7 +4773,9 @@ measurements and decisions with the runs.
 ## Design checks
 
 These examples join several contracts. They describe what a useful check
-would establish, without claiming the current engine passes it.
+would establish, without claiming the current engine passes it. For matched
+changes to geometry, materials and residency, see
+[Exercising surface contracts](#exercising-surface-contracts).
 
 | Exercise                                                                                                                  | What must be distinguishable                                                                                                                              |
 |---------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|

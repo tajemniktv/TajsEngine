@@ -724,6 +724,35 @@ Pass `--scale-scene` for the optional culling comparison. Use
 For performance comparisons use the same Release binary configuration, adapter,
 inputs and warmups, with graphics validation disabled.
 
+### Check surface contracts
+
+Start with the cases relevant to the change. These filters select existing
+controls for [surface exercises](DESIGN.md#exercising-surface-contracts).
+Use a Development build and the [test prerequisites](#test). Inspect the
+selection with `--list`, then omit it to run the selected group.
+
+```powershell
+python tools/tajs.py test --list --filter 'PlacementSurvivesPageExpansionAndReordering|ReliefCameraChangesPreserveFixedReaders'
+python tools/tajs.py test --list --filter 'SourceProjectionDistinguishesContactAndAmbiguity|SourceProjectionFollowsReaderAndSurfaceChanges'
+python tools/tajs.py test --list --filter 'LinearMipDemandUsesEachBindingAndProtectsSharedPins|SharedMipProgressUsesTheFundingView|SharedPromotionSurvivesClosingUploaderAndRepeatedReplacement'
+python tools/tajs.py test --list --filter 'CameraPagePressureRecoversExactSourceWhenItFits|MovingCameraConsumesBoundedFeedback'
+```
+
+The [geometry cases](../tests/native/renderer/geometry_comparison.cpp)
+separate placement tracking, fixed readers, exact recovery and feedback.
+Check whether the run actually shifted a live ray row. The
+[receiver probes](../tests/native/renderer/indirect_route.cpp) exercise
+the current correction. They do not compare alternative representations.
+The [texture cases](../tests/native/renderer/textured_scene.cpp) exercise
+shared pins and transfer lifetimes. Extend the relevant sequence for a
+layered edit or a different order of view updates.
+
+Record the changed input, the fixed reader's expected answer, the work
+observed and any missing counters. A single final capture can miss an
+earlier rebuild. For scaling, use [interactive geometry demand](#interactive-geometry-demand)
+and compare matched poses with [motion regression limits](#motion-regression-limits).
+Keep diagnostic replays separate from timings.
+
 ### Interactive geometry demand
 
 Run the controlled motion and pressure checks with

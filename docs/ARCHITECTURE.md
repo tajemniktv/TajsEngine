@@ -1524,6 +1524,8 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
+#### Page admission and recovery
+
 The fixed camera path reserves up to 4,096 CPU page rows in publication
 order. A source must fit every page times every placement before it can
 spend refinement bytes. Recovered sources free their rows. If others were
@@ -1581,6 +1583,8 @@ A missed check takes the ordinary admission path without waiting. The
 service drops spare backing under pressure or on source expiration
 during page selection. Disabling a single reader does not evict other readers. Path Reference never requests this backing.
 
+#### Surface publication limits
+
 Raster visibility stores a publication row and a triangle local to its
 draw mesh. For cross-publication comparisons, `capture_source_hits()`
 resolves the completed frame to the full entity and foliage owner IDs,
@@ -1624,14 +1628,20 @@ When the last ray reader leaves a view, publish an empty ray scene and
 retire the view's exclusive atlas and instance tree. A later reader can
 reuse mesh streams or a compatible atlas still held by another view.
 Restoring a released instance tree requires a build.
-One-to-one camera page replacements and threshold edits preserve live ray
-placements and emitter slots when the source stays pinned. Changes to row
-count or consumer roles require a new publication. Adding or removing a
-suffix of raster-only rows can reuse the TLAS when every active ray row
-keeps its physical index and source. A failed publication restores the
-previous row tables along with any changed tree nodes.
-Source residency costs memory even when all camera pages are rejected,
-and instance row changes can still update the TLAS.
+
+[GeometryRecords](../engine/renderer/geometry/geometry_records.h) tracks
+placements and sections across publications. One-to-one camera page
+replacements and threshold edits preserve live ray placements and emitter
+slots when the source stays pinned. Changes to row count or consumer roles
+require a new publication. Failure restores the previous rows and tree nodes.
+
+[RenderScene::ray_placements](../engine/renderer/geometry/render_scene.cpp)
+reserves empty entries for raster-only rows because [TLAS leaves](../engine/renderer/transport/ray_acceleration.cpp)
+address physical rows. A raster-only suffix can resize without moving a
+ray entry. Inserting a row before a live entry can defeat reuse even if
+the ray geometry stayed fixed. This limits [independent packing](DESIGN.md#surface-identity-across-readers).
+Source residency costs memory even when all camera pages are rejected.
+
 Independent cuts can cause false self-shadowing when a coarse receiver
 lies inside its exact caster. Matching logical identity alone does not
 guarantee agreement at the surface. The opt-in geometry trace records
@@ -1846,6 +1856,8 @@ triangles when the three edges and vertex normals agree on local convex
 curvature. This estimates a smooth surface and cannot establish exact
 source correspondence.
 
+#### Shadow receiver projection
+
 A simplified receiver with a linked triangle source in a prepared ray
 scene can [locate that surface](../engine/renderer/shadows/receiver-projection.slang)
 along the camera ray, one pixel's world width to each side. Only a unique,
@@ -1860,9 +1872,13 @@ and recompute the finite segment or map projection, including the cube
 face. The retry tests all casters, including the receiver's own section.
 Ambiguous layers, missing sources, unsupported connections and uncovered
 or deferred map retries retain the original result. Camera depth, material
-evaluation and the requested cut stay unchanged. A
+evaluation and the requested cut stay unchanged. The correction supplies
+no general [surface correspondence](DESIGN.md#surface-agreement) for
+shading, picking or painting. A
 [receiver capture](../tests/native/renderer/indirect_route.cpp) records
 the original point, projection status and any applied correction.
+
+#### Geometry work and capacity
 
 Command overflow uses the finest resident cut. The CPU
 triangle estimate counts that cut, while GPU counts describe selection.
@@ -1883,7 +1899,10 @@ surfaces also retain source triangles and stay out of placement regrouping.
 GPU geometry groups repeated opaque and cutout placements in first-seen
 mesh order before publication. Fixed camera geometry keeps source order.
 The first submission at an exactly equal depth can therefore win a
-different surface identity after grouping. When placement counts exceed 4,096 but unique
+different surface identity after grouping. Check coincident surfaces
+separately from [fixed reader reuse](DESIGN.md#exercising-surface-contracts).
+
+When placement counts exceed 4,096 but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. The camera chooses a range per placement at
 draw time. Mapped shadows and rays use the original mesh, even for these
@@ -1960,6 +1979,17 @@ Exact page and cluster permutations map hits back to section-local source
 triangles. Recovering a source face requires the matching native mesh.
 Simplified pages can leave exact queries incomplete. Path Reference uses
 the original geometry.
+
+#### Material bindings and mip demand
+
+[MaterialTextures](../engine/renderer/materials/material_textures.cpp)
+visits base and layer bindings, but `mip_pin` recognizes specific material
+fields by address. A layer normal can therefore take the generic pin even
+when a base normal could stream. When a refreshed row has a masked layer,
+`same_bindings` declines the shortcut. That can trigger preparation for
+the publication while cached GPU textures remain reusable. Compare
+[binding requirements](DESIGN.md#material-requirements-for-geometry)
+separately from upload counts.
 
 Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
 Views merge projected footprint requests for compressed and uncompressed sRGB opaque
@@ -2046,12 +2076,21 @@ and other unsupported bindings. The result is independent of traversal
 order. A complete coarse tail needs no promotion. The per-frame counts
 charge each pinned product once, even when several materials reference it.
 
+The [device residency manager](#device-residency) already arbitrates
+physical allocation. Shared mip scheduling still runs through each view's
+[`update_mips` and `release_mip_demand`](../engine/renderer/materials/material_mips.cpp).
+These paths inspect peer claims and can abandon a promotion or demote the
+shared stream. Check [stream ownership](DESIGN.md#resources-and-caches)
+separately from device admission and per-view descriptor updates.
+
 The frame's finest requested, merged, admitted and resident mips can refer
 to different products. Count products below the view's requested detail
 separately. Admission records the view's own claim, including unfinished
 transfers. A peer can fund a finer level. The endpoint inventory reads
 each view's descriptor, which can still expose an older suffix until
 that view prepares again.
+
+#### Draw ranges and culling
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. When a visibility block selects
