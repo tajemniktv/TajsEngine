@@ -659,7 +659,7 @@ void FrustumCulling::draw(ID3D12GraphicsCommandList& list, CullingBatch const& b
     auto*      arguments = shadow ? shadow_arguments_.Get() : draw_arguments_.Get();
     bool const identity = !shadow && recorded_identity_;
     submissions.indirect += batch.block_count;
-    submissions.candidates += batch.submission_span * batch.count * batch.command_count;
+    submissions.candidates += std::uint64_t{batch.submission_span} * batch.count * batch.command_count;
     submissions.batches += batch.submission_span;
     auto const base = std::uint64_t{view} * layout_.view_bytes;
     for (unsigned i = batch.first_block; i < batch.first_block + batch.block_count; ++i) {
