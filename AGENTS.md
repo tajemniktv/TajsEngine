@@ -1,15 +1,13 @@
 # Working on TajsEngine
 
 TajsEngine is a private, personal engine under active development.
-Prioritize authoring, experimentation and reliable evidence.
 
 ## Intent and vocabulary
 
 Read the relevant [Design](docs/DESIGN.md) contracts and [vocabulary](docs/DESIGN.md#vocabulary)
-first. Check actual behavior in code and tests. Report gaps. A direction, research
-hypothesis or current default does not settle an open choice. Surface consequential
-decisions before committing to them. Change a guarantee only by explicit decision.
-Edit Design only when requested or required to record an agreed change.
+first. Surface consequential decisions before committing to them.
+Change a guarantee only by explicit decision.
+DESIGN.md serves as an explicit design direction and architectural goal.
 
 Use **Design vocabulary** even when existing code differs. Apply
 [Conventions](docs/CONVENTIONS.md) for identifier style. When changing a concept
@@ -18,11 +16,6 @@ APIs, files, flags, UI, diagnostics, tests and docs. Update owned consumers
 together. For example, use Scene for an authored hierarchy and World for live
 state. Preserve a required spelling at a fixed interface boundary. Leave unrelated
 names alone. Report blocked renames and the dependency.
-
-For foundation work, trace the open failure to its guarantee. Check the owning
-issue, later commits and focused tests. Treat repeated observations as confirmation.
-State what remains unresolved and advance the next concrete check before proposing
-another audit.
 
 ## Implementations and research
 
