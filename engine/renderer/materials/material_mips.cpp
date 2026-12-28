@@ -353,10 +353,12 @@ unsigned scheduled_mip(MaterialMipStream const& stream) {
 // A paused descriptor may outlive several trips to the coarse level.
 // Only a completed suffix can be rediscovered by another funded reader.
 void demote_to_coarse(MaterialMipStream& stream) {
-    if (stream.resident == stream.coarse)
+    if (stream.resident == stream.coarse) {
         return;
-    if (!stream.pending && !stream.partial_bytes)
+    }
+    if (!stream.pending && !stream.partial_bytes) {
         stream.retained = stream.resident;
+    }
     stream.resident = stream.coarse;
 }
 
@@ -369,8 +371,9 @@ void abandon_promotion(MaterialMipStream& stream, bool preserve_backing, Materia
          stream.pending->texture.mapped_tiles > resident.mapped_tiles)) {
         // A peer still funding this sparse suffix needs the cursor for its
         // already mapped prefix. Only the resource can retire those tiles.
-        if (preserve_backing)
+        if (preserve_backing) {
             return;
+        }
         stream.resident = stream.coarse;
     }
     stream.partial = {};
@@ -544,8 +547,9 @@ void MaterialTextures::release_mip_demand(Publication const* replacement) {
     for (auto const& [slot, view] : current_.streams) {
         if (replacement) {
             auto const next = replacement->streams.find(slot);
-            if (next != replacement->streams.end() && next->second.demand == view.demand)
+            if (next != replacement->streams.end() && next->second.demand == view.demand) {
                 continue;
+            }
         }
         auto&      stream = *view.stream;
         auto const coarse = stream.mip(*stream.coarse);
@@ -553,16 +557,18 @@ void MaterialTextures::release_mip_demand(Publication const* replacement) {
         // Keeping an inactive claim can also retain an unbound promotion
         // observed by another reader, even after that reader leaves.
         *view.demand = {coarse, coarse};
-        if (stream.reload.valid() && stream.reload_reader.lock() == view.demand)
+        if (stream.reload.valid() && stream.reload_reader.lock() == view.demand) {
             stream.reload = {};
-        auto const [requested, funding] = merge_demand(stream, *view.demand);
-        if ((stream.pending || stream.partial_bytes) && funding > scheduled_mip(stream))
+        }
+        auto const funding = merge_demand(stream, *view.demand).peer_admitted;
+        if ((stream.pending || stream.partial_bytes) && funding > scheduled_mip(stream)) {
             abandon_promotion(stream, funding < coarse, mip_stats_);
-        // A live reader can already be displaying a completed suffix
-        // another view paid for. Let it renew or release that binding on
-        // its own next prepare, without discarding it on the payer's exit.
-        if (requested == coarse)
+        }
+        // Unfunded requests cannot hold unbound backing after the payer
+        // leaves. A still-bound suffix can be rediscovered by a funded view.
+        if (funding == coarse) {
             demote_to_coarse(stream);
+        }
     }
 }
 
@@ -693,8 +699,9 @@ bool MaterialTextures::update_mips(std::span<SceneInstance const> instances, Ren
         // transfer was abandoned. Its attached tiles drain with that resource.
         auto const preserve_peer_backing = yield_detail && peer_funds_detail;
         auto const cancel_partial = unfunded || (!yield_detail && (merged >= stream.mip(*stream.resident) || stats.memory_pressure));
-        if (stream.partial_bytes && cancel_partial)
+        if (stream.partial_bytes && cancel_partial) {
             abandon_promotion(stream, preserve_peer_backing, stats);
+        }
         auto const& levels = stream.product.mips;
         stats.requested_bytes += stream.coarse->payload_bytes + levels[coarse].offset - levels[view.demand->requested].offset;
         stats.shared += stream.demands.size() > 1U;

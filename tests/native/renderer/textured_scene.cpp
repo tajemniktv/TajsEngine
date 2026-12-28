@@ -1801,6 +1801,40 @@ TEST(RendererTexturedSceneGpu, SharedPromotionSurvivesClosingUploaderAndRepeated
     right.prepare(far_view, funded);
     device.wait_idle();
     EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
+
+    // This time left requests B while the upload is pending, but its
+    // budget only covers the tail. Only right ever binds the promotion.
+    test::run_with_gpu_held(device, [&] {
+        right.prepare(near_view, funded);
+        ASSERT_EQ(right.material_mips().pending, 1U);
+        auto const upload = device.last_submission();
+        left.prepare(near_view, tight);
+        EXPECT_EQ(left.material_mips().pending, 1U);
+        EXPECT_GT(left.material_mips().gpu_over_budget_bytes, 0U);
+        EXPECT_FALSE(device.submission_complete(upload));
+    });
+    device.wait_idle();
+    read(right, funded, 1, true);
+    ASSERT_EQ(streaming().allocated_bytes, full_charge);
+    auto const unfunded = left.footprints().textures;
+    ASSERT_EQ(unfunded.size(), 1U);
+    ASSERT_TRUE(unfunded.front().stream);
+    EXPECT_EQ(unfunded.front().stream->requested, 0U);
+    EXPECT_EQ(unfunded.front().stream->admitted, 3U);
+    EXPECT_EQ(unfunded.front().stream->resident, 3U);
+
+    // An unfunded request cannot keep the unbound suffix alive. C needs
+    // the same capacity before left has another chance to prepare.
+    binding.image = revisions[2].image;
+    right.set_interactive_world(world, funded);
+    device.wait_idle();
+    EXPECT_EQ(streaming().allocated_bytes, cold.allocated_bytes);
+    right.prepare(near_view, funded);
+    EXPECT_EQ(right.material_mips().gpu_admission_blocked, 0U);
+    ASSERT_EQ(right.material_mips().pending, 1U);
+    device.wait_idle();
+    read(right, funded, 2, true);
+    read(left, tight, 1, false);
 }
 
 enum class RequiredMaterialAllocation { Destination, CopyStaging, DirectStaging };
