@@ -298,8 +298,9 @@ struct FramePlan {
         if (pass(Stage::Occlusion).required && effective.ray_ambient_occlusion)
             return Stage::Occlusion;
         if (pass(Stage::Visibility).required && traces_shadows(effective.technique) && effective.visibility_buffer() &&
-            !effective.shadow_receiver)
+            !effective.shadow_receiver) {
             return Stage::Visibility;
+        }
         return Stage::Count;
     }
     [[nodiscard]] bool has_camera_depth() const { return executes(Stage::DepthPrepass) || executes(Stage::Surface); }

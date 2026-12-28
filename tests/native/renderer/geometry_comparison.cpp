@@ -499,12 +499,14 @@ TEST(RendererGeometryComparisonGpu, FullDetailClusterIsolation) {
     source.set_capture_world(world, {&direct, 1});
     clustered.set_capture_world(world, {&clusters, 1});
     auto const truth = capture_geometry_truth(source, world.camera, direct);
-    for (unsigned id : {1U, 2U, 4U})
+    for (unsigned id : {1U, 2U, 4U}) {
         ASSERT_GT(std::ranges::count(truth.hits, id, &Renderer::SourceHit::entity), 100);
+    }
     ASSERT_EQ(std::ranges::count(truth.hits, 3U, &Renderer::SourceHit::entity), 0);
     for (bool wave : {false, true}) {
-        if (wave && !device.capabilities().wave_operations)
+        if (wave && !device.capabilities().wave_operations) {
             continue;
+        }
         clusters.wave_culling = wave;
         check_geometry_truth(truth, capture_geometry_truth(clustered, world.camera, clusters));
         auto const completed = clustered.latest_completed_frame();
@@ -5110,8 +5112,9 @@ TEST(RendererGeometryComparisonGpu, RepeatedOpaqueMeshesShareCommandsAndPreserve
         test::set_scale(row, {.0625F, .0625F, .0625F});
         test::set_translation(row, {(float(i % 8) - 3.5F) * 1.5F, 3.F - 2.F * float(i / 8), 0});
         row.bounds = test::bounds(row);
-        if (!i)
+        if (!i) {
             draw_pair();
+        }
     }
     auto caster = world.sections.front();
     caster.id = 33;

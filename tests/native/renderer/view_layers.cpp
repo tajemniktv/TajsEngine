@@ -481,8 +481,9 @@ TEST(RendererViewLayersGpu, BlendedShadowRaysDuringMipPromotion) {
         ASSERT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
         ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
         for (auto stage : {Stage::Visibility, Stage::ViewLayers}) {
-            if (stage == Stage::ViewLayers && !pane_visible)
+            if (stage == Stage::ViewLayers && !pane_visible) {
                 continue;
+            }
             ASSERT_TRUE(plan.executes(stage));
             ASSERT_TRUE(includes(plan.pass(stage).reads, FrameProduct::RayScene));
         }

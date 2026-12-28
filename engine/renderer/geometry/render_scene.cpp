@@ -533,10 +533,12 @@ void RenderScene::TransportCounts::apply(SceneInstance const& row, int delta) {
     bool const  layer = view_layer(row);
     if (layer) {
         bool const refracts = !m.alpha_blend || refractive(row);
-        if (row.readers.camera && !m.alpha_blend)
+        if (row.readers.camera && !m.alpha_blend) {
             refractive_layers += delta;
-        if (row.readers.camera && m.alpha_blend && refracts)
+        }
+        if (row.readers.camera && m.alpha_blend && refracts) {
             blended_refractive_layers += delta;
+        }
         if (refracts && m.interface_ior > 0.F && !m.null_interface)
             explicit_optical_interfaces += delta;
     }
@@ -1988,8 +1990,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             auto const& instance = sections[row];
             if (instance.mesh_page)
                 next_ranges.try_emplace(instance.mesh.get());
-            if (layer_flags_changed && instance.readers.camera && view_layer(instance))
+            if (layer_flags_changed && instance.readers.camera && view_layer(instance)) {
                 view_layers.push_back(row);
+            }
         }
     }
     if (!reuse && !pending_textures)

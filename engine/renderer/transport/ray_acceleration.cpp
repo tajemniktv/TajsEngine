@@ -788,8 +788,9 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
                 for (std::size_t index = 0U; index < inputs.size(); ++index) {
                     if (inputs[index].blas) {
                         auto const root = atlas(inputs[index])->root(*inputs[index].blas);
-                        if (transaction && !resized && root != instances_[index].blas_root)
+                        if (transaction && !resized && root != instances_[index].blas_root) {
                             transaction->roots_.emplace_back(index, instances_[index].blas_root);
+                        }
                         instances_[index].blas_root = root;
                     }
                 }

@@ -1090,9 +1090,10 @@ void gpu_rows(Readouts& rows, DiagnosticsView const& state) {
                 std::format(L"{} requested · {} admitted · {} resident", mips.requested_mip, mips.admitted_mip, mips.resident_mip));
             row(rows, L"Below requested detail", std::format(L"{} of {} textures", mips.coarser_than_requested, mips.streamed));
         }
-        if (mips.chart_cache_hits || mips.chart_builds)
+        if (mips.chart_cache_hits || mips.chart_builds) {
             row(rows, L"Texture UV charts",
                 std::format(L"{} reused · {} meshes built · {:.2f} ms CPU", mips.chart_cache_hits, mips.chart_builds, mips.chart_build_ms));
+        }
         if (mips.gpu_admission_blocked)
             row(rows, L"Texture backing", L"GPU allocation denied for finer detail", true);
         row(rows, L"Texture demand",

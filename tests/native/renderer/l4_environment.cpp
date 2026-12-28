@@ -332,8 +332,9 @@ TEST_F(RendererL4EnvironmentGpu, RayOcclusionSeparatesCutoutFromOpaqueMip) {
         constexpr std::array<double, 4> green{72., 68., 76., 92.};
         EXPECT_NEAR(viewer.capture_linear(Output::Normals).pixels.at(center * 4 + 3), green.at(mip) / 255, .001);
         RGB expected{};
-        for (unsigned k = 0; k < 3; ++k)
+        for (unsigned k = 0; k < 3; ++k) {
             expected[k] = source[k] * albedo[k] * openness;
+        }
         check(lighting, expected);
     };
     constexpr unsigned blocked = 1U << 7, all = 0xfffU;
@@ -457,8 +458,9 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
                 // separately from the current base-level sampling contract.
                 for (unsigned k = 0; k < 3; ++k) {
                     double const residual = image.pixels.at(4 * pixel + k) - (footprint == 1 ? base[k] : .5);
-                    if (phase < 4)
+                    if (phase < 4) {
                         error += residual * residual;
+                    }
                     if (phase) {
                         double const delta = residual - previous[x][k];
                         motion += delta * delta;
@@ -507,8 +509,9 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedPaintPinsAndReleasesUnseenDetail) {
             for (unsigned pixel = 0; pixel < sums.size(); ++pixel) {
                 unsigned const offset = (center - 1 + pixel) * 4;
                 ASSERT_GT(image.pixels.at(offset + 3), 0.F);
-                for (unsigned k = 0; k < 3; ++k)
+                for (unsigned k = 0; k < 3; ++k) {
                     sums[pixel][k] += image.pixels.at(offset + k) / 8.;
+                }
             }
         }
         for (unsigned k = 0; k < 3; ++k) {

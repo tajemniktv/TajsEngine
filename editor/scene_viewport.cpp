@@ -177,8 +177,9 @@ bool SceneViewport::translate_gesture(scene::SceneDocument const& document, asse
     // Later samples only touch the translated primitive. Composition, children
     // and animations can change other rows and require normal extraction.
     if (!entity || publication_pending_ || failed() || live() || drag_revision_ || !frame_.gpu_geometry ||
-        renderer::frame_needs_ray_scene(frame_) || world_.cell_source || world_.particle_batch || world_.camera_entity)
+        renderer::frame_needs_ray_scene(frame_) || world_.cell_source || world_.particle_batch || world_.camera_entity) {
         return false;
+    }
     if (!translating_) {
         if (world_.animation_layout || world_.sections.size() < 2)
             return false;
@@ -426,8 +427,9 @@ void SceneViewport::toggle_simulation(scene::SceneDocument const& document, asse
         simulation_.reset();
         invalidate_publication();
     } else {
-        if (play_ || !renderer_ || failed() || drag_revision_ || publication_pending_)
+        if (play_ || !renderer_ || failed() || drag_revision_ || publication_pending_) {
             throw std::runtime_error("Wait for the Scene to finish loading or editing.");
+        }
         auto visible = viewport_scene(document, view.hidden, 0);
         auto simulation = std::make_shared<SceneSimulation>(visible.document(document), database, extraction, view.document->primary());
         simulation->session_.set_preview_camera(view.camera);
@@ -538,16 +540,18 @@ void SceneViewport::RenderView::set_pipeline_status(renderer::PipelinePreparatio
     detail = status.detail;
     // A failed view can still be composited, but it cannot spend a freed
     // allocation until an input change or Retry wakes it again.
-    if (renderer && pipelines == renderer::PipelinePreparation::State::Failed)
+    if (renderer && pipelines == renderer::PipelinePreparation::State::Failed) {
         renderer->withdraw_residency_demand();
+    }
 }
 
 ViewportWork SceneViewport::plan(graphics::Device const& device, SIZE viewport, bool moving) {
     // Extraction can fail on the UI thread during recording. Wait for
     // planning between batches before touching the retained renderer.
     if (failure_ == PublicationFailure::PendingWithdrawal) {
-        if (renderer_ && renderer_->renderer)
+        if (renderer_ && renderer_->renderer) {
             renderer_->renderer->withdraw_residency_demand();
+        }
         failure_ = PublicationFailure::Withdrawn;
     }
     if (!renderer_ || failed() || viewport.cx <= 0 || viewport.cy <= 0) {

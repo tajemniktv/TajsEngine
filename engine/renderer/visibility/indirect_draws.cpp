@@ -291,8 +291,9 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
                 unsigned const offset = draw.StartInstanceLocation - ranges.front().source_first;
                 if (offset >= ranges.size() || offset < next || draw.InstanceCount != 1 ||
                     draw.StartIndexLocation != ranges[offset].index_base || draw.BaseVertexLocation != ranges[offset].vertex_base ||
-                    draw.IndexCountPerInstance != ranges[offset].index_count)
+                    draw.IndexCountPerInstance != ranges[offset].index_count) {
                     throw std::runtime_error("Invalid compacted mesh draw.");
+                }
                 result[block.first_command + offset] = 1;
                 if (!visible_rows.empty())
                     visible_rows[ranges[offset].first] = 1;
@@ -301,8 +302,9 @@ std::vector<unsigned> IndirectDrawLayout::counts(std::span<std::byte const> data
             }
             bool const pair = block.command_count == 2 && ranges.front().parent == block.first_command + 1 && ranges.back().parent == ~0U;
             auto const local = draw.StartIndexLocation - ranges.front().index_base;
-            if (primitive_base && read<unsigned>(data, address) != local / 3U)
+            if (primitive_base && read<unsigned>(data, address) != local / 3U) {
                 throw std::runtime_error("Indirect visibility draw lost its first primitive.");
+            }
             auto const start = std::ranges::lower_bound(ranges, local, {}, &CullingCommand::first_index);
             if (start == ranges.end() || local != start->first_index || draw.BaseVertexLocation != start->vertex_base ||
                 draw.StartInstanceLocation < start->source_first || !draw.InstanceCount || !draw.IndexCountPerInstance ||

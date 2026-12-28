@@ -22,8 +22,9 @@ void focus(SceneViewport view) {
     auto       window = view.host.window.handle();
     auto const active = [&] { return platform::Window::presentable_foreground() == window && GetActiveWindow() == window; };
     SetForegroundWindow(window);
-    if (active())
+    if (active()) {
         return;
+    }
     RECT  bounds{};
     POINT previous{};
     require(GetWindowRect(window, &bounds) && GetCursorPos(&previous), "Cannot locate viewport");
@@ -45,10 +46,12 @@ void focus(SceneViewport view) {
             break;
         auto const foreground = platform::Window::presentable_foreground();
         if (foreground && GetWindowThreadProcessId(foreground, nullptr) == GetCurrentThreadId()) {
-            if (foreground != window)
+            if (foreground != window) {
                 SetForegroundWindow(window);
-            if (active())
+            }
+            if (active()) {
                 break;
+            }
         }
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
     }
@@ -107,8 +110,9 @@ renderer::FrameOptions grid_frame() {
 }
 
 TEST(EditorResidencyDesktop, MinimizedReaderReleasesDetailAndRestoresItsCamera) {
-    if (test::execute_in_fresh_process())
+    if (test::execute_in_fresh_process()) {
         return;
+    }
     auto const world = streaming_grid(3.F);
     auto       close = world;
     close.camera.orthographic_width_m = close.camera.orthographic_height_m = 1;

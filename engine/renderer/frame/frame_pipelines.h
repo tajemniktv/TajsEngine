@@ -187,8 +187,9 @@ private:
                             : self.primary_visibility_[frame.technique == Technique::RayTraced ? walk_index(frame) : 0U];
         if (receiver)
             return self.receiver_ray_visibility_;
-        if (counters)
+        if (counters) {
             return projected ? self.projected_ray_visibility_counters_ : self.ray_visibility_counters_;
+        }
         return (projected ? self.projected_ray_visibility_ : self.ray_visibility_)[walk_index(frame)];
     }
     [[nodiscard]] Pipeline& lighting_pipeline(FramePlan const& plan, unsigned mask);

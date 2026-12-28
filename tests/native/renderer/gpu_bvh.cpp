@@ -705,11 +705,13 @@ TEST(RendererGpuBvhCpu, CameraPageSlotsPreserveRayLeaves) {
             ASSERT_EQ(acceleration->instances().size(), count);
             EXPECT_EQ(acceleration->tlas_nodes().data(), nodes);
             EXPECT_FALSE(acceleration->has_blas(1U));
-            for (auto row = 3U; row < count; ++row)
+            for (auto row = 3U; row < count; ++row) {
                 EXPECT_FALSE(acceleration->has_blas(row));
+            }
             check_hit(4.F, 2U, 1U);
-            if (commit)
+            if (commit) {
                 transaction.commit();
+            }
         }
         EXPECT_EQ(acceleration->instances().size(), count);
     }

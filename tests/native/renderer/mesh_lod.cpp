@@ -1631,8 +1631,9 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
     auto compete = [&](std::size_t first, std::size_t second, bool shadows = false) {
         world.sections.assign(first, row);
         world.sections.insert(world.sections.end(), second, closer);
-        for (std::size_t i = 0; i < world.sections.size(); ++i)
+        for (std::size_t i = 0; i < world.sections.size(); ++i) {
             world.sections[i].id = i + 1;
+        }
         MeshLodCache fresh(&resources); // No retained priority from a preceding selection.
         return fresh.select(world, world.camera, 640, 480, frame, {}, 0.F, false, {.shadow_maps = shadows});
     };
@@ -1683,11 +1684,13 @@ TEST(RendererMeshLodGpu, SharedPageRangesAndAdmission) {
         EXPECT_EQ(pages.resident, 1U);
         EXPECT_EQ(pages.admitted, 1U);
         EXPECT_EQ(pages.requested_bytes, both_fit.status.paging.requested_bytes);
-        if (kept_first)
+        if (kept_first) {
             EXPECT_EQ(pages.unmet_pages, detail.unmet_pages);
+        }
         ASSERT_EQ(kept.pages->size(), reference.size());
-        for (std::size_t i = 0; i < reference.size(); ++i)
+        for (std::size_t i = 0; i < reference.size(); ++i) {
             EXPECT_EQ(kept.pages->at(i)->level, reference[i]->level);
+        }
     }
 
     // The map already requires the first mesh's exact buffers. Recovering it

@@ -329,8 +329,9 @@ TEST(EditorViewportGpu, PlayKeepsItsPaintUntilEditCanFundTheLatestRevision) {
         constexpr unsigned center = 65 * 65 / 2;
         ASSERT_EQ(renderer.capture_surface_ids().pixels.at(center), entity);
         auto const image = renderer.capture_linear();
-        for (unsigned i = 0; i < 3; ++i)
+        for (unsigned i = 0; i < 3; ++i) {
             EXPECT_NEAR(image.pixels.at(4 * center + i), i == channel ? (mip ? .502886F : 1.F) : 0.F, .004F) << i;
+        }
     };
     auto const memory = [&] { return device.gpu_memory_snapshot().streaming; };
     ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, edit, author));

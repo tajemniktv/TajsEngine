@@ -392,8 +392,9 @@ void verify_perspective_roughness(graphics::Device& device, bool mapped) {
     auto const                red = [](unsigned x) { return 216U - 12U * (x % 16U) + 32U * (x % 2U); };
     std::vector<std::uint8_t> pixels(extent * extent * 4U, 255);
     for (unsigned i = 0; i < extent * extent; ++i) {
-        if (mapped)
+        if (mapped) {
             pixels[i * 4] = static_cast<std::uint8_t>(red(i % extent));
+        }
         pixels[i * 4 + 1] = static_cast<std::uint8_t>(green(i % extent));
     }
     binding.image =
@@ -431,13 +432,15 @@ void verify_perspective_roughness(graphics::Device& device, bool mapped) {
     Vec const  tangent = test::tm1::unit({1, 1, slope});
     Vec const  bitangent = test::tm1::unit({1, -1 - slope * slope, slope});
     auto const normal_at = [&](double u, double lod, double g) {
-        if (!mapped)
+        if (!mapped) {
             return plane;
+        }
         double const x = normal_scale * (2 * sample(red, u, lod) - 1);
         double const y = normal_scale * (2 * g - 1);
         Vec          n = plane;
-        for (unsigned c = 0; c < 3; ++c)
+        for (unsigned c = 0; c < 3; ++c) {
             n[c] += tangent[c] * x + bitangent[c] * y;
+        }
         return test::tm1::unit(n);
     };
 
@@ -545,10 +548,12 @@ void verify_perspective_roughness(graphics::Device& device, bool mapped) {
                     energy += square(expected);
                     // Challenge each reader while holding the other correct.
                     wrong_energy += square(shade(normal, wrong_level) - expected);
-                    if (mapped)
+                    if (mapped) {
                         wrong_normal += square(shade(normal_at(position + .5, wrong_lod, wrong_level), wanted) - expected);
-                    if (phase)
+                    }
+                    if (phase) {
                         motion += square(expected - prior.radiance);
+                    }
                     prior.radiance = expected;
                     for (unsigned c = 0; c < 3; ++c) {
                         // Signed XYZ. Two filter steps scaled by 1/16, plus FP16.
@@ -565,8 +570,9 @@ void verify_perspective_roughness(graphics::Device& device, bool mapped) {
                         ASSERT_NEAR(actual, expected, .005) << x << "," << y << " channel=" << c << " lod=" << lod;
                         double const residual = actual - expected;
                         error += square(residual);
-                        if (phase)
+                        if (phase) {
                             motion_error += square(residual - prior.residual[c]);
+                        }
                         prior.residual[c] = residual;
                     }
                 }

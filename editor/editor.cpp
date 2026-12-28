@@ -979,8 +979,9 @@ private:
                 continue;
             if (auto level = scene_runtimes_.find(view.id); level != scene_runtimes_.end()) {
                 ++level->second.cadence_epoch;
-                if (auto const& view_state = level->second.viewport.render_view(); view_state && view_state->renderer)
+                if (auto const& view_state = level->second.viewport.render_view(); view_state && view_state->renderer) {
                     view_state->renderer->withdraw_residency_demand();
+                }
             }
         }
         if (inactive_views_.empty())

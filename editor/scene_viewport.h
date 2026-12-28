@@ -111,8 +111,9 @@ public:
     void release_graphics();
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
     void publication_failed() {
-        if (!failed())
+        if (!failed()) {
             failure_ = PublicationFailure::PendingWithdrawal;
+        }
     }
     [[nodiscard]] bool failed() const { return failure_ != PublicationFailure::None; }
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }

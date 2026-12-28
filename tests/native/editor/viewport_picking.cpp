@@ -616,8 +616,9 @@ TEST(EditorViewportGpu, MaskGlassAndPaintAcrossMipPromotions) {
     auto const colors = [&](RGB through, RGB exposed) {
         auto const image = view.capture_linear();
         auto const probe = [&](unsigned x, RGB expected) {
-            for (unsigned c = 0; c < 3; ++c)
+            for (unsigned c = 0; c < 3; ++c) {
                 EXPECT_NEAR(image.pixels.at((y * side + x) * 4 + c), expected[c], .003F) << x << " channel " << c;
+            }
         };
         probe(32, {0, 1, 1});
         probe(96, through);
