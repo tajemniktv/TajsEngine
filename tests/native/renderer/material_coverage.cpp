@@ -1,3 +1,4 @@
+#include "engine/assets/mesh_pages.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/graphics/diagnostics/options.h"
 #include "engine/scene/geometry_fixture.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <iostream>
 #include <memory>
@@ -266,8 +268,9 @@ TEST(RendererMaterialCoverageGpu, BlendedCastersHaveIndependentCoverage) {
         ASSERT_NO_FATAL_FAILURE(check_rows(fresh, 1U));
         ASSERT_EQ(redrawn.pixels.size(), original.pixels.size());
         unsigned changed = 0;
-        for (std::size_t i = 0; i < original.pixels.size(); i += 4)
+        for (std::size_t i = 0; i < original.pixels.size(); i += 4) {
             changed += redrawn.pixels[i] != original.pixels[i];
+        }
         EXPECT_EQ(changed, 0U) << "Camera-only row insertion changed the redrawn shadow texels";
     }
 
@@ -543,8 +546,9 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
         bool const streaming = frame.material_mip_upload_kib != 0;
         EXPECT_EQ(view.material_mips().pinned, streaming ? 1U : 2U);
         EXPECT_EQ(view.material_mips().streamed, streaming ? 1U : 0U);
-        if (streaming)
+        if (streaming) {
             ASSERT_EQ(view.material_mips().resident_mip, mip);
+        }
         auto       hits = view.capture_source_hits();
         auto const hit = hits.at(128U * 2U * side + side + 128U);
         ASSERT_EQ(hit.entity, paint);
@@ -597,15 +601,17 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
                 EXPECT_GE(counts[22], side * side / 2);
                 ASSERT_LE(counts[22], counts[1]);
                 EXPECT_GE(counts[1] - counts[22], side * side / 2);
-                if (!frame.gpu_geometry)
+                if (!frame.gpu_geometry) {
                     EXPECT_EQ(counts[0], 0U);
+                }
             }
             EXPECT_TRUE(view.capture_linear().pixels == image.pixels);
             options.ray_counters = false;
             graphics::configure_graphics_diagnostics(options);
         }
-        if (capture)
+        if (capture) {
             capture->image = std::move(image);
+        }
     };
     Observation exact, reduced, exact_coarse, reduced_coarse;
     frame.technique = Technique::RayTraced;
@@ -699,9 +705,11 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
     EXPECT_EQ(view.material_mips().streamed, 1U);
     EXPECT_FALSE(view.frame_plan().executes(Stage::Visibility));
     auto const unshadowed = view.capture_linear();
-    for (unsigned y = 0; y < side; ++y)
-        for (unsigned x = 0; x < side * 2U; ++x)
+    for (unsigned y = 0; y < side; ++y) {
+        for (unsigned x = 0; x < side * 2U; ++x) {
             ASSERT_NEAR(unshadowed.pixels.at(4U * (y * 2U * side + x)), x < side ? 1.F : .520996F, .003F) << x << "," << y;
+        }
+    }
     frame.technique = Technique::RayTraced;
     view.set_interactive_world(world, frame);
     ASSERT_NO_FATAL_FAILURE(check(1U, 2U));
@@ -777,8 +785,72 @@ TEST(RendererMaterialCoverageGpu, OffscreenCutoutShadowsDuringMipPromotion) {
     device.set_streaming_allocation_limit(baseline.limit_bytes);
 }
 
-TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
+namespace {
+struct ReliefSignal {
+    test::tm1::Vec normal;
+    double         roughness, lit;
+};
+
+ReliefSignal relief_signal(test::tm1::Vec n, double r) { return {n, r, 16. * test::tm1::specular(n, {0, 0, -1}, {0, -1, -1}, r)}; }
+
+// Intersect the input triangles in the sheet's XY plane, without using GPU
+// primitive IDs, depths or interpolants to find the frame being tested.
+struct ReliefPoint {
+    ReliefSignal signal;
+    double       depth;
+};
+
+ReliefPoint relief_point(assets::MeshAsset const& mesh, double u, double v, ReliefSignal const& flat) {
+    using namespace test::tm1;
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+        auto const&  a = mesh.vertices[mesh.indices[i]];
+        auto const&  b = mesh.vertices[mesh.indices[i + 1]];
+        auto const&  c = mesh.vertices[mesh.indices[i + 2]];
+        double const x = 16 * u - 8 - a.position.x, y = 8 * v - 4 - a.position.y;
+        double const bx = b.position.x - a.position.x, by = b.position.y - a.position.y;
+        double const cx = c.position.x - a.position.x, cy = c.position.y - a.position.y;
+        double const det = bx * cy - by * cx;
+        if (det == 0) {
+            continue;
+        }
+        double const wb = (x * cy - y * cx) / det, wc = (bx * y - by * x) / det, wa = 1 - wb - wc;
+        if (std::min({wa, wb, wc}) < -1e-12) {
+            continue;
+        }
+        // Y is scaled twice as much as X and Z. Apply the inverse transpose
+        // per vertex before interpolation. All supplied tangents have Y=0.
+        Vec        n{}, t{};
+        auto const add = [&](assets::MeshVertex const& p, double weight) {
+            auto const normal = unit({p.normal.x, .5 * p.normal.y, p.normal.z});
+            for (unsigned j = 0; j < 3; ++j) {
+                n[j] += weight * normal[j];
+            }
+            t[0] += weight * p.tangent.x;
+            t[2] += weight * p.tangent.z;
+        };
+        add(a, wa);
+        add(b, wb);
+        add(c, wc);
+        n = unit(n);
+        double const along = n[0] * t[0] + n[2] * t[2];
+        t = unit({t[0] - along * n[0], -along * n[1], t[2] - along * n[2]});
+        // Negative handedness gives T cross N. Flat +X,+Y,-Z is the
+        // reference frame in which the map was decoded.
+        Vec mapped{};
+        for (unsigned j = 0; j < 3; ++j) {
+            unsigned const next = (j + 1) % 3, last = (j + 2) % 3;
+            double const   bitangent = t[next] * n[last] - t[last] * n[next];
+            mapped[j] = flat.normal[0] * t[j] + flat.normal[1] * bitangent - flat.normal[2] * n[j];
+        }
+        double const z = wa * a.position.z + wb * b.position.z + wc * c.position.z;
+        return {relief_signal(unit(mapped), flat.roughness), (3 + .125 * z) / 32};
+    }
+    throw std::runtime_error("No relief triangle covers the interior probe.");
+}
+
+void verify_relief(bool curved) {
     using namespace renderer;
+    SCOPED_TRACE(curved);
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());
     view.resize(side, side);
@@ -794,12 +866,26 @@ TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
     light.color = {1, 1, 1};
     light.shadows = true;
 
-    // Depth varies across cuts. Hold the authored tangent frame flat so a
-    // changed sample or a shadow error cannot hide in changed vertex normals.
     auto mesh = std::make_shared<assets::MeshAsset>(*scene::geometry_fixture("geo-relief").sections.front().mesh);
-    for (auto& vertex : mesh->vertices) {
-        vertex.normal = {0, 0, -1};
-        vertex.tangent = {1, 0, 0, -1};
+    std::shared_ptr<assets::MeshAsset const> fallback;
+    if (curved) {
+        // The 32K-triangle fixture allows 32 pages. A 1 KiB budget leaves
+        // only pinned roots. Measure their difference from source separately.
+        auto const hierarchy = assets::partition_virtual_geometry(mesh, assets::cook_virtual_geometry(mesh), 32);
+        ASSERT_FALSE(hierarchy.pages.empty());
+        std::vector<std::uint8_t> levels;
+        for (auto const& page : hierarchy.pages) {
+            levels.push_back(page.fallback_level());
+        }
+        fallback = assets::assemble_mesh_pages(hierarchy, levels);
+        ASSERT_LT(fallback->indices.size(), mesh->indices.size());
+    } else {
+        // Depth varies across cuts. Hold the authored tangent frame flat so a
+        // changed sample or a shadow error cannot hide in changed vertex normals.
+        for (auto& vertex : mesh->vertices) {
+            vertex.normal = {0, 0, -1};
+            vertex.tangent = {1, 0, 0, -1};
+        }
     }
     auto& grid = world.sections.emplace_back(test::section(paint));
     grid.mesh = mesh;
@@ -840,17 +926,90 @@ TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
 
     // RGB supplies tangent-space XYZ. The linear green byte is also
     // roughness. The 4x4 box average is exactly (128,144,255).
-    struct Signal {
-        test::tm1::Vec normal;
-        double         roughness, lit;
-    };
     auto const reference = [](double red, double green) {
         auto const n = test::tm1::unit({.25 * (2 * red / 255. - 1), .25 * (2 * green / 255. - 1), -1});
-        auto const r = green / 255.;
-        return Signal{n, r, 16. * test::tm1::specular(n, {0, 0, -1}, {0, -1, -1}, r)};
+        return relief_signal(n, green / 255.);
     };
     auto const low = reference(72, 96), high = reference(184, 192), coarse = reference(128, 144);
     ASSERT_GT(std::min(std::abs(coarse.lit - low.lit), std::abs(coarse.lit - high.lit)), .01);
+    auto const draw = [&](float phase, bool reduced, bool streamed) {
+        auto camera = world.camera;
+        camera.position.x = 2.F * phase / side;
+        view.draw(camera, frame);
+        auto const& plan = view.frame_plan();
+        ASSERT_EQ(plan.effective.gpu_geometry, reduced);
+        ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
+        ASSERT_TRUE(plan.executes(Stage::Visibility));
+        ASSERT_TRUE(plan.executes(Stage::Lighting));
+        ASSERT_EQ(view.material_mips().pinned, streamed ? 1U : 2U);
+        ASSERT_EQ(view.material_mips().streamed, streamed ? 1U : 0U);
+        if (streamed) {
+            ASSERT_EQ(view.material_mips().resident_mip, 2U);
+        }
+        if (reduced) {
+            ASSERT_GT(view.mesh_lods().paging.unmet_pages, 0U);
+            ASSERT_EQ(view.mesh_lods().paging.routing.recovered, 0U);
+        }
+    };
+    auto const moving_probes = [&](float phase, bool reduced, bool streamed) {
+        SCOPED_TRACE(phase);
+        ASSERT_NO_FATAL_FAILURE(draw(phase, reduced, streamed));
+        if (reduced) {
+            ASSERT_EQ(view.mesh_lods().paging.resident, 0U);
+            ASSERT_EQ(view.mesh_lods().paging.routing.paged, 1U);
+        }
+        auto const hits = view.capture_source_hits();
+        auto const guides = view.capture_linear(Output::Normals);
+        auto const lighted = view.capture_linear();
+        auto const depth = view.capture_visibility().depth;
+        ASSERT_EQ(depth.size(), side * side * sizeof(float));
+        unsigned approximate = 0, wrong_shadow = 0;
+        double   normal_error = 0, light_error = 0, normal_delta = 0, light_delta = 0, flat_gap = 0;
+        // A complete four-column material / mask period in each 32x32 tile.
+        // The UV chart is affine in XY even on the simplified triangles.
+        for (unsigned i = 0; i < side * side; ++i) {
+            unsigned const x = i % side, y = i / side;
+            if (y % 32 != 16 || x % 32 < 12 || x % 32 >= 16) {
+                continue;
+            }
+            SCOPED_TRACE(std::format("pixel {},{}", x, y));
+            ASSERT_EQ(hits.at(i).entity, paint);
+            approximate += hits[i].triangle == ~0U;
+            double const u = (x + .5 + phase) / side, v = 1 - (y + .5) / side;
+            auto const   column = static_cast<unsigned>(u * side) % 4;
+            bool const   blocked = column == 0 || column == 3;
+            auto const&  flat = streamed ? coarse : (column >= 2 ? high : low);
+            auto const   source = relief_point(*mesh, u, v, flat);
+            auto const   cut = reduced ? relief_point(*fallback, u, v, flat) : source;
+            float        z;
+            std::memcpy(&z, depth.data() + sizeof(float) * i, sizeof(float));
+            ASSERT_NEAR(z, cut.depth, 2e-7); // 6.4 micrometres across the 32 m depth span.
+            ASSERT_NEAR(guides.pixels.at(4U * i + 3), flat.roughness, .001);
+            ASSERT_GT(cut.signal.lit, .02);
+            wrong_shadow += (lighted.pixels.at(4U * i) < .01F) != blocked;
+            double const expected = blocked ? 0. : cut.signal.lit;
+            if (!blocked) {
+                flat_gap = std::max(flat_gap, std::abs(expected - flat.lit));
+                light_delta = std::max(light_delta, std::abs(expected - source.signal.lit));
+            }
+            for (unsigned c = 0; c < 3; ++c) {
+                double const normal = guides.pixels.at(4U * i + c), radiance = lighted.pixels.at(4U * i + c);
+                ASSERT_NEAR(normal, cut.signal.normal[c], .0025);
+                ASSERT_NEAR(radiance, expected, .0015);
+                normal_error = std::max(normal_error, std::abs(normal - cut.signal.normal[c]));
+                light_error = std::max(light_error, std::abs(radiance - expected));
+                normal_delta = std::max(normal_delta, std::abs(cut.signal.normal[c] - source.signal.normal[c]));
+            }
+        }
+        EXPECT_EQ(approximate > 0, reduced);
+        EXPECT_EQ(wrong_shadow, 0U);
+        if (!reduced) {
+            EXPECT_GT(flat_gap, .01);
+        }
+        std::cout << "Curved relief reduced=" << reduced << " streamed=" << streamed << " phase=" << phase << " approximate=" << approximate
+                  << " wrong_shadow=" << wrong_shadow << " normal_error=" << normal_error << " radiance_error=" << light_error
+                  << " normal_vs_source=" << normal_delta << " radiance_vs_source=" << light_delta << " flat_gap=" << flat_gap << '\n';
+    };
     std::vector<std::uint8_t> source_depth;
     for (bool reduced : {false, true}) {
         SCOPED_TRACE(reduced);
@@ -867,16 +1026,14 @@ TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
                 frame.material_mip_upload_kib = 1;
                 view.set_interactive_world(world, frame);
             }
-            view.draw(world.camera, frame);
-            auto const& plan = view.frame_plan();
-            ASSERT_EQ(plan.effective.gpu_geometry, reduced);
-            ASSERT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
-            ASSERT_TRUE(plan.executes(Stage::Visibility));
-            ASSERT_TRUE(plan.executes(Stage::Lighting));
-            ASSERT_EQ(view.material_mips().pinned, streamed ? 1U : 2U);
-            ASSERT_EQ(view.material_mips().streamed, streamed ? 1U : 0U);
-            if (streamed)
-                ASSERT_EQ(view.material_mips().resident_mip, 2U);
+            if (curved) {
+                // First move within the same texel, then cross one boundary.
+                for (float phase : {-.25F, .25F, 1.25F}) {
+                    ASSERT_NO_FATAL_FAILURE(moving_probes(phase, reduced, streamed));
+                }
+                continue;
+            }
+            ASSERT_NO_FATAL_FAILURE(draw(0, reduced, streamed));
             auto const hits = view.capture_source_hits();
             auto const guides = view.capture_linear(Output::Normals);
             auto const lighted = view.capture_linear();
@@ -891,8 +1048,6 @@ TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
                 depth = view.capture_visibility().depth;
                 if (reduced) {
                     EXPECT_TRUE(depth != source_depth);
-                    EXPECT_GT(view.mesh_lods().paging.unmet_pages, 0U);
-                    EXPECT_EQ(view.mesh_lods().paging.routing.recovered, 0U);
                 } else {
                     source_depth = depth;
                 }
@@ -922,6 +1077,12 @@ TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
                       << " radiance=" << worst_light << '\n';
         }
     }
+}
+} // namespace
+
+TEST(RendererMaterialCoverageGpu, FilteredReliefUnderCutoutShadow) {
+    ASSERT_NO_FATAL_FAILURE(verify_relief(false));
+    verify_relief(true);
 }
 
 namespace {
