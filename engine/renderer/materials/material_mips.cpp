@@ -89,8 +89,9 @@ std::shared_ptr<MaterialCharts const> mesh_charts(assets::MeshAsset const& mesh)
     // and lines still contribute a single chart for the section.
     std::vector<unsigned> parent(mesh.vertices.size(), UINT_MAX);
     auto                  root = [&](unsigned i) {
-        if (parent[i] == UINT_MAX)
+        if (parent[i] == UINT_MAX) {
             parent[i] = i;
+        }
         while (parent[i] != i) {
             parent[i] = parent[parent[i]];
             i = parent[i];
@@ -104,8 +105,9 @@ std::shared_ptr<MaterialCharts const> mesh_charts(assets::MeshAsset const& mesh)
             parent[root(mesh.indices[i + 2])] = first;
         }
     } else {
-        for (auto index : mesh.indices)
+        for (auto index : mesh.indices) {
             parent[index] = mesh.indices.front();
+        }
     }
     std::vector<unsigned> slots(parent.size(), UINT_MAX);
     auto                  include = [&](unsigned index) {
@@ -172,24 +174,27 @@ void project_charts(unsigned width, unsigned height, Islands islands, DirectX::X
                     double single_span) {
     for (auto const& chart : islands) {
         auto const pixels = single_span > 0. ? single_span : projected_span(chart.bounds, transform, width, height);
-        if (pixels <= 0.)
+        if (pixels <= 0.) {
             continue;
+        }
         bool needs_detail = false;
         for (auto& request : requests) {
-            if (!request.level)
+            if (!request.level) {
                 continue;
+            }
             auto const& binding = *request.binding;
             auto const  set = binding.flags & 1U;
             // Repetition must not reduce the existing detail request.
-            auto const u = std::min(1., double(chart.high[set].x) - chart.low[set].x);
-            auto const v = std::min(1., double(chart.high[set].y) - chart.low[set].y);
+            auto const u = std::min(1., static_cast<double>(chart.high[set].x) - chart.low[set].x);
+            auto const v = std::min(1., static_cast<double>(chart.high[set].y) - chart.low[set].y);
             auto const extent = [&](auto const& row) { return std::abs(row.x) * u + std::abs(row.y) * v; };
             request.level = requested_mip(*request.view->stream, request.level, pixels, {extent(binding.uv_row0), extent(binding.uv_row1)},
                                           request.scale);
             needs_detail |= request.level != 0;
         }
-        if (!needs_detail)
+        if (!needs_detail) {
             break;
+        }
     }
 }
 void merge_requests(std::span<MipRequest const> requests) {
@@ -199,70 +204,111 @@ void merge_requests(std::span<MipRequest const> requests) {
     }
 }
 
-void project_mip_demand(MaterialTextures::Publication const& publication, MaterialMipStats& stats, std::span<SceneInstance const> instances,
-                        RenderMeshMap const& meshes, scene::Camera const& camera, unsigned width, unsigned height) {
-    auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
-    for (auto const& [slot, view] : publication.streams)
-        view.demand->requested = view.stream->mip(*view.stream->coarse);
+// Batch the long tails across placements. Bounded scratch and a single
+// join per batch avoid issuing and waiting for jobs on every mesh.
+class ChartBatch {
+public:
+    ChartBatch(unsigned width, unsigned height) : width_(width), height_(height) {}
 
-    // Batch the long tails across placements. Bounded scratch and a single
-    // join per batch avoid issuing and waiting for jobs on every mesh.
+    [[nodiscard]] bool empty() const { return ranges_.empty(); }
+
+    void project(Islands islands, DirectX::XMMATRIX const& transform, std::span<MipRequest> requests, double span) {
+        // A nearby mesh often saturates every binding in the first few
+        // islands. Handle those and small meshes inline before queuing work.
+        auto const prefix = islands.size() <= 256 ? islands.size() : 32U;
+        project_charts(width_, height_, islands.first(prefix), transform, requests, islands.size() == 1 ? span : 0.);
+        merge_requests(requests);
+        if (islands.size() == prefix || std::ranges::none_of(requests, &MipRequest::level)) {
+            return;
+        }
+        islands = islands.subspan(prefix);
+        while (!islands.empty()) {
+            auto const count = std::min<std::size_t>(2048, islands.size());
+            ranges_.push_back({islands.first(count), transform, pending_.size(), requests.size()});
+            pending_.insert(pending_.end(), requests.begin(), requests.end());
+            islands = islands.subspan(count);
+            if (ranges_.size() == 256) {
+                finish();
+            }
+        }
+    }
+
+    void finish() {
+        if (empty()) {
+            return;
+        }
+        std::atomic_size_t next{};
+        auto const         lanes = std::min<std::size_t>(ranges_.size(), 4);
+        core::parallel_invoke(static_cast<unsigned>(lanes), [&] {
+            for (;;) {
+                auto const i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= ranges_.size()) {
+                    return;
+                }
+                auto const& range = ranges_[i];
+                project_charts(width_, height_, range.islands, range.transform, std::span(pending_).subspan(range.first, range.count), 0.);
+            }
+        });
+        merge_requests(pending_);
+        ranges_.clear();
+        pending_.clear();
+    }
+
+private:
     struct Range {
         Islands           islands;
         DirectX::XMMATRIX transform;
         std::size_t       first, count;
     };
-    std::vector<Range>      ranges;
-    std::vector<MipRequest> pending;
-    auto const              finish = [&] {
-        if (ranges.empty())
-            return;
-        std::atomic_size_t next{};
-        auto const         lanes = std::min<std::size_t>(ranges.size(), 4);
-        core::parallel_invoke(static_cast<unsigned>(lanes), [&] {
-            for (;;) {
-                auto const i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= ranges.size())
-                    return;
-                auto const& range = ranges[i];
-                project_charts(width, height, range.islands, range.transform, std::span(pending).subspan(range.first, range.count), 0.);
-            }
-        });
-        merge_requests(pending);
-        ranges.clear();
-        pending.clear();
-    };
+    unsigned const          width_, height_;
+    std::vector<Range>      ranges_;
+    std::vector<MipRequest> pending_;
+};
 
+void project_mip_demand(MaterialTextures::Publication const& publication, MaterialMipStats& stats, std::span<SceneInstance const> instances,
+                        RenderMeshMap const& meshes, scene::Camera const& camera, unsigned width, unsigned height) {
+    auto const projection = camera.view() * camera.projection(static_cast<float>(width) / static_cast<float>(height));
+    for (auto const& [slot, view] : publication.streams) {
+        view.demand->requested = view.stream->mip(*view.stream->coarse);
+    }
+
+    ChartBatch              batch(width, height);
     std::vector<MipRequest> requests;
     auto const              same_instance = [](auto const& a, auto const& b) { return a.instance == b.instance; };
     for (auto group : publication.footprints | std::views::chunk_by(same_instance)) {
         auto const& instance = instances[group.front().instance];
         // Source rows retained for shadow and ray queries can overlap
         // the camera pages. Their masks were already pinned at publication.
-        if (!instance.readers.camera)
+        if (!instance.readers.camera) {
             continue;
+        }
         auto const span = projected_span(instance.bounds, projection, width, height);
-        if (span <= 0.)
+        if (span <= 0.) {
             continue;
+        }
         requests.clear();
         for (auto const& footprint : group) {
             ++stats.requests;
             auto const& view = publication.streams.at(footprint.slot);
-            if (view.demand->requested)
+            if (view.demand->requested) {
                 requests.push_back({&view, &publication.gpu_bindings.at(footprint.binding), footprint.scale, view.demand->requested});
+            }
         }
-        if (requests.empty())
+        if (requests.empty()) {
             continue;
+        }
         auto& cache = meshes.at(instance.mesh.get())->material_charts;
         if (!cache) {
             // Earlier placements may already require the finest levels.
             // Resolve those results before partitioning another mesh.
-            if (!ranges.empty()) {
-                finish();
-                for (auto& request : requests)
+            if (!batch.empty()) {
+                batch.finish();
+                for (auto& request : requests) {
                     request.level = request.view->demand->requested;
-                if (std::ranges::none_of(requests, &MipRequest::level))
+                }
+                if (std::ranges::none_of(requests, &MipRequest::level)) {
                     continue;
+                }
             }
             auto const start = std::chrono::steady_clock::now();
             cache = mesh_charts(*instance.mesh);
@@ -273,25 +319,9 @@ void project_mip_demand(MaterialTextures::Publication const& publication, Materi
             ++stats.chart_cache_hits;
         }
         auto const transform = DirectX::XMLoadFloat4x4(&instance.transform) * projection;
-        Islands    islands = cache->islands;
-        // Handle small meshes inline. A nearby large mesh often saturates
-        // every binding in the first few islands. Skip its tail in that case.
-        auto const prefix = islands.size() <= 256 ? islands.size() : 32U;
-        project_charts(width, height, islands.first(prefix), transform, requests, islands.size() == 1 ? span : 0.);
-        merge_requests(requests);
-        if (islands.size() == prefix || std::ranges::none_of(requests, &MipRequest::level))
-            continue;
-        islands = islands.subspan(prefix);
-        while (!islands.empty()) {
-            auto const count = std::min<std::size_t>(2048, islands.size());
-            ranges.push_back({islands.first(count), transform, pending.size(), requests.size()});
-            pending.insert(pending.end(), requests.begin(), requests.end());
-            islands = islands.subspan(count);
-            if (ranges.size() == 256)
-                finish();
-        }
+        batch.project(cache->islands, transform, requests, span);
     }
-    finish();
+    batch.finish();
 }
 
 struct MipDemand {
