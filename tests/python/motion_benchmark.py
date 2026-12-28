@@ -479,6 +479,7 @@ class MotionBenchmarkTests(unittest.TestCase):
 
     def simulate_pairs(self, change, count=1, instrumentation="timing", technique="hard"):
         args = SimpleNamespace(warmups=1, frames=2, technique=technique, interactive_publication=True, instrumentation=instrumentation,
+                               shadow_receiver=(0, 0, 0) if instrumentation == "receiver" else None,
                                exe="unused", size="1x1", timeout=1, geometry_pairs=count, geometry_control="paged", compare=None)
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)
@@ -493,6 +494,8 @@ class MotionBenchmarkTests(unittest.TestCase):
                 settings["gpu_geometry"] = command[-1] == "true"
 
             def draw_route(*params, route):
+                if args.shadow_receiver:
+                    self.assertEqual(params[5][-2:], ["--shadow-receiver", "0,0,0"])
                 enabled = settings["gpu_geometry"]
                 frames = copy.deepcopy(self.captures)
                 for i, (frame, pose_values) in enumerate(zip(frames, json.loads(route.read_text()), strict=True)):
@@ -644,18 +647,54 @@ class MotionBenchmarkTests(unittest.TestCase):
             command = ["motion", "--route", "hidden-alley", "--geometry-pairs", "1",
                        "--exe", str(exe), "--out", root, "--instrumentation"]
             options = []
-            for mode in ("timing", "geometry", "rays"):
+            for mode in ("timing", "geometry", "rays", "receiver"):
                 result = dict(timing_scope="fixture")
                 if mode == "timing":
                     result["statistics"] = dict.fromkeys(("gpu_ms.p99", "draw_wait_ms.p99"), dict(median_delta=1, improved_pairs=1))
-                with (patch.object(sys, "argv", [*command, mode]), patch("motion.LAB", exe),
+                args = [*command[:-1], "--shadow-receiver", "5,2,0"] if mode == "receiver" else [*command, mode]
+                with (patch.object(sys, "argv", args), patch("motion.LAB", exe),
                       patch("motion.build_fingerprint", return_value={}), patch("motion.run_route", return_value=result) as run,
                       patch("builtins.print")):
                     self.assertEqual(main(), 0)
+                    self.assertEqual(run.call_args.args[0].instrumentation, mode)
                     options.append(dict(run.call_args.args[0].setting))
-            self.assertEqual(options, [options[0]] * 3)
+            self.assertEqual(options, [options[0]] * 4)
             for key in ("mesh_cluster_culling", "gpu_frustum_culling"):
                 self.assertEqual(options[0][key], "true")
+
+    def test_receiver_replay_requires_the_final_frame_and_preserves_partial_results(self):
+        def explain(frames, pair, enabled):
+            final = frames[-1]
+            for frame in frames:
+                frame["stages"]["view_layers"] = dict(frame["stages"]["lighting"])
+            final["shadow_receiver"] = dict(frame=final["route_sample"]["frame_id"], pixel=[0, 0], light_slot=0,
+                                            scope="opaque_or_masked", receiver=dict(entity=3), source="ray",
+                                            composited_entity=6,
+                                            ray_result="incomplete" if enabled else "blocked",
+                                            caster=None if enabled else dict(entity=5))
+
+        diagnostic = self.simulate_pairs(explain, instrumentation="receiver", technique="ray")
+        self.assertTrue(diagnostic["diagnostic_only"])
+        self.assertNotIn("statistics", diagnostic)
+        pair = diagnostic["pairs"][0]
+        self.assertEqual(pair["control"]["shadow_receiver"]["caster"]["entity"], 5)
+        self.assertEqual(pair["candidate"]["shadow_receiver"]["ray_result"], "incomplete")
+        self.assertEqual(pair["comparison"]["first_differences"]["shadow_receiver"]["pose"], 2)
+        with self.assertRaisesRegex(ValueError, "Unexpected shadow receiver"):
+            self.simulate_pairs(explain)
+        for fault in ("early", "missing", "stale", "pixel", "slot", "scope", "layer"):
+            def faulty(frames, pair, enabled):
+                if fault == "missing":
+                    return
+                explain(frames, pair, enabled)
+                probe = frames[-1]["shadow_receiver"]
+                if fault == "early":
+                    frames[0]["shadow_receiver"] = probe
+                else:
+                    probe.update({"stale": {"frame": 1}, "pixel": {"pixel": [1, 0]}, "layer": {"composited_entity": None},
+                                  "slot": {"light_slot": 4}, "scope": {"scope": "composite"}}[fault])
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "shadow receiver"):
+                self.simulate_pairs(faulty, instrumentation="receiver", technique="ray")
 
     def test_pairs_reject_different_fixed_lenses_even_with_matching_routes(self):
         def change(frames, pair, enabled):
@@ -878,7 +917,7 @@ class MotionBenchmarkTests(unittest.TestCase):
             pose("missing-fixture", 0)
 
     def test_rejects_scene_or_route_changes_during_capture(self):
-        args = SimpleNamespace(warmups=1, frames=2, technique="hard", interactive_publication=False,
+        args = SimpleNamespace(warmups=1, frames=2, technique="hard", interactive_publication=False, shadow_receiver=None,
                                benchmark_sun=False, exe="unused", size="128x72", timeout=1)
         for filename in ("route.json", "scene.tscene"):
             with self.subTest(filename=filename), tempfile.TemporaryDirectory() as root:

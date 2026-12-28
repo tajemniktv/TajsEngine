@@ -2759,7 +2759,11 @@ It records the actual cascade or local slice, blend and finite or directional
 ray interval. A map supplies no caster identity. The GPU any-hit path can
 name one accepted blocker. A proxy or missing coverage can leave the result
 incomplete. Ambiguous fragments and stale publications cannot name a caster.
-Only an explicitly instrumented frame allocates this readback.
+The probe resolves after opaque and masked lighting. Ordered layers can
+later change both the visible color and the picking ID. The capture host
+reads the composited entity separately when these layers execute. Only
+an explicitly instrumented frame allocates the receiver readback. On
+a camera route that is the last draw, preserving the ordinary prefix.
 
 For CPU diagnostics, [finite shadow queries](../engine/renderer/transport/shadow_segment.h)
 check one published ray scene. A known opaque blocker is conclusive. A miss

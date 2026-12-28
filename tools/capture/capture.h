@@ -92,6 +92,7 @@ struct FrameReport {
     scene::EntityId                               camera_entity = 0;
     std::optional<RouteSample>                    route_sample{};
     std::optional<renderer::ShadowReceiverResult> shadow_receiver{};
+    std::optional<scene::EntityId>                composited_entity{};
     std::vector<renderer::LocalShadowRequest>     shadow_requests{};
     std::vector<renderer::RayMeshLayout>          ray_meshes{};
     renderer::MeshPageStatus                      pages{};

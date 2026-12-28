@@ -104,12 +104,16 @@ std::vector<renderer::FrameOptions> capture_frames(const CaptureOptions& options
         (base.path_transport || options.path_samples || options.output != Output::Lighting)) {
         throw std::invalid_argument("Indirect diagnostics require raster lighting.");
     }
-    if (options.shadow_receiver && (base.path_transport || options.path_samples || options.output != Output::Lighting ||
-                                    !options.technique || *options.technique == Technique::Off ||
-                                    options.indirect_debug != IndirectDebug::None || !options.camera_route.empty() || options.all_scenes)) {
-        throw std::invalid_argument("Shadow receiver diagnostics require one raster lighting capture.");
+    if (options.shadow_receiver &&
+        (base.path_transport || options.path_samples || options.output != Output::Lighting || !options.technique ||
+         *options.technique == Technique::Off || options.indirect_debug != IndirectDebug::None || options.all_scenes)) {
+        throw std::invalid_argument("Shadow receiver diagnostics require one raster lighting output.");
     }
-    base.shadow_receiver = options.shadow_receiver;
+    // Keep scene publication and the route prefix on the ordinary plan.
+    // The diagnostic can change material resolution and local shadow work.
+    if (options.camera_route.empty()) {
+        base.shadow_receiver = options.shadow_receiver;
+    }
     if (options.debug_light && !options.viewport_outputs && options.output != Output::ShadowVisibility)
         throw std::invalid_argument("--debug-light requires --output shadow-visibility.");
     base.debug_light = options.debug_light.value_or(0U);
@@ -349,6 +353,9 @@ FrameReport capture_frame(graphics::Device& device, renderer::Renderer& renderer
     auto const                 requested_rate = frame.reference_samples_per_frame;
     std::optional<RouteSample> sample;
     if (!options.camera_route.empty()) {
+        if (!stem.empty()) {
+            frame.shadow_receiver = options.shadow_receiver;
+        }
         sample = draw_route_frame(device, renderer, camera, frame);
         ++draws;
     } else {
@@ -394,6 +401,13 @@ FrameReport capture_frame(graphics::Device& device, renderer::Renderer& renderer
         report.shadow_receiver = renderer.shadow_receiver(*frame.shadow_receiver);
         if (!report.shadow_receiver) {
             throw std::runtime_error("No matching completed shadow receiver diagnostic.");
+        }
+        // Lighting observes the opaque or masked surface. A nearer ordered
+        // layer can own the composited ID at this same internal pixel.
+        if (report.plan.executes(Stage::ViewLayers)) {
+            auto const  ids = renderer.capture_surface_ids();
+            auto const& probe = *frame.shadow_receiver;
+            report.composited_entity = ids.pixels.at(static_cast<std::size_t>(probe.y) * ids.width + probe.x);
         }
     }
     if (options.geometry_trace)

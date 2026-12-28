@@ -1547,6 +1547,32 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
             EXPECT_EQ(filtered.sample.comparison.w, 0.F);
         }
 
+        // A front layer wins the composite ID. It must neither overwrite
+        // the opaque lighting probe nor disappear on a diagnostic draw.
+        auto pane = receiver;
+        pane.id = 3;
+        pane.primitive = 33;
+        pane.material.alpha_blend = pane.material.unlit = true;
+        pane.material.opacity = .5F;
+        pane.material.base_color = {1, 0, 0};
+        test::set_translation(pane, {0, 0, -2});
+        pane.bounds = test::bounds(pane);
+        world.sections.push_back(pane);
+        test::publish(viewer, world, true);
+        auto const layered = draw(Technique::RayTraced);
+        ASSERT_TRUE(viewer.frame_plan().executes(Stage::ViewLayers));
+        auto const pane_pixel = request.y * width + request.x;
+        EXPECT_EQ(viewer.capture_surface_ids().pixels.at(pane_pixel), pane.id);
+        EXPECT_GE(viewer.capture_linear().pixels.at(pane_pixel * 4U), .499F);
+        EXPECT_EQ(layered.sample.receiver_count, 1U);
+        EXPECT_EQ(layered.source, ReceiverSource::Ray);
+        EXPECT_EQ(layered.ray_result, ReceiverOcclusion::Blocked);
+        ASSERT_TRUE(layered.caster);
+        EXPECT_EQ(layered.caster->entity, blocker.id);
+        EXPECT_EQ(draw(Technique::Hard).source, ReceiverSource::Map);
+        EXPECT_EQ(viewer.capture_surface_ids().pixels.at(pane_pixel), pane.id);
+        world.sections.pop_back();
+
         world.sections[1].material.alpha_cutoff = .5F;
         world.sections[1].material.opacity = .25F;
         test::publish(viewer, world, true);
@@ -1585,8 +1611,9 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
         frame.shadow_receiver = {0, 0, local ? 0U : 1U};
         EXPECT_EQ(viewer.poll_pipelines(world.camera, frame).state, PipelinePreparation::State::Failed);
 
-        if (!local)
+        if (!local) {
             continue;
+        }
         // A mask edit must update the cached point shadow even when the
         // caster has no camera row and the receiver draws a reduced page.
         world.excluded_cells.clear();
@@ -1630,8 +1657,9 @@ TEST(RendererLightVisibilityHardware, ShadowReceiverExplainsActualVisibility) {
             // crosses the mask at x=1.4, well inside [0.75, 2.25].
             auto const segment = viewer.trace_shadow_segment({0, 0, -.125F}, light.position);
             EXPECT_EQ(segment.status, closed ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
-            if (closed)
+            if (closed) {
                 EXPECT_EQ(segment.entity, mask.id);
+            }
             // The first face of relief cell (64,64) remains independently
             // addressable by rays even though the camera has no exact face.
             auto const exact = viewer.trace_shadow_segment({.03125F, .015625F, -.2F}, {.03125F, .015625F, .2F});

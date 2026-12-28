@@ -93,16 +93,19 @@ void write_shadow_receiver(std::ostream& out, FrameReport const& report) {
     bool const map = result.source == ReceiverSource::Map;
     bool const ray = result.source == ReceiverSource::Ray;
     bool const tested = sample.selection == ReceiverSelection::Evaluated || sample.selection == ReceiverSelection::Suppressed;
-    out << std::format("         \"shadow_receiver\": {{\"pixel\": [{}, {}], \"light_slot\": {}, \"light_entity\": {}, "
-                       "\"frame\": {}, \"scene_revision\": {}, \"receiver\": {}, \"position_m\": {}, \"source\": \"{}\", "
-                       "\"visibility\": {}, \"map_weight\": {}, \"ray_weight\": {}, \"fallback\": {}, "
-                       "\"complete_geometry\": {}, \"caster\": {}, \"ray_result\": \"{}\", ",
-                       sample.request.x, sample.request.y, sample.request.light, result.light_entity, result.frame_id,
-                       result.publication.scene_revision, participant(result.receiver),
-                       result.receiver ? vector(sample.position_m) : "null", sources.at(static_cast<unsigned>(result.source)),
-                       result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F : 0.F, ray ? 1.F : 0.F,
-                       shadow_reason(result, report.plan), result.complete_geometry, participant(result.caster),
-                       occlusion.at(static_cast<unsigned>(result.ray_result)));
+    out << std::format(
+        "         \"shadow_receiver\": {{\"scope\": \"opaque_or_masked\", \"pixel\": [{}, {}], \"light_slot\": {}, \"light_entity\": {}, "
+        "\"frame\": {}, \"scene_revision\": {}, \"receiver\": {}, \"position_m\": {}, \"source\": \"{}\", "
+        "\"visibility\": {}, \"map_weight\": {}, \"ray_weight\": {}, \"fallback\": {}, "
+        "\"complete_geometry\": {}, \"caster\": {}, \"ray_result\": \"{}\", ",
+        sample.request.x, sample.request.y, sample.request.light, result.light_entity, result.frame_id, result.publication.scene_revision,
+        participant(result.receiver), result.receiver ? vector(sample.position_m) : "null",
+        sources.at(static_cast<unsigned>(result.source)), result.receiver ? std::format("{}", sample.visibility) : "null", map ? 1.F : 0.F,
+        ray ? 1.F : 0.F, shadow_reason(result, report.plan), result.complete_geometry, participant(result.caster),
+        occlusion.at(static_cast<unsigned>(result.ray_result)));
+    if (report.composited_entity) {
+        out << std::format("\"composited_entity\": {}, ", *report.composited_entity);
+    }
     if (tested && result.receiver && (sample.flags & (MapAttempted | RayIssued))) {
         if (sample.request.light == 0)
             out << std::format(R"("geometric_normal": {}, "smooth_normal": {}, )", vector(sample.geometric), vector(sample.smooth_normal));

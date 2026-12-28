@@ -659,10 +659,14 @@ To inspect one shadow, use `--shadow-receiver X,Y,LIGHT` with
 `--output lighting`, one explicit shadow technique and `--capture-report`.
 Pixels start at the top left of the internal render grid. Slot zero is the
 first directional light. The other lights follow in scene order from one.
-The report includes the authored light ID. Use a single composable raster
-view with opaque or masked triangles.
-Read the `shadow_receiver` source and ray result separately. A null caster alone
-does not establish visibility. Keep these instrumented captures out of timings.
+Use one Scene with composable raster lighting on triangles and no GPU
+particles. On a camera route the request applies to the last draw only.
+Read the `shadow_receiver` light ID, source and ray result separately. A
+null caster alone does not establish visibility. The probe describes the
+opaque or masked receiver at camera depth. When ordered layers execute,
+`composited_entity` reports the picking ID at that pixel after composition.
+A pane can cover the receiver and have a different ID. Two surfaces can
+also share an entity. Keep instrumented captures out of timings.
 
 For a separate CPU caustic estimate run
 `TajsEngine --open Scene.tscene --export-caustics NewFile.pfm`. Use a new
@@ -1308,6 +1312,15 @@ one executed counter owner across measured frames and arms. For a fixed sun,
 require `visibility` with positive `ray_any_hit_queries`. Projecting a receiver
 can add nearest queries and retries. `ray_blockers` counts accepted blockers
 per attempt. Count fields are null on missing or overflowed readback.
+
+For a disagreement at one pose, shorten the route to that draw, keep the
+same warmups, then replace `--instrumentation rays` with
+`--shadow-receiver X,Y,LIGHT`. For example, with 64 warmups,
+`--frames 75 --shadow-receiver 994,2,0` inspects sun slot zero at
+capture index 138. Compare with the ordinary endpoint at that pose.
+Check the receiver, projection, ray origin, caster and fallback in
+`shadow_receiver`. Probing can change material resolution and local
+shadow scheduling. These diagnostic pairs exclude timing deltas.
 
 Each arm's `exposure` in `motion.json` reports measured frames with routed
 pages, exact recovery, streaming, pins and pending uploads. Check

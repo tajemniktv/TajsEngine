@@ -766,8 +766,9 @@ void Renderer::set_viewport_focused(bool focused) {
 void Renderer::withdraw_residency_demand() {
     scene_.withdraw_material_mip_demand();
     graphics::publish_residency_demand(graphics_.native(), diagnostics_id_, {});
-    if (resources_->focused_view_ == this)
+    if (resources_->focused_view_ == this) {
         resources_->focused_pages_.clear();
+    }
 }
 
 Renderer::~Renderer() {
@@ -1087,8 +1088,9 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
                                      meshes.layout && meshes.layout == mesh_selection_.layout ? &meshes : nullptr);
     geometry_sources_ = std::move(inventory);
     mesh_window_.reset();
-    if (interactive_world_ && !interactive)
+    if (interactive_world_ && !interactive) {
         withdraw_residency_demand();
+    }
     interactive_world_ = interactive;
     if (patch_source) {
         auto        rows = std::move(lod_source_->sections);
@@ -1486,10 +1488,9 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
         }
         if (!plan.available() || plan.integrates_paths() || plan.effective.software_primary() ||
             plan.effective.technique == Technique::Off || plan.effective.output != Output::Lighting ||
-            plan.effective.indirect_debug != IndirectDebug::None || scene_.has_view_layers() || scene_.has_gpu_particles() ||
-            !plan.pass(Stage::Lighting).required) {
+            plan.effective.indirect_debug != IndirectDebug::None || scene_.has_gpu_particles() || !plan.pass(Stage::Lighting).required) {
             return {PipelinePreparation::State::Failed,
-                    "Shadow receiver diagnostics require raster lighting with opaque or masked triangles."};
+                    "Shadow receiver diagnostics require raster lighting on triangles without GPU particles."};
         }
     }
     auto const graphics =
@@ -2089,8 +2090,9 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_surfaces(list, plan, centered_inverse_projection);
     }
     auto const begin_pixel_counters = [&](Stage stage) {
-        if (!instrument_rays || counter_stage != stage)
+        if (!instrument_rays || counter_stage != stage) {
             return false;
+        }
         counters->begin(list);
         bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
         list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, counters->address());

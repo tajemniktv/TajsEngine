@@ -108,6 +108,11 @@ TEST(RendererCaptureReport, ShadowReceiverKeepsOriginalAndProjectedPositions) {
         auto const data = document_json::Json::parse(stream.str());
         return data.at("scenes").at(0).at("captures").at(0).at("shadow_receiver");
     };
+    EXPECT_FALSE(snapshot().contains("composited_entity"));
+    frame.composited_entity = 0x100000003ULL;
+    auto const layered = snapshot();
+    EXPECT_EQ(layered.at("composited_entity"), 0x100000003ULL);
+    EXPECT_EQ(layered.at("receiver").at("entity"), 1U);
     for (auto light : {0U, 1U}) {
         result.sample.request.light = light;
         for (bool ray : {false, true}) {
@@ -789,7 +794,6 @@ TEST(RendererCaptureReport, ShadowReceiverRequiresOneLightingCaptureWithShadowsA
                                                                     {L"--output", L"lighting"},
                                                                     {L"--capture-report", L"other.json"},
                                                                     {L"--all-scenes"},
-                                                                    {L"--camera-route", L"route.json"},
                                                                     {L"--path-samples", L"1"},
                                                                     {L"--indirect-view", L"diffuse-weights"}}) {
         SCOPED_TRACE(::testing::Message() << extra.front());
@@ -797,6 +801,13 @@ TEST(RendererCaptureReport, ShadowReceiverRequiresOneLightingCaptureWithShadowsA
         args.insert(args.end(), extra.begin(), extra.end());
         EXPECT_THROW(parse_capture(args), std::runtime_error);
     }
+    auto route = receiver_arguments(L"2,3,0");
+    route.insert(route.end(), {L"--camera-route", L"route.json"});
+    auto const options = parse_capture(route);
+    EXPECT_EQ(options.camera_route.filename(), "route.json");
+    ASSERT_TRUE(options.shadow_receiver);
+    EXPECT_EQ(options.shadow_receiver->x, 2U);
+    EXPECT_EQ(options.shadow_receiver->y, 3U);
 }
 
 TEST(RendererCaptureReport, FailedPngReplacementPreservesExistingFile) {
@@ -1078,8 +1089,9 @@ TEST(RendererCaptureReportGpu, StationaryRoutePreservesSceneCamera) {
             EXPECT_EQ(counted.at("ray_any_hit_queries"), 13);
             EXPECT_EQ(counted.at("ray_blockers"), 7);
         } else {
-            for (auto key : {"ray_queries", "ray_any_hit_queries", "ray_blockers"})
+            for (auto key : {"ray_queries", "ray_any_hit_queries", "ray_blockers"}) {
                 EXPECT_TRUE(counted.at(key).is_null());
+            }
         }
     }
     EXPECT_EQ(frames.at(0).at("camera"), frames.at(1).at("camera"));
@@ -1148,8 +1160,9 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
         previous = submission;
         EXPECT_GE(sample.at("gpu_ms").get<double>(), 0.0);
         EXPECT_FALSE(sample.at("ray_instrumented").get<bool>());
-        for (auto key : {"ray_counter_stage", "ray_queries", "ray_any_hit_queries", "ray_blockers"})
+        for (auto key : {"ray_counter_stage", "ray_queries", "ray_any_hit_queries", "ray_blockers"}) {
             EXPECT_TRUE(sample.at(key).is_null());
+        }
         EXPECT_GT(sample.at("draw_wait_ms").get<double>(), 0.0);
         EXPECT_TRUE(frame.at("stages").at("lighting").at("executed").get<bool>());
         EXPECT_TRUE(frame.at("stages").at("sky").at("executed").get<bool>());
@@ -1166,4 +1179,41 @@ TEST(RendererCaptureReportGpu, CameraRouteDrawsOncePerPoseAndReadsBackOnlyTheEnd
         EXPECT_TRUE(frames.at(1).at("artifacts").at(key).is_null());
         EXPECT_FALSE(frames.at(2).at("artifacts").at(key).is_null());
     }
+
+    // The final sample must belong to the moving camera. Probing earlier
+    // draws changes route history and can disable their ordinary workloads.
+    auto const         probe = capture::capture_batch({.input = test::lab_level("Cornell.tscene"),
+                                                       .capture_directory = temp.path() / "probe",
+                                                       .report_path = temp.path() / "probe.json",
+                                                       .shadow_receiver = renderer::ShadowReceiverRequest{32, 18, 0},
+                                                       .benchmark_sun = true,
+                                                       .interactive_publication = true,
+                                                       .width = 64,
+                                                       .height = 36,
+                                                       .output = renderer::Output::Lighting,
+                                                       .technique = renderer::Technique::RayTraced,
+                                                       .camera_entity = {},
+                                                       .camera_route = route},
+                                                      test::shader_assets());
+    std::ostringstream diagnostics;
+    capture::write_capture_report(diagnostics, probe);
+    auto const replay = document_json::Json::parse(diagnostics.str()).at("scenes").at(0).at("captures");
+    ASSERT_EQ(replay.size(), frames.size());
+    for (unsigned i = 0; i < replay.size(); ++i) {
+        EXPECT_EQ(replay.at(i).at("camera"), frames.at(i).at("camera"));
+        EXPECT_EQ(replay.at(i).contains("shadow_receiver"), i + 1U == replay.size());
+        EXPECT_EQ(probe.scenes.front().captures.at(i).plan.effective.shadow_receiver.has_value(), i + 1U == replay.size());
+    }
+    auto const& last = replay.at(2);
+    auto const& sample = last.at("shadow_receiver");
+    EXPECT_FALSE(last.at("route_sample").at("ray_instrumented").get<bool>());
+    EXPECT_NE(last.at("route_sample").at("settings_identity"), replay.at(1).at("route_sample").at("settings_identity"));
+    EXPECT_EQ(sample.at("frame"), last.at("route_sample").at("frame_id"));
+    EXPECT_EQ(sample.at("scope"), "opaque_or_masked");
+    EXPECT_EQ(sample.at("pixel").at(0), 32);
+    EXPECT_EQ(sample.at("pixel").at(1), 18);
+    EXPECT_EQ(sample.at("light_slot"), 0);
+    EXPECT_EQ(sample.at("light_entity"), 1);
+    EXPECT_FALSE(sample.at("receiver").is_null());
+    EXPECT_EQ(sample.at("source"), "ray");
 }

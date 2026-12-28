@@ -505,6 +505,9 @@ def geometry_observations(captures, warmups):
             **{key: count(sample, key) for key in RAY_COUNTS},
             # Equal map counts can hide different missing lights, faces or page masks.
             "shadow_work": frame.get("shadow_work"),
+            # Frame and publication numbers are local to each process.
+            "shadow_receiver": {key: value for key, value in frame.get("shadow_receiver", {}).items()
+                                if key not in ("frame", "scene_revision")},
             "shadow_lights": {key: flag(frame.get("capabilities", {}), key)
                               for key in ("has_shadow_casting_sun", "has_local_shadow_lights")},
             "material_sampling_policy": {**(effective.get("material_sampling_policy") or {}),
@@ -690,6 +693,9 @@ def paired_geometry(args, directory, name, project, relative_scene):
                 work = f"geometry counters {run['exposure']['geometry_counters']}"
             elif args.instrumentation == "rays":
                 work = f"{run['throughput']['ray_counter_stage']} ray queries {run['throughput']['ray_queries']}"
+            elif args.instrumentation == "receiver":
+                probe = run["shadow_receiver"]
+                work = f"receiver {probe['receiver']}, {probe['source']} {probe['ray_result']}, caster {probe['caster']}"
             else:
                 work = f"GPU p99 {run['gpu_ms']['p99']:.3f} ms, draw p99 {run['draw_wait_ms']['p99']:.3f} ms"
             print(f"{folder.name} {work}, page routing {run['exposure']['page_routing']}, "
@@ -708,7 +714,7 @@ def paired_geometry(args, directory, name, project, relative_scene):
         raise ValueError("Geometry assets changed during paired runs")
     if args.instrumentation != "timing":
         return {"control_method": args.geometry_control, "pairs": pairs, "diagnostic_only": True,
-                "timing_scope": "Diagnostic counters only. Instrumented draws are excluded from paired timing statistics."}
+                "timing_scope": "Diagnostic only. Instrumented draws are excluded from paired timing statistics."}
     return {"control_method": args.geometry_control, "pairs": pairs, "statistics": pair_statistics(pairs),
             "timing_scope": "Whole-route deltas only. Page counts describe routed sections. Mip ranges describe stream demand "
                             "and residency. Matching reported controls cannot establish identical work or image quality."}
@@ -870,7 +876,7 @@ def transport_rates(frames, instrumentation):
         if not active:
             complete = False
             continue
-        if instrumentation in ("timing", "geometry"):
+        if instrumentation in ("timing", "geometry", "receiver"):
             raise ValueError("Unexpected ray instrumentation.")
         if (stage not in ("reference", "reflections", "ao", "visibility")
                 or not frame["stages"].get(stage, {}).get("executed")
@@ -932,6 +938,25 @@ def check_limits(result, limits):
         raise ValueError(", ".join(failures))
 
 
+def check_receiver(captures, request):
+    for index, frame in enumerate(captures):
+        if request is None or index + 1 != len(captures):
+            if "shadow_receiver" in frame:
+                raise ValueError(f"Unexpected shadow receiver at pose {index}.")
+            continue
+        probe = frame.get("shadow_receiver")
+        if (not isinstance(probe, dict) or probe.get("scope") != "opaque_or_masked"
+                or probe.get("pixel") != list(request[:2]) or probe.get("light_slot") != request[2]
+                or probe.get("frame") != frame["route_sample"]["frame_id"]
+                or any(type(value) is not int for value in (*probe["pixel"], probe["light_slot"], probe["frame"]))
+                or not probe.get("source") or not probe.get("ray_result") or not {"receiver", "caster"} <= probe.keys()):
+            raise ValueError(f"Missing or mismatched shadow receiver at pose {index}.")
+        if frame["stages"].get("view_layers", {}).get("executed"):
+            if type(probe.get("composited_entity")) is not int or probe["composited_entity"] < 0:
+                raise ValueError(f"Missing composited entity for shadow receiver at pose {index}.")
+        return probe
+
+
 def measure_route(args, directory, name, project, relative_scene, fixed_poses=None, asset_cache=None, pair_observations=None):
     scene = project.parent / relative_scene
     if fixed_poses is not None:
@@ -951,12 +976,17 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
         flags.append("--benchmark-sun")
     if args.interactive_publication:
         flags.append("--interactive-publication")
+    if args.shadow_receiver:
+        flags.extend(["--shadow-receiver", ",".join(map(str, args.shadow_receiver))])
     record, report, final = capture(args.exe, scene, directory / "capture", args.size,
                                     [], flags, args.timeout, route=route)
     if (digest != asset_digest(project.parent, asset_cache) or settings != sha256(project)
             or manifest != sha256(scene) or route_digest != sha256(route)):
         raise ValueError(f"{name} inputs changed during capture.")
     summary = summarize(report["captures"], poses, args.warmups, args.technique)
+    receiver = check_receiver(report["captures"], args.shadow_receiver)
+    if receiver:
+        summary.update(shadow_receiver=receiver, diagnostic_only=True)
     if pair_observations is not None:
         pair_observations.extend(geometry_observations(report["captures"], args.warmups))
     summary["fixed_camera"] = verify_route_products(report["captures"])
@@ -981,7 +1011,7 @@ def measure_route(args, directory, name, project, relative_scene, fixed_poses=No
     summary["mip_gaps"] = mip_gaps(report["captures"], args.warmups, summary["configuration_trace"])
     summary["geometry_cooking"] = cooking_metrics(report["captures"], args.warmups, report["pending_at_publication"])
     summary["material_charts"] = chart_metrics(report["captures"], args.warmups)
-    if args.instrumentation in ("timing", "rays"):
+    if args.instrumentation in ("timing", "rays", "receiver"):
         for frame in report["captures"]:
             sample = frame["route_sample"]
             if sample["detailed_gpu"] or sample.get("geometry_intervals") or any(
@@ -1056,11 +1086,26 @@ def main():
     parser.add_argument("--technique", choices=("hard", "filtered", "soft", "ray", "off"), default="hard")
     parser.add_argument("--setting", nargs=2, action="append", metavar=("KEY", "VALUE"),
                         help="Override a render setting in private fixture copies. Repeat as needed.")
-    parser.add_argument("--instrumentation", choices=("project", "timing", "geometry", "rays"), default="project",
-                        help="Use project diagnostics, timing only, geometry counters or ray counters.")
+    diagnostics = parser.add_mutually_exclusive_group()
+    diagnostics.add_argument("--instrumentation", choices=("project", "timing", "geometry", "rays"), default="project",
+                             help="Use project diagnostics, timing only, geometry counters or ray counters.")
+    diagnostics.add_argument("--shadow-receiver", metavar="X,Y,LIGHT",
+                             help="Inspect one opaque or masked receiver at the final pose. Diagnostic only.")
     parser.add_argument("--compare", type=Path, help="Compare final linear images to a previous motion.json")
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per process")
     args = parser.parse_args()
+    if args.shadow_receiver is not None:
+        if not args.route or args.technique == "off" or args.limits or args.path_sweep is not None:
+            parser.error("--shadow-receiver requires one route with shadows and excludes limits and path sweeps.")
+        values = args.shadow_receiver.split(",")
+        if len(values) != 3 or any(not v.isascii() or not v.isdecimal() or len(v) > 10 for v in values):
+            parser.error("--shadow-receiver expects three zero-based integers X,Y,LIGHT.")
+        args.shadow_receiver = tuple(map(int, values))
+        width, height = map(int, args.size.split("x"))
+        x, y, light = args.shadow_receiver
+        if x >= width or y >= height or light >= 2**32:
+            parser.error("--shadow-receiver pixel or light slot is out of range.")
+        args.instrumentation = "receiver"
     if args.frames < 2 or args.warmups < 0 or args.frames + args.warmups > 4096 or args.timeout < 1:
         parser.error("Use at least two frames, nonnegative warmups, at most 4096 total draws and a positive timeout.")
     if any(key in ("shadow_method", "shadow_filter") for key, _ in args.setting or []):
@@ -1093,7 +1138,7 @@ def main():
     if args.geometry_pairs:
         args.geometry_control = args.geometry_control or "paged"
         if args.geometry_pairs < 1 or args.route not in GEOMETRY or args.compare or args.instrumentation == "project":
-            parser.error("Use positive --geometry-pairs with an imported route, timing, geometry or rays instrumentation and no --compare.")
+            parser.error("Use positive --geometry-pairs with an imported route, explicit diagnostics or timing and no --compare.")
         controlled = geometry_settings(args.geometry_control, True)
         if any(key in controlled for key, _ in args.setting or []):
             parser.error(f"--geometry-pairs controls {', '.join(controlled)}.")
@@ -1132,6 +1177,9 @@ def main():
         "size": args.size, "frames": args.frames, "warmups": args.warmups, "technique": args.technique,
         "settings": args.setting, "compare": str(args.compare.resolve()) if args.compare else None, "routes": {},
     }
+    if args.shadow_receiver:
+        report.update(diagnostic_only=True, shadow_receiver=args.shadow_receiver,
+                      timing_scope="The last pose instruments the opaque or masked receiver. Exclude this route from timing comparisons.")
     try:
         for name in ([args.route] if args.route else FIXTURES):
             project, scene = fixtures[name]
@@ -1160,6 +1208,9 @@ def main():
                         print(f"{name} {key} median paired delta {metric['median_delta']:.3f} ms "
                               f"({metric['improved_pairs']}/{args.geometry_pairs} lower candidate times)")
                 print(result["timing_scope"])
+                continue
+            if args.shadow_receiver:
+                print(f"{name} diagnostic only. Shadow receiver {result['shadow_receiver']}")
                 continue
             gpu = result["gpu_ms"]
             print(f"{name} offscreen GPU p50 {gpu['p50']:.3f} ms, p95 {gpu['p95']:.3f} ms, p99 {gpu['p99']:.3f} ms",

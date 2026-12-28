@@ -452,9 +452,8 @@ Options parse_options(int argc, wchar_t** argv) {
             throw std::runtime_error("--shadow-receiver requires --output lighting, --technique hard|filtered|soft|ray "
                                      "and --capture-report FILE exactly once each.");
         }
-        if (capture.path_samples || capture.indirect_debug != IndirectDebug::None || capture.all_scenes || !capture.camera_route.empty()) {
-            throw std::runtime_error(
-                "--shadow-receiver cannot be combined with --path-samples, --indirect-view, --all-scenes or --camera-route.");
+        if (capture.path_samples || capture.indirect_debug != IndirectDebug::None || capture.all_scenes) {
+            throw std::runtime_error("--shadow-receiver cannot be combined with --path-samples, --indirect-view or --all-scenes.");
         }
         if (receiver->x >= capture.width || receiver->y >= capture.height) {
             throw std::runtime_error("--shadow-receiver pixel lies outside the capture size.");
@@ -501,7 +500,8 @@ void write_usage() {
         << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-scenes] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--path-bounces COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME | --composable-outputs] [--primary-visibility raster|software_ray]\n";
     std::cout << "Capture camera: --capture-camera ENTITY|bounds (default: Scene runtime camera, then lowest camera entity ID)\n";
     std::cout << "Shadow diagnostics: --shadow-receiver X,Y,LIGHT --output lighting --technique hard|filtered|soft|ray "
-                 "--capture-report FILE (zero-based pixel from top left and zero-based evaluated light slot, one scene without a route)\n";
+                 "--capture-report FILE (zero-based pixel from top left and evaluated light slot, opaque or masked surface, "
+                 "last pose on a camera route)\n";
     std::cout
         << "Use --output shadow-visibility --debug-light SLOT for a zero-based light slot. Indirect diagnostics require --output lighting. Use --indirect-view diffuse-weights|diffuse-radiance|specular-weights|specular-radiance. Add --linear for PFM.\n";
     std::cout
