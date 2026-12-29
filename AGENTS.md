@@ -22,6 +22,9 @@ names alone. Report blocked renames and the dependency.
 - Find the owner and callers first. Keep one authority for each responsibility.
   Extend or replace it. Do not keep redundant parallel implementations, registries
   or state models. A separate host, flag or `Experimental` label is no exception.
+- Before adding a retry, cache or fallback, trace the failure to its owner.
+  Check whether changing the representation or ownership removes the need
+  for the extra path. Keep a required fallback and state when it applies.
 - When replacing a path, move its callers, verify the required behavior and remove
   the superseded code, switches, registrations and build entries in the same
   change. Review its tests under the rules below. If a live dependency blocks
@@ -60,6 +63,17 @@ names alone. Report blocked renames and the dependency.
 
 ## Tests and delivery
 
+- For a change [across systems](docs/DESIGN.md#working-across-systems),
+  trace the user operation to its readers. State
+  [what should change](docs/DESIGN.md#what-should-change) and what must
+  remain valid. Check a fixed input, then let the result drive
+  [the downstream workflow](docs/DEVELOPMENT.md#check-a-change-across-systems).
+  Check work separately from output when claiming reuse or independence.
+- An intentional approximation needs a suitable reference and explicit
+  limits for the intended use. Keep the claim open if either is missing.
+  A previous screenshot can miss the detail under study. Check
+  [combined effects](docs/DESIGN.md#expected-visual-differences) before
+  treating agreement at one stage as evidence for the whole.
 - Before writing a test, name the plausible break and observable outcome. Exercise
   the real entry point against an independent expectation. For working behavior,
   show the check rejects a known bad case or temporary fault. Remove injected

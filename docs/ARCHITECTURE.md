@@ -1456,11 +1456,13 @@ TajsGeometry resolves every view through [GeometryDemand](../engine/renderer/geo
 The ordinary default is exact indexed geometry. A single unchanged source is
 implicit, avoiding a per-placement choice table. CPU whole-mesh and fixed-page
 comparisons, indexed clusters and the virtualized provider obey the same
-reader rules. Camera simplification preserves a separate exact source for
-active shadow and ray readers. A level-zero cluster reorder with complete
-face correspondence can serve all three readers in one row. A scene with
-no eligible static detail and no pending page cooks reuses its mesh selection across camera poses. Terrain
-selection and GPU visibility still evaluate the current view.
+reader rules. With projected camera LOD, active shadow and ray readers
+normally request the exact source. The [world-space path setting](#world-space-path-lod)
+and matched-cut control have different requirements. A level-zero cluster
+reorder with complete face correspondence can serve all three readers
+in one row. A scene with no eligible static detail and no pending page
+cooks reuses its mesh selection across camera poses. Terrain selection
+and GPU visibility still evaluate the current view.
 
 Every selected section retains its evaluated surface key (entity, foliage
 owner, primitive and source page) and its source mesh, including sections
@@ -1524,6 +1526,8 @@ source share a single immutable vertex and index allocation. Each draw
 holds the allocation through its last use. Refinements have independent
 allocations so eviction never requires copying the pinned ranges.
 
+#### Page admission and recovery
+
 The fixed camera path reserves up to 4,096 CPU page rows in publication
 order. A source must fit every page times every placement before it can
 spend refinement bytes. Recovered sources free their rows. If others were
@@ -1581,6 +1585,8 @@ A missed check takes the ordinary admission path without waiting. The
 service drops spare backing under pressure or on source expiration
 during page selection. Disabling a single reader does not evict other readers. Path Reference never requests this backing.
 
+#### Surface publication limits
+
 Raster visibility stores a publication row and a triangle local to its
 draw mesh. For cross-publication comparisons, `capture_source_hits()`
 resolves the completed frame to the full entity and foliage owner IDs,
@@ -1624,14 +1630,20 @@ When the last ray reader leaves a view, publish an empty ray scene and
 retire the view's exclusive atlas and instance tree. A later reader can
 reuse mesh streams or a compatible atlas still held by another view.
 Restoring a released instance tree requires a build.
-One-to-one camera page replacements and threshold edits preserve live ray
-placements and emitter slots when the source stays pinned. Changes to row
-count or consumer roles require a new publication. Adding or removing a
-suffix of raster-only rows can reuse the TLAS when every active ray row
-keeps its physical index and source. A failed publication restores the
-previous row tables along with any changed tree nodes.
-Source residency costs memory even when all camera pages are rejected,
-and instance row changes can still update the TLAS.
+
+[GeometryRecords](../engine/renderer/geometry/geometry_records.h) tracks
+placements and sections across publications. One-to-one camera page
+replacements and threshold edits preserve live ray placements and emitter
+slots when the source stays pinned. Changes to row count or consumer roles
+require a new publication. Failure restores the previous rows and tree nodes.
+
+[RenderScene::ray_placements](../engine/renderer/geometry/render_scene.cpp)
+reserves empty entries for raster-only rows because [TLAS leaves](../engine/renderer/transport/ray_acceleration.cpp)
+address physical rows. A raster-only suffix can resize without moving a
+ray entry. Inserting a row before a live entry can defeat reuse even if
+the ray geometry stayed fixed. This limits [independent packing](DESIGN.md#surface-identity-across-readers).
+Source residency costs memory even when all camera pages are rejected.
+
 Independent cuts can cause false self-shadowing when a coarse receiver
 lies inside its exact caster. Matching logical identity alone does not
 guarantee agreement at the surface. The opt-in geometry trace records
@@ -1846,6 +1858,8 @@ triangles when the three edges and vertex normals agree on local convex
 curvature. This estimates a smooth surface and cannot establish exact
 source correspondence.
 
+#### Shadow receiver projection
+
 A simplified receiver with a linked triangle source in a prepared ray
 scene can [locate that surface](../engine/renderer/shadows/receiver-projection.slang)
 along the camera ray, one pixel's world width to each side. Only a unique,
@@ -1860,9 +1874,13 @@ and recompute the finite segment or map projection, including the cube
 face. The retry tests all casters, including the receiver's own section.
 Ambiguous layers, missing sources, unsupported connections and uncovered
 or deferred map retries retain the original result. Camera depth, material
-evaluation and the requested cut stay unchanged. A
+evaluation and the requested cut stay unchanged. The correction supplies
+no general [surface correspondence](DESIGN.md#surface-agreement) for
+shading, picking or painting. A
 [receiver capture](../tests/native/renderer/indirect_route.cpp) records
 the original point, projection status and any applied correction.
+
+#### Geometry work and capacity
 
 Command overflow uses the finest resident cut. The CPU
 triangle estimate counts that cut, while GPU counts describe selection.
@@ -1883,7 +1901,10 @@ surfaces also retain source triangles and stay out of placement regrouping.
 GPU geometry groups repeated opaque and cutout placements in first-seen
 mesh order before publication. Fixed camera geometry keeps source order.
 The first submission at an exactly equal depth can therefore win a
-different surface identity after grouping. When placement counts exceed 4,096 but unique
+different surface identity after grouping. Check coincident surfaces
+separately from [fixed reader reuse](DESIGN.md#exercising-surface-contracts).
+
+When placement counts exceed 4,096 but unique
 geometry fits, the renderer can retain the original index range and one
 coarse forest cut per mesh. The camera chooses a range per placement at
 draw time. Mapped shadows and rays use the original mesh, even for these
@@ -1910,6 +1931,8 @@ one immutable GPU allocation and retire together.
 Unfunded sources stay exact. Camera motion can reuse this
 publication across positions while projection or source edits invalidate it.
 
+#### World-space path LOD
+
 World-space path LOD is an optional placement-level error budget in
 metres. A conservative transform norm scales each source simplification
 error. The selected triangles serve both primary and secondary path hits.
@@ -1924,6 +1947,8 @@ the world bounds and the projection's diagonal field of view. This covers
 any rotation at the current eye position plus the translation allowance.
 Offscreen placements stay available for secondary rays. Distance changes
 can still change the selected level and require new atlas membership.
+
+#### Camera selection and reuse
 
 Interactive CPU paging can keep exact source streams when the aligned
 vertex and index buffers of all unique eligible meshes fit the page
@@ -1960,6 +1985,17 @@ Exact page and cluster permutations map hits back to section-local source
 triangles. Recovering a source face requires the matching native mesh.
 Simplified pages can leave exact queries incomplete. Path Reference uses
 the original geometry.
+
+#### Material bindings and mip demand
+
+[MaterialTextures](../engine/renderer/materials/material_textures.cpp)
+visits base and layer bindings, but `mip_pin` recognizes specific material
+fields by address. A layer normal can therefore take the generic pin even
+when a base normal could stream. When a refreshed row has a masked layer,
+`same_bindings` declines the shortcut. That can trigger preparation for
+the publication while cached GPU textures remain reusable. Compare
+[binding requirements](DESIGN.md#material-requirements-for-geometry)
+separately from upload counts.
 
 Interactive raster views can also limit [material mip uploads](../engine/renderer/materials/material_mips.cpp).
 Views merge projected footprint requests for compressed and uncompressed sRGB opaque
@@ -2029,11 +2065,19 @@ view layers. Retaining an exact source for a caster or ray alongside
 camera pages cannot add a second projected request or draw a second pane.
 
 Software primary hits, traced reflections, probe updates and path integration
-can shade surfaces outside the camera footprint. These views keep complete
-products even while waiting for the acceleration structure. Diagnostic
-outputs also keep complete products. The GPU panel and the capture's
-`material_mips` report show the publication policy and the first ray
-consumer blocking a streaming request, even if admission denies the output.
+can need shading inputs outside projected raster demand. In
+[`publication_for`](../engine/renderer/frame/frame_plan.cpp), a required
+ray stage classified by `ray_needs_full_material` as a shading reader
+disables mip streaming for the publication. These views keep complete
+products even while waiting for acceleration. Diagnostic outputs also
+keep complete products. This policy is separate from
+[geometry selection](../engine/renderer/geometry/geometry_demand.h).
+Changing path LOD alone does not enable
+[streamed shading at ray hits](DESIGN.md#streamed-ray-queries).
+
+The GPU panel and the capture's `material_mips` report show the publication
+policy and the first ray consumer blocking a streaming request, even if
+admission denies the output.
 The completed pass list identifies what actually executed. A streaming
 policy alone establishes neither a promotion nor a particular sampled level.
 
@@ -2046,12 +2090,21 @@ and other unsupported bindings. The result is independent of traversal
 order. A complete coarse tail needs no promotion. The per-frame counts
 charge each pinned product once, even when several materials reference it.
 
+The [device residency manager](#device-residency) already arbitrates
+physical allocation. Shared mip scheduling still runs through each view's
+[`update_mips` and `release_mip_demand`](../engine/renderer/materials/material_mips.cpp).
+These paths inspect peer claims and can abandon a promotion or demote the
+shared stream. Check [stream ownership](DESIGN.md#resources-and-caches)
+separately from device admission and per-view descriptor updates.
+
 The frame's finest requested, merged, admitted and resident mips can refer
 to different products. Count products below the view's requested detail
 separately. Admission records the view's own claim, including unfinished
 transfers. A peer can fund a finer level. The endpoint inventory reads
 each view's descriptor, which can still expose an older suffix until
 that view prepares again.
+
+#### Draw ranges and culling
 
 **Mesh cluster culling** partitions eligible static meshes into ranges of
 at most 64 vertices and 124 triangles. When a visibility block selects
@@ -2386,7 +2439,9 @@ authoritative when availability changes.
 The evaluated snapshot supplies geometry, material slots, lights, media
 and environment to primary visibility, shadow queries, indirect lighting
 and path transport. Draw and acceleration structures may reorder primitives.
-Each hit must recover the same source instance row and vertex modulation.
+For the same evaluated hit, recover the matching source instance and
+vertex modulation through the [current row mapping](#surface-publication-limits).
+A different cut can change the hit and its interpolation.
 
 Rasterization supplies texture gradients directly. Visibility-buffer
 resolve reconstructs them from the triangle. Ray hits and deferred guide
@@ -2425,11 +2480,16 @@ a valid constant UV field.
 
 The [material sampler](../engine/renderer/materials/material-sampling.slang)
 computes isotropic mip levels from the longer transformed texel gradient,
-including for default trilinear filtering. Hardware gradient estimates can
-differ for oblique footprints. GPU diagnostics and capture reports identify
-the effective primary sampling policy. A traced hit without ray gradients
-can differ in color from a minified raster sample even when the triangle
-and texture coordinates agree.
+including for default trilinear filtering. It gets dimensions at level zero
+of the bound view. For a [resident suffix](#material-bindings-and-mip-demand),
+this can change the minification decision or the selected product mip
+even when the desired levels are still present. See the [odd-width
+control](DESIGN.md#addressing-and-reconstruction) for the intended behavior.
+
+Hardware gradient estimates can differ for oblique footprints. GPU diagnostics
+and capture reports identify the effective primary sampling policy. A traced
+hit without ray gradients can differ in color from a minified raster sample
+even when the triangle and texture coordinates agree.
 
 The evaluated mesh owns the tangent UV set. Its identity travels with
 the material row across page replacements and ray instance reordering.
@@ -2508,10 +2568,12 @@ screen-space resolve. The receiver position and normal come from the same
 homogeneous interpolation and explicit triangle derivatives as lighting.
 Native raster interpolation can round those values differently. A small
 change in projected position or bias can cross a shadow texel or depth
-threshold and flip a hard-shadow sample. Check scene-linear differences
-alongside exact coverage, triangle IDs and an unshadowed control when
-comparing historical results. Points and lines use a native
-depth-tested draw.
+threshold and flip a hard-shadow sample. For matching exact surfaces,
+check coverage and triangle IDs alongside scene-linear differences and an
+unshadowed control. For different cuts, inspect
+[changed coverage](DESIGN.md#expected-visual-differences) and
+[shadow detail](DESIGN.md#checking-shadow-detail) separately. Points
+and lines use a native depth-tested draw.
 Post-depth occlusion requires a consuming geometry pass, depth prediction
 or explicit measurement. With composable visibility-buffer shading and
 frustum culling, the occlusion switch requests previous-depth prediction.
