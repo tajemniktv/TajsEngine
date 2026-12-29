@@ -5,9 +5,15 @@ TajsEngine is a private, personal engine under active development.
 ## Intent and vocabulary
 
 Read the relevant [Design](docs/DESIGN.md) contracts and [vocabulary](docs/DESIGN.md#vocabulary)
-first. Surface consequential decisions before committing to them.
-Change a guarantee only by explicit decision.
-DESIGN.md serves as an explicit design direction and architectural goal.
+first. Design defines intended behavior and the target architecture.
+Surface consequential decisions before committing to them. Change a
+guarantee only by explicit decision.
+
+Before substantial work, read the [Roadmap](docs/ROADMAP.md). Use its
+current objective and completion criteria to choose the next useful change
+when the user leaves scope open. Follow explicit requests, including
+research outside that objective. Keep such work bounded by the question
+it answers. Milestone numbers impose no implementation order.
 
 Use **Design vocabulary** even when existing code differs. Apply
 [Conventions](docs/CONVENTIONS.md) for identifier style. When changing a concept
@@ -115,3 +121,9 @@ explains current boundaries, mechanisms and limitations. Keep procedures in
 [Development](docs/DEVELOPMENT.md) and coding policy in Conventions. Update
 implementation guidance when it becomes inaccurate. Report conflicts with
 Design. Routine implementation changes need no prose update.
+
+Update the Roadmap when a priority, dependency or milestone outcome changes.
+Link the evidence for the affected claim and state what remains unverified.
+Keep task lists and run details on the relevant issue or PR. Closing an issue
+or merging an implementation alone cannot qualify a capability or select a
+default.
