@@ -108,12 +108,12 @@ startup sequence, frame schedule or library dependency.
 | [Interfaces and tools](#interfaces-and-tools) | [TajsUI](#tajsui) · [Widget lifetime](#widget-lifetime-and-layout) · [Editor terminology](#editor-terminology) · [Windows and docking](#windows-and-docking) · [Specialized editors](#specialized-editors) · [Selection and focus](#selection-and-focus) |
 | [Authoring and Play](#authoring-and-play) | [Editor World](#editor-world) · [Simulate](#simulate) · [Play in Editor](#play-in-editor) |
 | [Research and comparison](#research-and-comparison) | [Everyday controls](#everyday-controls) · [Lab workspace](#lab-workspace) · [Fixtures and experiments](#fixtures-and-experiments) · [Runs](#runs-and-reproduction) · [Captures](#snapshots-and-captures) |
-| [Surfaces and image formation](#surfaces-and-image-formation) | [TajsRenderer](#rendering) · [From a change to a frame](#from-a-change-to-a-frame) · [Output and debug views](#output-and-debug-views) · [Profiling](#profiling) |
+| [Surfaces and image formation](#surfaces-and-image-formation) | [TajsRenderer](#rendering) · [View choices](#what-a-view-requests) · [From a change to a frame](#from-a-change-to-a-frame) · [Output and debug views](#output-and-debug-views) · [Profiling](#profiling) |
 | [TajsGeometry](#tajsgeometry) | [Surface identity](#surface-identity-across-readers) · [Canonical geometry](#canonical-geometry) · [Execution](#geometry-execution) · [Readers](#one-surface-several-readers) · [Material requirements](#material-requirements-for-geometry) |
 | [TajsRT](#tajsrt) | [Spatial queries](#spatial-queries-and-acceleration) · [Streamed rays](#streamed-ray-queries) · [TajsBVH](#acceleration-and-ray-cost) |
 | [TajsMaterials](#tajsmaterials) | [Create a material](#creating-a-native-material) · [Shared contract](#shared-material-contract) · [Properties](#native-properties) · [Coverage](#coverage-before-shading) · [Scattering](#scattering-and-transport-boundary) · [Decals](#decals) |
 | [Textures](#texture-processing) | [Ownership](#texture-and-material-ownership) · [Streaming](#texture-streaming) · [Virtual texturing](#streaming-virtual-texturing) · [Sampling](#addressing-and-reconstruction) · [Replacement](#a-material-changes-twice) · [Invalidation](#what-changes-invalidate) |
-| [TajsLighting](#tajslighting) | [Composition](#composing-techniques) · [Light transport, TajsPT and TajsAO](#light-transport) · [TajsShadows](#tajsshadows) · [Virtual shadow maps](#virtual-shadow-maps) · [TajsGI](#tajsgi) |
+| [TajsLighting](#tajslighting) | [Composition](#composing-techniques) · [Light transport and TajsPT](#light-transport) · [TajsShadows](#tajsshadows) · [Virtual shadow maps](#virtual-shadow-maps) · [TajsGI and TajsAO](#tajsgi) |
 | Final image | [Reconstruction and presentation](#reconstruction-and-presentation) · [Temporal history](#history-acceptance-and-publication) · [Expected differences](#expected-visual-differences) |
 | [Qualification](#qualification) | [Reference hierarchy](#reference-hierarchy) · [Conformance](#conformance-and-uncertainty) · [Surface exercises](#exercising-surface-contracts) · [Material checks](#material-qualification-and-open-choices) · [Texture checks](#texture-qualification) |
 | Design decisions | [Evidence](#evidence-for-a-decision) · [Design checks](#design-checks) · [Open and deferred work](#open-and-deferred-work) |
@@ -168,7 +168,7 @@ TajsShadows can use shadow maps, ray queries or a combination of the two.
 | [TajsLighting](#tajslighting)                  | The common lighting framework. It defines what each contribution means and how methods combine to produce illumination.          |
 | [TajsShadows](#tajsshadows)                    | Visibility and transmittance along lighting connections, including shadows from directional and local lights.                    |
 | [TajsGI](#tajsgi)                              | The branch of TajsLighting covering indirect diffuse and indirect specular illumination.                                         |
-| [TajsAO](#light-transport)                     | Ambient occlusion for a declared unresolved ambient term.                                                                        |
+| [TajsAO](#tajsgi)                              | Ambient occlusion for an unresolved ambient diffuse term.                                                                        |
 | [TajsPT](#light-transport)                     | Path integration shared by interactive rendering and Path Reference. One integrator can estimate several lighting contributions. |
 | [TajsScaler](#reconstruction-and-presentation) | Provisional name for scaling research. Identify the actual reconstruction technique in results.                                  |
 
@@ -266,7 +266,7 @@ state. The preview viewport is one part of that presentation.
 | **Fallback**                                     | An alternative used when the requested result cannot be supplied. A geometry fallback can use an exact retained mesh or an acceptable proxy. Report which was used and why.                                                    |
 | **Representation**                               | A physical form serving a reader, such as indexed streams, cluster pages, ray acceleration input or a collision shape.                                                                                                         |
 | **Cluster / page / cut**                         | A cluster groups geometry for processing. A page groups data for transfer and residency. A cut selects hierarchy elements that together represent the required surface.                                                        |
-| **LOD / residency / winner**                     | Level of detail describes a representation's fidelity. Resident alternatives are available to choose from. The winner is the representation that actually supplied a sample.                                                   |
+| **LOD / residency / winner**                     | Level of detail describes a representation's fidelity. Residency supplies backing. A reader also needs a valid mapping and compatible inputs. The winner is the representation that actually supplied a sample.                                                   |
 | **Correspondence**                               | The mapping between a result and a named input. Object identity, section identity and a known original face are distinct claims.                                                                                               |
 | **Source triangle / source face**                | A source triangle belongs to a named section before reordering or simplification. A source face is the boundary supplied by the producer. Two triangles can come from one quad. Recover the face through the recorded mapping. |
 | **Exact / approximate / incomplete**             | Exact names a reference and its numeric conventions. Approximate permits stated error. Incomplete means required coverage or evidence is missing. A proven miss differs from an unknown answer.                                |
@@ -1638,7 +1638,7 @@ limits and failure behavior, or a different split of the operation.
 | Animation and physics | Read a named starting pose and apply the declared drive policy.                           | Publish the resolved pose and pass valid contact or motion results to the next consuming stage.             |
 | Temporal rendering    | Use compatible prior observations or initialize without history.                          | Make the new history available only to a compatible successor.                                              |
 | Editor preview        | Display a working value under the current edit target.                                    | Commit one transaction or cancel. A delayed preview cannot reinstate a canceled value.                      |
-| Picking               | Decode the displayed identity against the publication that produced it.                   | Resolve the intended target in the current document before editing. Reject an expired or ambiguous mapping. |
+| Picking               | Resolve the display sample and layer against the retained [rendered observation](#one-surface-several-readers).                   | Resolve the intended target in the current document before editing. Reject an expired or ambiguous mapping. |
 
 Keep the first usable state explicit. The first frame needs a way to
 obtain initial geometry coverage and discover missing pages before feedback
@@ -3330,6 +3330,13 @@ part of this workflow.
 
 ## Surfaces and image formation
 
+**Direction.** Build a physically based renderer for dynamic worlds.
+Editing a light, material or placement should work in the editor without
+starting gameplay or requiring a full lighting bake. Share the authored
+scene, physical units and surface laws across interactive and reference
+views. Identify each approximation and measure its effect on the
+[complete frame](#workloads-on-the-target-pc).
+
 Start with the requested observation. A viewport needs an image, a pick
 needs an identity and an acoustic query may need only obstruction. They
 can share [surface definitions](#surface-identity-across-readers) while
@@ -3359,35 +3366,59 @@ streaming run can intentionally use different populations. Record that choice.
    Distinguish planned, cached, executed, completed and displayed work. A debug
    output can itself change demand.
 
-Composable Lighting and Path Transport share one set of contributions
-defined by [TajsLighting](#tajslighting). The view's [settings](#settings-and-effective-behavior)
-select the terms. The plan assigns responsibility for estimating each one.
-Changing the approach preserves the meaning of direct diffuse, indirect
-specular and the other terms. Mark unused choices inactive. Disabling a
-shadow method must remove ray work exclusive to that method. A capture
-can require extra work without changing saved project settings.
+#### What a view requests
 
-| Lighting approach       | Guarantee                                                                                                                                                       |
-|-------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Composable Lighting** | Independently controllable contributions, including direct diffuse and specular. Several techniques can cooperate within each contribution.                     |
-| **Path Transport**      | TajsPT integrates light paths with explicit sampling, termination, bounce, work and reconstruction policies. Show which contributions can actually be isolated. |
+**One composable renderer.** Resolve four choices for each view.
+The planner checks that they work together. Expose the
+[requested and effective choices](#settings-and-effective-behavior)
+and explain any restriction at the boundary that imposes it.
 
-Choose primary visibility separately. Rasterization can write a visibility
-buffer for deferred surface shading. Ray tracing finds the primary hit with
-camera rays. Both use the same surface and material definitions. Check that
-the chosen provider supplies every input the lighting method requires.
+| Question | Decision |
+|---|---|
+| What should the view return? | Final lighting, a [named diagnostic](#output-and-debug-views) or the Path Reference override. An inspection can request extra work without changing saved settings. |
+| What did the camera see? | Raster coverage or software camera rays supply a primary observation. Provide [identity](#surface-identity-across-readers), depth, orientation, attributes, footprint and layers as needed by the reader. |
+| What reaches the camera? | [TajsLighting](#tajslighting) defines contributions. Select the enabled terms, assign estimators and resolve the visibility, sampling and other inputs each needs. |
+| How does it become an image? | Choose compatible [accumulation, reconstruction and presentation](#reconstruction-and-presentation) for the actual signals, grids, motion and histories. |
 
-**Path Reference** uses TajsPT to produce a converging native-resolution
-control. Pin the seeds, sample count, path depth and reset conditions. Bypass
-interactive approximations, caches that change the estimator, upscaling and
-frame generation. Optimizations that preserve the reference result can stay.
-Keep the raw output available for [independent checks](#reference-hierarchy).
-Selecting the reference leaves saved interactive settings intact.
+A visibility buffer records which primitive won a raster sample. Fusing
+surface reconstruction and shading or splitting them into separate passes
+changes execution. Compare them at the same coverage and sampling.
+A software camera ray can feed the same lighting question. A raster first
+hit can start a path. Neither choice determines how secondary hits are
+found. Keep ordered layers, points, lines and medium crossings explicit
+where one opaque winner cannot describe the observation.
 
-**Direction.** Expose Reference as a Path Transport profile and let any
-viewport request it temporarily for comparison. Both entry points use the
-same reference settings. Disclose changes to primary visibility, geometry
-or sampling so a difference can be attributed to the right stage.
+**Composable Lighting** exposes independent contributions and their
+methods. **Path Transport** requests path integration by TajsPT with
+explicit sampling, bounce, work and reconstruction policies. It uses
+the same [contribution definitions](#light-transport). TajsPT can own
+several terms together. A [partial assignment](#composing-techniques)
+needs a supported composition. Report the terms the integrator can
+isolate. Mark unused choices inactive.
+
+**Path Reference** requests a native-resolution, converging control from
+TajsPT. Expose it as a temporary viewport override and, when selected
+as a Path Transport profile, use the same reference settings. Preserve
+authored scene and material choices. Request the complete supported
+contribution set, independent camera rays, source detail and reference
+sampling. Pin seeds, samples, depth and reset conditions. Bypass interactive
+work limits, estimator-changing caches, denoising, upscaling and frame
+generation. Preserve the raw linear result. Returning to Final restores
+the interactive choices.
+
+Report any primary substitution and incomplete secondary population.
+Limit the [comparison](#reference-hierarchy) to what the run can establish.
+A full reference includes light deliberately disabled in a partial view.
+Compare matching terms or restore matching intent before judging error.
+An optimized reference still has to preserve its declared target.
+
+**Planning under pressure.** Walk back from each requested output to its
+inputs, including work needed to refresh a cache. Keep that demand separate
+from what can execute now. If a reflection needs an acceleration structure
+that is still building, a permitted fallback can serve this frame. It must
+not erase the request that lets the reflection recover. Once a plan is
+selected, a failed input needs an explicit alternative or a new plan.
+See [current planning](ARCHITECTURE.md#frame-planning) for the limits.
 
 #### From a change to a frame
 
@@ -3444,11 +3475,13 @@ paths generated by the material.
 ### TajsGeometry
 
 **Direction.** TajsGeometry is the single primary geometry system. Its target
-is GPU-driven virtualized geometry. It owns evaluated surface correspondence,
-geometry products, hierarchy, error, geometric demand and the mapping to
-resident backing. World owns placement and time. Readers declare their extent,
-projection, tolerance, completeness and freshness requirements. Shared resource
-management arbitrates physical capacity across domains and views.
+is fully GPU-driven selection, culling and indirect command generation
+for virtualized geometry. Graphics owns device queue submission.
+It owns evaluated surface correspondence, geometry products, hierarchy,
+error, geometric demand and the mapping to resident backing. World owns
+placement and time. Readers declare their extent, projection, tolerance,
+completeness and freshness requirements. Shared resource management
+arbitrates physical capacity across domains and views.
 
 #### Surface identity across readers
 
@@ -3596,11 +3629,28 @@ three observations for each reader and region.
    target and request missing inputs for a later publication. A selected
    cluster can still lose visibility at a sample.
 
-A missing child must be identifiable without first drawing it. Keep enough
-reachable metadata to request it and enough resident coverage to finish the
-frame. Replace a region only when the replacement covers it coherently. Avoid
-holes and duplicate coverage during refinement. A lost or late request can
-delay detail. It must never authorize an unmapped read.
+Choose detail per placement and reader. A **cluster** is a unit of
+processing, a **replacement group** defines the complete exchange between
+coarser and finer coverage, and a **page** is a unit of storage and
+transfer. Their boundaries can differ. Keep enough reachable metadata
+to request absent children. Secure compatible coverage, mappings and
+work capacity for the entire exchange before retiring the previous cut.
+A missing sibling or a full command buffer must never leave a hole,
+double coverage or an unmapped read.
+
+A nearby tree and a thousand distant copies can share a page without
+sharing a cut. Move just the nearby tree. Keep the distant projections
+and their budgets fixed. Check shared transfers and the work selected
+for the distant trees. Identical images can hide a global increase in
+submitted triangles.
+
+**Visibility.** Carry surviving placement and cluster identities through
+culling and compaction. Reject only on evidence valid for this reader.
+Previous depth can predict the first work to submit. Reconsider uncertain
+rejections against current evidence or draw them before finalizing this
+frame's visibility. A camera rejection cannot cull an off-screen caster
+or secondary hit. Move a masked occluder, cut the camera and promote a
+page. Compare with culling disabled at the same cut, jitter and pose.
 
 For example, the camera can request finer geometry for a doorway while a
 shadow view still needs its frame as a caster. The GPU draws a complete
@@ -3650,9 +3700,16 @@ specialized geometry and procedural producers.
 | Shadow map or ray | Compatible receiver and eligible casters over the projection or segment, including off-screen masks and transmission | Use a qualified alternative or report the gap. An unresolved potential blocker prevents a clear answer. |
 | Reflection, GI or interactive path | Secondary regions, accepted hits and signals needed at each bounce, with a declared footprint policy | Follow [streamed ray queries](#streamed-ray-queries). A camera rejection cannot exclude an indirect contributor. |
 | Path Reference | Frozen evaluated source, full required products and reference sampling rules | Wait or report unavailable. Keep interactive substitutions out of the reference. |
-| Visible pick | Winning object and layer from the presented sample | Resolve the retained publication or report that the sample expired. |
+| Visible pick | Object and layer from the identified rendered observation under a declared selection rule | Resolve the retained publication or report an expired or ambiguous target. |
 | Face editing or painting | Valid ancestry for the named element or coordinates on the editing target, with the agreed sampler and cutoff for a masked pick | Refine or reject an ambiguous target before writing. |
 | Physics | Collision shapes and filters for the simulation step | Follow the [collision contract](#physics-and-collision) independently of render detail. |
+
+A displayed pixel can combine multiple surfaces, times or rendered frames.
+For a visible pick, define how display coordinates map to a rendered sample
+and how ordered layers participate. A generated frame supplies no new
+geometry observation. If the mapping is ambiguous, obtain a fresh pickable
+observation or offer an explicit source query. Revalidate the target
+against the working document before applying an edit.
 
 The [current GPU detail implementation](ARCHITECTURE.md#geometry) is an
 opt-in path. Production intent does not qualify today's defaults. CPU reference
@@ -4238,11 +4295,14 @@ dimension restrictions are described in [Architecture](ARCHITECTURE.md#geometry-
 4×4 block formats use `ceil(W/4)` blocks per row and `ceil(H/4)` block rows,
 including levels smaller than one block. Record payload and physical residency
 independently when padding, mapping granularity or shared backing affects cost.
-Decode and measure the chosen block format against the same levels without
-block encoding. An uncompressed normal control needs XYZ and, to isolate
-compression from reconstruction, a second uncompressed control with XY and
-the same Z reconstruction. XY discards original Z and cannot recover the
-length of a filtered XYZ mean. Codec selection does not establish a loss bound.
+Compare each decoded block format with the same uncompressed mip levels.
+For normals, compare signed XYZ, uncompressed XY with reconstructed Z
+and the encoded product under the same filter. Separate loss of Z from
+block compression. A nonnegative Z is insufficient. At unit strength the
+vector `(0.3,0,0.4)` normalizes to `(0.6,0,0.8)`. Keeping its raw XY and
+reconstructing positive unit Z gives about `(0.3,0,0.954)`. State the
+hemisphere, normalization stage and treatment of length lost to filtering.
+Check both base and layer normals against the intended shading.
 
 #### Texture streaming
 
@@ -4385,18 +4445,27 @@ use `mod(i,n) = i - n floor(i/n)` for negative as well as positive indices.
   `lerp(lerp(T00,T10,f.x), lerp(T01,T11,f.x), f.y)`, where
   `lerp(a,b,t) = (1-t)a + tb`. Apply transfer decoding to taps before filtering.
 
-For isotropic gradient sampling, let `D = (W,H)` at view level zero and let
-`dx,dy` be the transformed UV gradients. The material sampler uses
+For isotropic gradient sampling, let `D = (W,H)` at **cooked product level
+zero** and let `dx,dy` be the transformed UV gradients. Compute
 `rho² = max(dot(D*dx,D*dx), dot(D*dy,D*dy))` and
 `lambda = 0.5 log2(max(rho²,1e-20))`. Use magnification at level zero when
 `lambda <= 0`, except when magnification is linear, minification is nearest
 and a mip filter is enabled, in which case the crossover is `0.5`.
-Otherwise use minification and the selected mip filter. With no mip filter,
-sample level zero. For nearest mip selection, clamp `lambda` to the view's
-level range and choose `floor(lambda + 0.5)`. For linear mip selection,
-clamp first, sample the enclosing levels and blend by the fractional part.
-Resolve texel coordinates at each level's extent, including when both mip
-samples use nearest texels.
+Otherwise use minification. With no mip filter request product level zero.
+
+Keep the chosen filter and the unclamped demand. For an allowed lookup
+in a [resident suffix](#residency) `[b,L]`, clamp the requested level to
+that range. For nearest mip selection round the clamped level with
+`floor(level + 0.5)`. For linear mip selection blend its enclosing levels
+by the fractional part. Map product level `i` to view level `i − b` and
+resolve taps at that level's actual extent. Report any substitution.
+
+**Check.** For widths `129, 64, 32, …` and a horizontal UV gradient of
+`0.022` per pixel with no other variation, `lambda ≈ 1.505` selects
+product mip 2 with nearest mip filtering. Removing only mip 0 must still
+select mip 2. Recomputing from width 64 gives `0.494` and incorrectly
+selects product mip 1. A [view-relative estimate](ARCHITECTURE.md#lighting-contributions)
+needs separate qualification.
 
 An explicit base-level lookup uses the magnification filter on the named
 representation. Record the footprint source and actual level or levels.
@@ -4463,6 +4532,13 @@ Preserve finite signed and HDR values in float inputs where the signal permits.
   For stochastic coverage over a uniform sample `u ∈ [0,1)`, accept when
   `u < alpha`. Report the generator, seed, sample dimensions and policy.
   Optical transmission is evaluated by transport after geometric acceptance.
+- A stochastic estimate of ordered blending counts alpha once. Preserve
+  the required joint probabilities across layers and the same decision
+  when replaying a fixed sample after a physical row move. Two black,
+  non-transmitting layers at half opacity over white should leave one
+  quarter of the background on average. Reusing the same uniform draw
+  for both leaves half. If both cutoff and blend are requested, declare
+  how they compose or reject that combination.
 - Texture mips that preserve projected coverage can change individual
   decisions. Quantify ambiguity or refine near exact decision boundaries.
   Missing coverage data is incomplete unless a declared substitute can meet
@@ -4500,12 +4576,14 @@ exposure have separate contracts.
   `F = (r_s² + r_p²)/2`, with
   `r_s = (η_i c_i − η_t c_t)/(η_i c_i + η_t c_t)` and
   `r_p = (η_t c_i − η_i c_t)/(η_t c_i + η_i c_t)`.
-  For tinted dielectric reflection, the lossless specular interface
-  transmits `1 − F` per RGB channel before tint, absorption and transport
-  factors. Apply this split to smooth and rough interfaces, including
-  screen and environment approximations. A scalar event probability
-  must preserve both events whenever any channel needs them. Diffuse
-  substrate allocation retains its separate maximum-channel rule.
+  Let `F_rgb` be the reflected fraction after the interface's specular
+  tint and strength. A lossless specular split leaves `1 − F_rgb` per
+  channel before transmission tint, absorption and transport factors.
+  Apply this to smooth and rough interfaces, including screen and
+  environment approximations. A scalar event probability must preserve
+  both events whenever any channel needs them. The native diffuse
+  substrate instead reserves `1 − max(F_rgb)` per modeled crossing.
+  The specular-glossiness workflow uses `1 − max(F₀)` once.
   A Schlick reflection fit with
   declared `F₀` and `F₉₀` uses `F₀ + (F₉₀ − F₀)(1 − cos θ)⁵`.
   Rough dielectric refraction needs its own half-vector and solid-angle
@@ -4656,8 +4734,10 @@ single error limit is established for every signal, device and reader.
 
 ### TajsLighting
 
-**TajsLighting** defines which light contributes to a pixel and how to count
-each contribution once. **TajsGI** groups the indirect contributions. **TajsShadows** answers how much light gets through on a connection. **TajsPT** can integrate many contributions together in one path calculation.
+**TajsLighting** defines which light contributes to a pixel and how to
+count each contribution once. **TajsGI** groups the indirect contributions.
+**TajsShadows** answers how much light gets through on a connection.
+**TajsPT** can integrate many contributions together in one calculation.
 
 Keep the contribution, method and implementation visible in diagnostics.
 For example, a direct light sample requires visibility. TajsShadows can
@@ -4665,7 +4745,7 @@ choose a composition that consults a map and refines uncertain samples with
 TajsRT. Report which technique answered and what the other stage contributed.
 The map lookup and ray test can share one pass or run in separate passes.
 
-Consider a lamp beside a red wall and a glossy white floor.
+Consider a lamp with a point light beside a red wall and a glossy white floor.
 
 | What the floor shows                                | How TajsLighting accounts for it                                          |
 |-----------------------------------------------------|---------------------------------------------------------------------------|
@@ -4727,14 +4807,47 @@ Count projected cosine, visibility, emission and each light path once.
 Geometric orientation separates reflection and transmission. Define medium
 entry, exit, extinction and transmittance for supported boundaries.
 
-| Contribution or operation      | Responsibility                                                                                                                                                                             |
-|--------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Direct light                   | Evaluate enabled lobes from declared emitters with consistent units, attenuation and sampling. Keep mesh emission and sampled emitter distributions consistent with the evaluated surface. |
-| [Direct shadows](#tajsshadows) | Supply visibility or transmittance for a direct light sample.                                                                                                                              |
-| [Indirect light](#tajsgi)      | Account for diffuse and specular indirect contributions exactly once.                                                                                                                      |
-| TajsAO                         | Declare which unresolved ambient term is modulated. Avoid applying occlusion again to already integrated visibility.                                                                       |
-| Environment                    | Control visible background and incident illumination separately. Account for celestial lights, emissive geometry and environment sampling without duplication.                             |
-| TajsPT                         | Integrate the requested path contributions for interactive or reference purposes. Preserve valid black samples and report actual work and convergence.                                     |
+**Camera contributions.** Classify a path at its first scattering event.
+A null crossing or pure attenuation preserves the camera classification.
+A ray that reaches the sky after scattering in fog supplies light to the
+fog. Hiding the background must leave that illumination available.
+Use these TajsEngine controls regardless of how the light was sampled.
+
+| Contribution | What the switch controls |
+|---|---|
+| Visible emission | Self-emission seen directly by the camera. Preserve unlit base color and the emitter's availability to other receivers. |
+| Direct diffuse and direct specular | The diffuse and specular shares of reflected analytic lighting at this receiver. Include each light's visibility and the projected cosine once. |
+| [Indirect diffuse and indirect specular](#tajsgi) | Remaining reflected light classified by the receiving lobe, including incident environment, reflected mesh emission and later bounces. |
+| Transmission | Light crossing to the opposite side by diffuse or specular transmission, including the applicable interface response and material absorption. |
+| Visible background | Radiance seen on a camera miss before any scattering. Control [incident environment lighting](#sky-and-incident-illumination) separately. |
+| Participating media | Emission, scattering and extinction over the applicable segments. Attenuate the light behind a segment once. Distinguish this from absorption already assigned to a material. |
+
+Compute physical weights before applying the contribution switches.
+Removing a term cannot transfer its energy to another lobe or disable
+the light needed at a later vertex. Turning off visible emission can remove
+a panel's camera-facing glow while its reflection remains. Turning off
+the emitter at the source can change both. A screen estimate missing
+that radiance needs a compatible input, an explicit approximation or a
+reported gap.
+
+[Direct shadows](#tajsshadows), [ambient visibility](#tajsgi) and
+incident illumination are inputs to these terms. Identify the part
+they affect. Apply each factor once, including when a fallback runs.
+
+**Light selection.** Prepare emitters and distributions from evaluated
+geometry, emission and analytic lights. An exact receiver list can cull
+only lights proven irrelevant to that receiver. Recover overflow or report
+incomplete lighting. A screen tile cannot bound the lights at an off-screen
+reflection hit. Test both against exhaustive lighting with a small bright
+source outside the camera view.
+
+**Sampling.** TajsPT owns path generation, weighting and termination.
+A proposal selects work. When several strategies can reach a path, account
+for their actual selection probabilities and support, including after a
+fallback. Keep valid black samples. Compare a mesh emitter reached by
+continuation alone and with explicit mesh sampling. Its contribution must
+stay in the same term and its mean should agree within uncertainty.
+Variance can change.
 
 **Check the final sum.** For a complete breakdown, document where visible
 background, incident environment light, emission, transmission and media
@@ -4771,9 +4884,13 @@ where applicable. Qualification determines the default for a workload.
 - A shadow map can answer from a light-space projection. A software ray can
   test the segment directly. Expose which method answered, its supported
   surfaces, precision, coverage and fallback.
-- Distinguish a known clear connection, a blocker, partial transmission and
-  missing information. Disabling direct shadows deliberately uses unit
-  visibility. Missing casters cannot establish a clear connection.
+- Distinguish a known clear connection, a blocker, partial transmission
+  and missing information. **Shadows Off** gives the affected analytic
+  connections unit geometric visibility. Remove exclusive shadow work.
+  Preserve required medium crossings, attenuation and the intersections
+  used by mesh sampling and path continuation. For example, removing
+  the shadow of an opaque blocker must leave fog along the segment.
+  A missing caster never establishes a clear connection.
 - Reuse a cached answer only while its dependencies remain valid. Moving a
   caster affects both the region it left and the region it entered. Changing
   a mask can change visibility without moving a single vertex.
@@ -4833,9 +4950,12 @@ the current casters.
 **Reuse.** Distinguish a camera movement that changes demand from a light
 movement that changes projection. If a projection scrolls, reuse only the
 overlap with a proven coordinate mapping. A moving or removed caster
-dirties its old and new projected influence. Include wind, skinning, mask
-changes, layer switches, streamed arrivals and changes in geometric
-detail. A stationary light alone cannot certify a cached page.
+dirties its old and new projected influence. Include wind, skinning, masks,
+layers and streamed detail when they change the caster seen by this light.
+Keep a warm local projection, requested pages, filter support and effective
+caster inputs fixed. Changing only camera detail should cause no redraw of
+those valid pages. Then move a caster and compare the affected pages with
+a full redraw at the same shadow cut.
 
 **Under pressure.** Prefer a complete coarser projection where allowed.
 An enabled ray stage can refine uncertainty or supply a missing result.
@@ -4867,15 +4987,25 @@ Let the author isolate a technique and see which others still ran. Report
 the actual composition when comparing results. Selecting “TajsGI” alone
 would tell the author nothing about how the light was estimated.
 
-- A screen-space trace that leaves the image has no answer beyond the edge.
-  A valid sample of a black surface can have zero radiance. Preserve that
-  distinction when choosing a fallback.
+- Turning off a contribution removes its entire share, including environment
+  fallback. Turning off one technique leaves other permitted providers
+  eligible. Resolve coverage separately from radiance. A screen trace
+  leaving the image can need a fallback. A fully covered black hit replaces
+  the corresponding environment share with zero.
 - If another estimate covers the same paths, define replacement or weighting.
   Keep environment lighting, direct light and ambient occlusion from supplying
   the same contribution twice.
 - State which changes to geometry, materials, lights or the environment
   invalidate stored lighting. Make the delay between an edit and an updated
   result observable. Keep raw estimates available before reconstruction.
+
+**TajsAO** estimates missing visibility for a declared ambient diffuse
+share. Determine eligibility after fallback. A switch from a visibility-tested
+estimate to unresolved diffuse environment light can make AO useful.
+Account for authored occlusion separately. Neither may darken already
+integrated visibility again. Toggle AO and deny the preferred provider.
+Check the residual diffuse share, direct light, emission, specular,
+transmission and raw Path Reference separately.
 
 **Design check.** Turn the camera until the red wall leaves the image but its
 reflection remains visible. Change the wall color, then remove it. Compare
@@ -4889,8 +5019,23 @@ contributions and whether reflections need a dedicated implementation.
 
 Reconstruction estimates an image from samples and guides. Upscaling produces
 a higher-resolution image. Post-processing prepares the image for display.
-The host chooses where to present it and Graphics manages the output surface. **TajsScaler** is a provisional name for scaling research. The choice of
-upscaler remains open.
+The host chooses where to present it and Graphics manages the output
+surface. **TajsScaler** is a provisional name for scaling research.
+The choice of upscaler remains open.
+
+**Interactive paths.** Decide whether a reader needs the samples for this
+update, a progressive mean for an unchanged target or a reconstructed
+estimate under motion. Publish the signal it expects. A running mean
+contains earlier samples. Feeding it back as independent new evidence
+can count those samples repeatedly. Keep raw accumulation separate from
+denoising and identify where each temporal filter gets its history.
+
+Resolve upscaling and frame generation independently. For a low-sample
+path view, require compatible depth, motion, disocclusion and reactive
+information or a declared substitute. Private sampling data in alpha
+cannot serve as opacity. A provider that lacks required inputs stays
+unavailable. The [current restrictions](ARCHITECTURE.md#supported-rendering-combinations)
+do not decide which future providers qualify.
 
 #### Reconstruction inputs and outputs
 
@@ -4954,11 +5099,20 @@ and cost. Confirm the other view retains its own compatible history.
 Report rendered resolution, displayed resolution, samples per rendered
 frame, accumulated samples and generated frames separately.
 
-An interactive view can keep rendering after a progressive estimator reaches
-its limit. A frozen export has a finite completion condition and reports
-progress or failure. Report the requested limit and actual samples under
-motion separately. Temporal upscaling, including FSR on the target device, is a candidate
-for compatible interactive outputs. The reconstruction strategy remains open.
+Report the number of independent camera samples separately from the
+number of path continuations. Eight paths sharing one raster first hit
+sample a silhouette once. Eight independent camera samples can observe
+different coverage. Vary the batch size at fixed path count and inspect
+a moving cutout. Track resets, actual samples and time to settle.
+
+A frozen export stops at its declared target or reports why it could
+not finish. Report the requested limit, samples completed and evidence
+of convergence separately. A live view can keep presenting at the limit.
+Meter scene lighting before editor overlays. Keep exposure, tone mapping
+and display encoding identifiable. Check that changing the meter or
+drawing UI leaves raw radiance and accumulation intact. Temporal upscaling,
+including FSR on the target device, remains a candidate for compatible
+interactive outputs.
 
 ## Qualification
 
@@ -5185,6 +5339,30 @@ cost of editing or the behavior of competing views.
 | Compare two Lab views                         | Shared backing, independent histories, contention, admission failures and the cost of each variant in isolation |
 | Run a frozen reference                        | Input completeness, convergence, time and memory to reach the declared uncertainty or stop condition            |
 | Alternate cold and warm routes under pressure | Repeated loads, dropped requests, charge through retirement, time spent degraded and return to steady state     |
+
+**Rendering research question.** How closely can real-time global
+illumination on the RX 5700 XT approach a converged path-traced result
+as the camera and World move? Declare the time and quality limits of the
+experiment. Compare selected instants with independently checked,
+converged images of the same state. Use the sequence to expose instability,
+latency and missing work that isolated images can hide.
+
+**Exercise a complete frame.** Follow the same route from a room into
+a courtyard with a moving cutout, off-screen caster, emissive panel and
+glossy door. Start cold, turn, hold, edit the panel, reduce the budget
+and restore it. Record the selected surfaces, actual lighting providers,
+missing inputs, history decisions, raw contributions and presented result
+on the same timeline. Compare a supported raster view with a camera-ray
+view holding lighting fixed, then vary lighting with primary visibility
+fixed. List unavailable pairs. Use a matched frozen reference for accuracy
+and the moving route for responsiveness and recovery.
+
+To isolate a large lighting interval, hold coverage fixed and compare
+constant output, material evaluation and full lighting. Vary eligible
+light count and shadow updates separately. Record candidate and evaluated
+lights, shaded samples, overdraw and shadow work. A faster isolated stage
+can still increase total frame time. Remove one optimization at a time
+and compare complete frames, including preparation and history recovery.
 
 Record a small controlled case and an ordinary authored example for
 important claims. Include at least one adverse change, such as an import

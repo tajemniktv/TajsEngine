@@ -2480,11 +2480,16 @@ a valid constant UV field.
 
 The [material sampler](../engine/renderer/materials/material-sampling.slang)
 computes isotropic mip levels from the longer transformed texel gradient,
-including for default trilinear filtering. Hardware gradient estimates can
-differ for oblique footprints. GPU diagnostics and capture reports identify
-the effective primary sampling policy. A traced hit without ray gradients
-can differ in color from a minified raster sample even when the triangle
-and texture coordinates agree.
+including for default trilinear filtering. It gets dimensions at level zero
+of the bound view. For a [resident suffix](#material-bindings-and-mip-demand),
+this can change the minification decision or the selected product mip
+even when the desired levels are still present. See the [odd-width
+control](DESIGN.md#addressing-and-reconstruction) for the intended behavior.
+
+Hardware gradient estimates can differ for oblique footprints. GPU diagnostics
+and capture reports identify the effective primary sampling policy. A traced
+hit without ray gradients can differ in color from a minified raster sample
+even when the triangle and texture coordinates agree.
 
 The evaluated mesh owns the tangent UV set. Its identity travels with
 the material row across page replacements and ray instance reordering.
