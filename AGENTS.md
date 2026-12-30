@@ -5,9 +5,15 @@ TajsEngine is a private, personal engine under active development.
 ## Intent and vocabulary
 
 Read the relevant [Design](docs/DESIGN.md) contracts and [vocabulary](docs/DESIGN.md#vocabulary)
-first. Surface consequential decisions before committing to them.
-Change a guarantee only by explicit decision.
-DESIGN.md serves as an explicit design direction and architectural goal.
+first. Design defines intended behavior and the target architecture.
+Surface consequential decisions before committing to them. Change a
+guarantee only by explicit decision.
+
+Before substantial work, read the [Roadmap](docs/ROADMAP.md). Use its
+current objective and completion criteria to choose the next useful change
+when the user leaves scope open. Follow explicit requests, including
+research outside that objective. Keep such work bounded by the question
+it answers. Milestone numbers impose no implementation order.
 
 Use **Design vocabulary** even when existing code differs. Apply
 [Conventions](docs/CONVENTIONS.md) for identifier style. When changing a concept
@@ -16,6 +22,34 @@ APIs, files, flags, UI, diagnostics, tests and docs. Update owned consumers
 together. For example, use Scene for an authored hierarchy and World for live
 state. Preserve a required spelling at a fixed interface boundary. Leave unrelated
 names alone. Report blocked renames and the dependency.
+
+## Planning and architectural review
+
+Plan the active [objective](docs/ROADMAP.md#now) in detail. Keep later
+milestones at the level of outcomes until the evidence clarifies their
+dependencies. Use the existing issue or PR for the plan. A local change
+with a clear check needs no separate planning document.
+
+1. **Before implementation**, name the user operation, observed problem,
+   relevant Design guarantees, owner and affected readers. Trace the current
+   path. Separate demonstrated failures from predictions. State the decision
+   this work should settle and what is out of scope.
+2. **Define acceptance before measuring.** For each claim give the trigger,
+   independent expectation, tolerance or invariant, control that exposes a
+   wrong result and evidence to collect. Identify work that a correct
+   implementation should avoid. If an issue could pass without triggering
+   the suspected failure mode, sharpen it before proceeding.
+3. **At the first divergence**, compare fixing the owner or removing the
+   dependency with the proposed workaround. Name what can be deleted and
+   what new state must stay synchronized. If an assumption fails, pause
+   dependent changes, record the finding and revise the plan. Preserve the
+   original criteria and explain any revision. Never lower a target to fit
+   an observed result.
+4. **After a substantial change**, review the combined diff against the
+   original operation. Follow it through its consumers. Report which
+   responsibilities moved, what disappeared, what complexity remains and
+   why. Check whether the next planned change still follows from the result.
+   Record the conclusion with the evidence before starting dependent work.
 
 ## Implementations and research
 
@@ -96,6 +130,21 @@ names alone. Report blocked renames and the dependency.
 
 ## Issues and board
 
+Before marking work complete, map **each acceptance criterion** to the
+tested revision, reproduction steps and observed result on the issue or
+linked PR. Identify skipped, blocked and failed checks explicitly. Keep the
+issue open while a required criterion fails or lacks evidence. Use
+non-closing references such as `Refs #123` and avoid board transitions
+that close partial work. An investigation can establish a negative result.
+A follow-up can carry a known limitation only when the agreed scope permits
+it and the safe boundary has been demonstrated.
+
+Before advancing a milestone, review the results together on the integrated
+revision. Inspect the evidence behind closed issues. Rerun checks affected
+by later edits, including interacting changes. Record unresolved risks,
+the next decision and its rationale on the tracking issue. Revise the
+Roadmap if the evidence changes priorities or outcomes.
+
 You can use [Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
 when useful. If board access fails, report it and continue.
 
@@ -115,3 +164,9 @@ explains current boundaries, mechanisms and limitations. Keep procedures in
 [Development](docs/DEVELOPMENT.md) and coding policy in Conventions. Update
 implementation guidance when it becomes inaccurate. Report conflicts with
 Design. Routine implementation changes need no prose update.
+
+Update the Roadmap when a priority, dependency or milestone outcome changes.
+Link the evidence for the affected claim and state what remains unverified.
+Keep task lists and run details on the relevant issue or PR. Closing an issue
+or merging an implementation alone cannot qualify a capability or select a
+default.
