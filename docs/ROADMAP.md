@@ -40,24 +40,28 @@ the engine already has several ways to exercise the design.
 ### M0 — Architectural alignment
 
 **Which readers actually need to change when a surface changes?**
-Trace [what changes](DESIGN.md#working-across-systems) from storage to
-the result and identify unnecessary work. Start with geometry. Extend
-the [existing checks](DEVELOPMENT.md#check-surface-contracts) on the
+Use the [execution plan and review](https://github.com/tajemniktv/TajsEngine/issues/310)
+to track evidence. Trace [what changes](DESIGN.md#working-across-systems)
+from storage to the result and identify unnecessary work. Start with geometry.
+Extend the [existing checks](DEVELOPMENT.md#check-surface-contracts) on the
 RX 5700 XT. Verify the intended provider ran. A full-detail replay can
 hide a streaming failure.
 
-1. **Repack geometry.** Insert and remove raster-only rows before a live
+1. **[Repack geometry](https://github.com/tajemniktv/TajsEngine/issues/311).**
+   Insert and remove raster-only rows before a live
    ray record with an earlier pick in flight. Show which indices move
    while the placement stays fixed. Bracket a known off-screen hit with
    two finite segments, then move the blocker so the longer one misses.
    Resolve the pick against its original publication. Count remaps,
    rebuilds and uploads throughout. A correct hit can hide wasted work.
-2. **Change residency.** Repeat the [odd-width lookup](DESIGN.md#addressing-and-reconstruction)
+2. **[Change residency](https://github.com/tajemniktv/TajsEngine/issues/312).**
+   Repeat the [odd-width lookup](DESIGN.md#addressing-and-reconstruction)
    with distinct colors per mip. Compare the full chain with only mip 0
    removed. Both should select product mip 2. Change the gradient to force
    a different level. Check the [current sampler](ARCHITECTURE.md#lighting-contributions)
    on hardware before treating the predicted mismatch as a GPU failure.
-3. **Edit shared content.** Start Play with an unsaved material change.
+3. **[Edit shared content](https://github.com/tajemniktv/TajsEngine/issues/313).**
+   Start Play with an unsaved material change.
    Accept an image reimport in Edit, then undo it while GPU work is pending.
    Play keeps its launch revision. Edit returns to the pre-import state
    even after the upload finishes. Stop must preserve the current document.
@@ -69,7 +73,9 @@ expose a wrong answer and an explanation of the work that ran. Identify
 the first responsible owner for each discrepancy. Fix it there or record
 the affected scope, a safe restriction and a focused follow-up. Missing
 observations stay open. Carry the useful short checks into regression
-and keep broader qualification and timing runs separate.
+and keep broader qualification and timing runs separate. Review the
+combined result on the integrated revision and identify the first M1
+decision it supports before moving on.
 
 ## Next
 

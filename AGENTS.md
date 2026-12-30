@@ -23,6 +23,34 @@ together. For example, use Scene for an authored hierarchy and World for live
 state. Preserve a required spelling at a fixed interface boundary. Leave unrelated
 names alone. Report blocked renames and the dependency.
 
+## Planning and architectural review
+
+Plan the active [objective](docs/ROADMAP.md#now) in detail. Keep later
+milestones at the level of outcomes until the evidence clarifies their
+dependencies. Use the existing issue or PR for the plan. A local change
+with a clear check needs no separate planning document.
+
+1. **Before implementation**, name the user operation, observed problem,
+   relevant Design guarantees, owner and affected readers. Trace the current
+   path. Separate demonstrated failures from predictions. State the decision
+   this work should settle and what is out of scope.
+2. **Define acceptance before measuring.** For each claim give the trigger,
+   independent expectation, tolerance or invariant, control that exposes a
+   wrong result and evidence to collect. Identify work that a correct
+   implementation should avoid. If an issue could pass without triggering
+   the suspected failure mode, sharpen it before proceeding.
+3. **At the first divergence**, compare fixing the owner or removing the
+   dependency with the proposed workaround. Name what can be deleted and
+   what new state must stay synchronized. If an assumption fails, pause
+   dependent changes, record the finding and revise the plan. Preserve the
+   original criteria and explain any revision. Never lower a target to fit
+   an observed result.
+4. **After a substantial change**, review the combined diff against the
+   original operation. Follow it through its consumers. Report which
+   responsibilities moved, what disappeared, what complexity remains and
+   why. Check whether the next planned change still follows from the result.
+   Record the conclusion with the evidence before starting dependent work.
+
 ## Implementations and research
 
 - Find the owner and callers first. Keep one authority for each responsibility.
@@ -101,6 +129,21 @@ names alone. Report blocked renames and the dependency.
   the owning issue.
 
 ## Issues and board
+
+Before marking work complete, map **each acceptance criterion** to the
+tested revision, reproduction steps and observed result on the issue or
+linked PR. Identify skipped, blocked and failed checks explicitly. Keep the
+issue open while a required criterion fails or lacks evidence. Use
+non-closing references such as `Refs #123` and avoid board transitions
+that close partial work. An investigation can establish a negative result.
+A follow-up can carry a known limitation only when the agreed scope permits
+it and the safe boundary has been demonstrated.
+
+Before advancing a milestone, review the results together on the integrated
+revision. Inspect the evidence behind closed issues. Rerun checks affected
+by later edits, including interacting changes. Record unresolved risks,
+the next decision and its rationale on the tracking issue. Revise the
+Roadmap if the evidence changes priorities or outcomes.
 
 You can use [Project #8](https://github.com/users/tajemniktv/projects/8/views/1)
 when useful. If board access fails, report it and continue.
