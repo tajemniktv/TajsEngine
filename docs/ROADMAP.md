@@ -12,8 +12,7 @@ immediately.
 
 ## Starting point
 
-At [083ca9c](https://github.com/tajemniktv/TajsEngine/commit/083ca9c5cf09b6c61739a341cfde8ef97c3ba12b)
-the engine already has several ways to exercise the design.
+The engine already has several ways to exercise the design.
 
 - [Import and saving](ARCHITECTURE.md#import-ownership-and-persistence)
   support reviewed edits and frozen saves. [Play](ARCHITECTURE.md#play-and-simulation)
@@ -25,8 +24,8 @@ the engine already has several ways to exercise the design.
   have different update rules. Walking over a changed surface cannot
   establish that a previously baked route is still valid.
 - [GPU detail](ARCHITECTURE.md#surface-publication-limits) is opt-in.
-  Camera pages can coexist with exact caster and ray inputs. Physical
-  row indices still couple raster changes to ray updates. Some
+  Camera pages can coexist with exact caster and ray inputs. Compact
+  ray slots refer back to the shared surface rows. Some
   [material readers](ARCHITECTURE.md#material-bindings-and-mip-demand)
   still require full products. The [static trials](https://github.com/tajemniktv/TajsEngine/issues/306#issuecomment-7803233151)
   leave adoption under motion and memory pressure open.
@@ -35,59 +34,58 @@ the engine already has several ways to exercise the design.
   lighting set per view. Partial path integration and temporal upscaling
   of interactive paths remain unsupported.
 
+## M0 review — Architectural alignment
+
+The [integrated review](https://github.com/tajemniktv/TajsEngine/issues/310#issuecomment-8256576467)
+verified three operations on the RX 5700 XT. Repacking camera rows
+preserved the tested ray hits and selection. Changing the resident mip
+range preserved the selected product level when available. Undo during
+a pending detail upload preserved Play’s launch content and the restored
+Edit content through Save and reopen.
+
+The combined check exposed why [work and output](DESIGN.md#what-should-change)
+need separate checks. A binding can survive a row move while texture
+demand still needs the new row. With a deliberately stale reference,
+the sampled color stayed correct even as detail stopped returning.
+
+These are short regressions. Picking is synchronous. The Undo case
+starts after the coarse preview. The odd-width check covers one streaming
+reader with an uncompressed product. Qualification under motion, multiple
+readers and memory pressure remains open.
+
+**Closure remains pending.** The wider regression run reported a texture
+allocation failure in `RendererPrimaryModesGpu.Contracts`. The isolated
+case also failed on the previously installed build. Repeat it and the
+[full review filter](https://github.com/tajemniktv/TajsEngine/issues/310#issuecomment-8256576467)
+with more memory available before closing M0. The cause remains open.
+The M1 source checks can proceed independently.
+
 ## Now
-
-### M0 — Architectural alignment
-
-**Which readers actually need to change when a surface changes?**
-Use the [execution plan and review](https://github.com/tajemniktv/TajsEngine/issues/310)
-to track evidence. Trace [what changes](DESIGN.md#working-across-systems)
-from storage to the result and identify unnecessary work. Start with geometry.
-Extend the [existing checks](DEVELOPMENT.md#check-surface-contracts) on the
-RX 5700 XT. Verify the intended provider ran. A full-detail replay can
-hide a streaming failure.
-
-1. **[Repack geometry](https://github.com/tajemniktv/TajsEngine/issues/311).**
-   Insert and remove raster-only rows before a live
-   ray record with an earlier pick in flight. Show which indices move
-   while the placement stays fixed. Bracket a known off-screen hit with
-   two finite segments, then move the blocker so the longer one misses.
-   Resolve the pick against its original publication. Count remaps,
-   rebuilds and uploads throughout. A correct hit can hide wasted work.
-2. **[Change residency](https://github.com/tajemniktv/TajsEngine/issues/312).**
-   Repeat the [odd-width lookup](DESIGN.md#addressing-and-reconstruction)
-   with distinct colors per mip. Compare the full chain with only mip 0
-   removed. Both should select product mip 2. Change the gradient to force
-   a different level. Check the [current sampler](ARCHITECTURE.md#lighting-contributions)
-   on hardware before treating the predicted mismatch as a GPU failure.
-3. **[Edit shared content](https://github.com/tajemniktv/TajsEngine/issues/313).**
-   Start Play with an unsaved material change.
-   Accept an image reimport in Edit, then undo it while GPU work is pending.
-   Play keeps its launch revision. Edit returns to the pre-import state
-   even after the upload finishes. Stop must preserve the current document.
-   Save and reopen to check identities and values. Extend the
-   [document view cases](../tests/native/editor/document_views.cpp).
-
-**Finish M0** when each case has a repeatable result, a control that can
-expose a wrong answer and an explanation of the work that ran. Identify
-the first responsible owner for each discrepancy. Fix it there or record
-the affected scope, a safe restriction and a focused follow-up. Missing
-observations stay open. Carry the useful short checks into regression
-and keep broader qualification and timing runs separate. Review the
-combined result on the integrated revision and identify the first M1
-decision it supports before moving on.
-
-## Next
 
 ### M1 — Trustworthy foundations
 
-Use M0 findings to choose which representations to change first. Follow a
-small imported asset through source conversion, storage, cooking, streaming
-and shading. Check coordinates, topology, mask coverage, normal direction,
-texture filtering, finite hits and scattering against [independent controls](DESIGN.md#reference-hierarchy).
+**Does an imported surface keep its meaning from source to shading?**
+Start with the two perforated panels in
+[Textured.gltf](../tests/fixtures/rendering/Sources/Textured.gltf).
+Read the source indices, positions, tangent frame, UVs and image bytes
+independently of the importer. Check winding and UV orientation after
+coordinate conversion. Predict coverage on both sides of the mask cutoff
+and verify the winning surface on each placement before comparing color.
+Resolve the first mismatch before changing a later representation.
+
+The original 16×8 images fit the resident tail. Once the source checks
+pass, keep the geometry and mask fixed and use a 129×32 variant of the
+packed occlusion, roughness and metallic texture. Follow it through
+storage, cooking, streaming and shading. Check demand, the bound mip
+range and the sampled result separately during camera repacking.
+
+Check normal direction, filtering, finite hits and scattering against
+[independent controls](DESIGN.md#reference-hierarchy).
 Finish when each supported step has a stated tolerance or exact invariant,
 known bad inputs fail at the expected step and clearing derived data leaves
 the asset recoverable. When replacing a path, move its callers and retire it.
+
+## Next
 
 ### M2 — Coherent rendering
 

@@ -418,7 +418,7 @@ TEST(RendererTextureSamplingGpu, OddWidthMipEvictionAndPromotion) {
     graphics::Device device(test::validation());
     auto             resources = std::make_shared<RenderResources>(device);
     auto             world = test::world();
-    auto&            box = world.sections.emplace_back(test::section(1));
+    auto             box = test::section(1);
     auto             mesh = std::make_shared<assets::MeshAsset>(*box.mesh);
     // The front face spans 32 pixels at this orthographic scale. Only U varies.
     for (auto& vertex : mesh->vertices)
@@ -450,12 +450,13 @@ TEST(RendererTextureSamplingGpu, OddWidthMipEvictionAndPromotion) {
     view.resize(64, 64);
     FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
     frame.material_mip_upload_kib = 64;
+    world.sections = {box};
     auto const initial = view.set_interactive_world(world, frame);
     std::cout << std::format("setup suffix={} texture_uploads={} bindings={}\n", tail.bytes.size(), initial.texture_uploads,
                              initial.material_bindings_generated);
     ASSERT_EQ(initial.material_bindings_generated, 1U);
     ASSERT_EQ(initial.texture_uploads, 0U);
-    auto const publication = view.geometry_publication();
+    auto       publication = view.geometry_publication();
     auto const inspect = [&](std::string_view step, unsigned base, unsigned requested, unsigned pending) {
         EXPECT_EQ(view.geometry_publication(), publication);
         auto const& m = view.material_mips();
@@ -503,6 +504,92 @@ TEST(RendererTextureSamplingGpu, OddWidthMipEvictionAndPromotion) {
     auto const& traffic = view.material_mips();
     EXPECT_EQ(traffic.uploaded_bytes, 2U * product_width * product_height * 4U);
     EXPECT_EQ(traffic.copied_bytes + traffic.reused_bytes, 2U * tail.bytes.size());
+
+    // Now keep a ray shadow on the same streamed receiver. Move both ray
+    // readers behind camera-only rows while mip zero is absent. Reusing the
+    // binding must not leave the demand attached to the old, offscreen row.
+    frame.technique = Technique::RayTraced;
+    frame.ray_build.asynchronous = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.shadow_receiver = ShadowReceiverRequest{32, 32, 1};
+    auto& light = world.lights.emplace_back();
+    light.entity = 40;
+    light.kind = scene::LightKind::Point;
+    light.position = {4, 0, -4.5F};
+    light.properties.range = 32;
+    light.properties.intensity = 120;
+    light.properties.shadows = true;
+    box.casts_shadows = false;
+    auto blocker = test::section(2);
+    test::set_translation(blocker, {2, 0, -2.5F});
+    blocker.bounds = test::bounds(blocker);
+    blocker.material.double_sided = true;
+    blocker.material.alpha_cutoff = .5F;
+    auto hidden = blocker;
+    hidden.id = 3;
+    hidden.readers = {true, false, false};
+    hidden.material.opacity = 0;
+    test::set_translation(hidden, {-4, 0, 0});
+    hidden.bounds = test::bounds(hidden);
+    auto other = hidden;
+    other.id = 4;
+    test::set_translation(other, {-6, 0, 0});
+    other.bounds = test::bounds(other);
+    world.bounds = {{-7, -1, -3}, {3, 1, 1}};
+    world.sections = {box, blocker, hidden, other};
+    auto const publish = [&] {
+        auto const stats = view.set_interactive_world(world, frame);
+        publication = view.geometry_publication();
+        std::cout << std::format(
+            "surface_bytes={} map={} instances={} tlas={} rebuilt={} refit={} blas={} bindings={} textures={} fallback={}\n",
+            stats.instance_bytes, stats.ray_surface_row_upload_bytes, stats.ray_instance_upload_bytes, stats.ray_tlas_upload_bytes,
+            stats.ray_tlas_rebuilt, stats.ray_tlas_refitted, stats.ray_blas_builds, stats.material_bindings_generated,
+            stats.texture_uploads, stats.ray_gpu_fallback_meshes);
+        return stats;
+    };
+    auto const check_shadow = [&](bool blocked) {
+        ASSERT_EQ(view.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+        ASSERT_EQ(view.frame_plan().visibility.fallback, FrameFallback::None);
+        ASSERT_EQ(view.frame_plan().primary.fallback, FrameFallback::None);
+        auto const result = view.shadow_receiver(*frame.shadow_receiver);
+        ASSERT_TRUE(result && result->receiver);
+        std::cout << std::format("receiver={} caster={} visibility={}\n", result->receiver->entity,
+                                 result->caster ? result->caster->entity : 0U, result->sample.visibility);
+        EXPECT_EQ(result->receiver->entity, box.id);
+        EXPECT_EQ(result->source, ReceiverSource::Ray);
+        EXPECT_EQ(result->sample.visibility, blocked ? 0.F : 1.F);
+        ASSERT_EQ(result->caster.has_value(), blocked);
+        if (blocked) {
+            EXPECT_EQ(result->caster->entity, blocker.id);
+        }
+    };
+    ASSERT_TRUE(publish().ray_tlas_rebuilt);
+    ASSERT_NO_FATAL_FAILURE(read("combined full", 0, 0));
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    auto const before = traffic.uploaded_bytes;
+    view.prepare(away, frame);
+    ASSERT_NO_FATAL_FAILURE(inspect("combined evict", 1, 1, 0));
+    world.sections = {hidden, other, box, blocker};
+    auto const shifted = publish();
+    EXPECT_FALSE(shifted.ray_tlas_rebuilt || shifted.ray_tlas_refitted || shifted.ray_blas_uploaded);
+    EXPECT_EQ(shifted.ray_blas_builds + shifted.ray_blas_refits, 0U);
+    EXPECT_EQ(shifted.ray_tlas_upload_bytes + shifted.ray_instance_upload_bytes, 0U);
+    EXPECT_EQ(shifted.ray_surface_row_upload_bytes, 2 * sizeof(unsigned));
+    EXPECT_EQ(shifted.material_bindings_generated + shifted.texture_uploads, 0U);
+    ASSERT_NO_FATAL_FAILURE(read("combined suffix", 1, 1));
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    ASSERT_NO_FATAL_FAILURE(read("combined restored", 0, 0));
+    ASSERT_NO_FATAL_FAILURE(check_shadow(true));
+    EXPECT_EQ(traffic.uploaded_bytes - before, product_width * product_height * 4U);
+
+    // Only the caster mask changes. A stale material lookup would miss this.
+    world.sections.back().material.opacity = 0;
+    auto const masked = publish();
+    EXPECT_EQ(masked.ray_surface_row_upload_bytes + masked.ray_instance_upload_bytes + masked.ray_tlas_upload_bytes, 0U);
+    EXPECT_EQ(masked.material_bindings_generated + masked.texture_uploads, 0U);
+    ASSERT_NO_FATAL_FAILURE(read("combined transparent", 0, 0));
+    ASSERT_NO_FATAL_FAILURE(check_shadow(false));
 }
 
 TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
