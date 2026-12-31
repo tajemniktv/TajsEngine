@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/native_import.h"
+#include "engine/core/background_request.h"
 #include "engine/project/project_authoring_session.h"
 
 #include <atomic>
@@ -9,7 +10,31 @@
 #include <optional>
 #include <vector>
 
+namespace tajs::scene {
+struct AssetEdit;
+}
+
 namespace tajs::editor {
+// Bound the number of large product comparisons. A worker only holds the
+// input texture. The editor publishes into the current catalog after validation.
+class NormalComparisonJob {
+public:
+    static bool begin(std::unique_ptr<NormalComparisonJob>& slot, std::uint64_t generation, std::uint64_t view,
+                      assets::AssetRecord const& record, scene::AssetEdit const& edit);
+    ~NormalComparisonJob();
+    void observe(std::uint64_t generation, assets::AssetDatabase const* current);
+    [[nodiscard]] bool ready(std::uint64_t generation, assets::AssetDatabase const* current);
+    [[nodiscard]] std::optional<assets::Texture2DAsset> take(std::uint64_t generation, assets::AssetDatabase const* current);
+    std::uint64_t const   generation, view;
+    assets::AssetId const asset;
+
+private:
+    NormalComparisonJob(std::uint64_t generation, std::uint64_t view, assets::AssetRecord const& record, scene::AssetEdit const& edit);
+    assets::AssetRecord                                             original_;
+    core::BackgroundRequest                                         request_{sizeof(assets::Texture2DAsset)};
+    std::future<core::BackgroundCompletion<assets::Texture2DAsset>> result_;
+};
+
 struct ImportPlacement {
     assets::AssetId   level;
     DirectX::XMFLOAT3 position;

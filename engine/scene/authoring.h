@@ -201,6 +201,8 @@ struct AssetEditResult {
 };
 
 [[nodiscard]] bool asset_edit_requires_graph(AssetEdit const& edit);
+// Prepare an isolated texture edit. The owner still validates current bindings on replace.
+[[nodiscard]] assets::Texture2DAsset edited_texture(assets::Texture2DAsset texture, AssetEdit const& edit);
 // Catalog edits validate asset-to-asset dependencies. The project session checks Level references.
 AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit const& edit);
 AssetEditResult apply_asset_edit(EntityWorld& document, assets::AssetDatabase& database, AssetEdit const& edit);

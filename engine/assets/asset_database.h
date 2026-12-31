@@ -184,6 +184,23 @@ struct TextureExtent {
 };
 
 enum class TextureGroup { Unused, Color, Normal, Masks, AlphaColor, Occlusion, MetallicRoughness, Mixed, Preserve };
+// Opt-in comparison of cooked products against the linear RGBA8 chain.
+// The saved measurements explain the resolved format without recooking on
+// every inspector refresh. No shader or product depends on the budget.
+struct NormalProductError {
+    double        worst_degrees = 0;
+    std::uint64_t sign_changes = 0;
+    bool operator==(NormalProductError const&) const = default;
+};
+struct NormalSelection {
+    double             limit_degrees = 5;
+    NormalProductError bc5{}, bc7{};
+    std::uint64_t      xyz_bytes = 0, block_bytes = 0;
+    bool               negative_source = false;
+    [[nodiscard]] TextureCompression choose() const;
+    bool operator==(NormalSelection const&) const = default;
+};
+
 struct Texture2DAsset {
     std::shared_ptr<ImageAsset const> image;
     TextureColorSpace                 color_space = TextureColorSpace::Automatic;
@@ -193,10 +210,13 @@ struct Texture2DAsset {
     TextureExtent                     extent{};
     TextureGroup                      group = TextureGroup::Unused;
     bool                              compression_override = false;
+    std::optional<NormalSelection>    normal_selection{};
 };
 
 void include_texture_usage(TextureGroup& group, SurfaceMaterial const& material, std::size_t slot);
 void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group);
+std::string_view normal_selection_exclusion(Texture2DAsset const& texture);
+void set_normal_error_limit(Texture2DAsset& texture, double degrees);
 struct TextureCompressionChoice {
     std::string value, label;
 };

@@ -7,11 +7,15 @@
 #include "editor/workspace_layout.h"
 #include "editor/scene_viewport.h"
 #include "engine/platform/window.h"
+#include "engine/platform/image.h"
+#include "engine/scene/authoring.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/core/log.h"
 #include "engine/ui/text_layout.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 
+#include <chrono>
+#include <thread>
 #include <format>
 #include <memory>
 #include <stdexcept>
@@ -1145,6 +1149,136 @@ TEST(EditorInputDesktop, QueuedStopCannotRestartOrUndoAfterReturningToEdit) {
     ASSERT_EQ(commands.size(), 2U);
     EXPECT_FALSE(std::get<editor::Event>(commands.front()).stop_live_world);
     EXPECT_EQ(std::get<editor::Event>(commands.back()).action, Undo);
+}
+
+TEST(EditorInputDesktop, NormalComparisonRejectsStaleProducts) {
+    using namespace tajs;
+    using namespace assets;
+    using enum scene::AssetOperation;
+    AssetDatabase original;
+    auto          image =
+        std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png({16, 16, std::vector<std::uint8_t>(1024, 192)})});
+    auto const             id = original.create("Normal", Texture2DAsset{.image = image, .group = TextureGroup::Normal});
+    auto const&            record = *original.find(id);
+    scene::AssetEdit const choose{.operation = SetTextureCompression, .asset = id, .value = "normal_error"};
+    std::unique_ptr<editor::NormalComparisonJob> job;
+    auto                                         submit = [&] {
+        job.reset();
+        ASSERT_TRUE(editor::NormalComparisonJob::begin(job, 7, 3, record, choose));
+        EXPECT_THROW(editor::NormalComparisonJob::begin(job, 7, 3, record, choose), std::invalid_argument);
+    };
+    auto wait = [&](AssetDatabase const& current) {
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!job->ready(7, &current)) {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+            std::this_thread::yield();
+        }
+    };
+    auto newer = original;
+    ASSERT_TRUE(scene::apply_asset_edit(newer, {.operation = SetTextureCompression, .asset = id, .value = "none"}).changed);
+    ASSERT_NO_FATAL_FAILURE(submit());
+    ASSERT_NO_FATAL_FAILURE(wait(original));
+    EXPECT_FALSE(job->take(7, &newer));
+    EXPECT_TRUE(newer.find(id)->get<Texture2DAsset>()->compression_override);
+    ASSERT_NO_FATAL_FAILURE(submit());
+    job->observe(7, &newer);
+    ASSERT_NO_FATAL_FAILURE(wait(original));
+    EXPECT_FALSE(job->take(7, &original)); // Undo cannot revive a discarded result.
+    ASSERT_NO_FATAL_FAILURE(submit());
+    ASSERT_NO_FATAL_FAILURE(wait(original));
+    EXPECT_FALSE(job->take(8, &original)); // Same IDs after reopening.
+    ASSERT_NO_FATAL_FAILURE(submit());
+    ASSERT_NO_FATAL_FAILURE(wait(original));
+    EXPECT_FALSE(job->take(7, nullptr)); // Closed view.
+    ASSERT_NO_FATAL_FAILURE(submit());
+    auto       unrelated = original;
+    auto const other = unrelated.create("Other", MaterialAsset{});
+    ASSERT_NO_FATAL_FAILURE(wait(original));
+    auto result = job->take(7, &unrelated);
+    ASSERT_TRUE(result && result->normal_selection);
+    EXPECT_EQ(result->compression, TextureCompression::BC7);
+    unrelated.replace(id, std::move(*result));
+    EXPECT_NE(unrelated.find(other), nullptr);
+    EXPECT_FALSE(record.get<Texture2DAsset>()->normal_selection);
+    job.reset();
+    EXPECT_FALSE(editor::NormalComparisonJob::begin(
+        job, 7, 3, *unrelated.find(id),
+        {.operation = SetTextureCompression, .asset = id, .property = "texture.normal_limit", .value = "1"}));
+    ASSERT_TRUE(editor::NormalComparisonJob::begin(job, 7, 3, *unrelated.find(id),
+                                                   {.operation = SetTextureMipmaps, .asset = id, .value = "false"}));
+    ASSERT_NO_FATAL_FAILURE(wait(unrelated));
+    auto single = job->take(7, &unrelated);
+    ASSERT_TRUE(single && single->normal_selection);
+    EXPECT_EQ(single->normal_selection->xyz_bytes, 1024U);
+    EXPECT_FALSE(single->generate_mips);
+}
+
+TEST(EditorInputDesktop, NormalCompressionInspector) {
+    using namespace tajs;
+    using namespace assets;
+    TestWindow        window;
+    editor::Workspace workspace(window);
+    auto              database = std::make_shared<AssetDatabase>();
+    core::RgbaImage   input{16, 16, {}};
+    for (unsigned i = 0; i < 256; ++i) {
+        input.pixels.insert(input.pixels.end(), {204, 128, 25, 255});
+    }
+    auto const image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(input)});
+    auto const id = database->create("Normal", Texture2DAsset{.image = image, .group = TextureGroup::Normal});
+    workspace.resize(1600.F, 1080.F);
+    workspace.set_native_assets(database, id);
+    workspace.set_document_tabs({{.view = 1,
+                                  .document = {scene::DocumentKind::Asset, id},
+                                  .title = L"Normal",
+                                  .dirty = false,
+                                  .asset_state = std::make_shared<editor::AssetDocumentViewState>()}},
+                                1);
+    std::vector<editor::AssetEvent> events;
+    workspace.set_command_sink([&](editor::WorkspaceCommand command) {
+        if (auto event = std::get_if<editor::AssetEvent>(&command)) {
+            events.push_back(*event);
+        }
+    });
+    auto commit = [&] {
+        ASSERT_EQ(events.size(), 1U);
+        auto const& event = events.front();
+        ASSERT_EQ(event.action, editor::AssetAction::SetTextureCompression);
+        ASSERT_EQ(event.asset, id);
+        ASSERT_TRUE(event.value);
+        auto next = std::make_shared<AssetDatabase>(*database);
+        ASSERT_TRUE(scene::apply_asset_edit(*next, {.operation = scene::AssetOperation::SetTextureCompression,
+                                                    .asset = id,
+                                                    .property = event.property,
+                                                    .value = std::string(event.value->begin(), event.value->end())})
+                        .changed);
+        database = std::move(next);
+        events.clear();
+        workspace.set_native_assets(database, id);
+    };
+    auto choose = [&](std::string_view item) {
+        ASSERT_TRUE(workspace.semantic_tree().perform("asset_inspector.compression", ui::Action::Activate));
+        ASSERT_TRUE(workspace.semantic_tree().perform(std::string("asset.compression.") + std::string(item), ui::Action::Activate));
+        ASSERT_NO_FATAL_FAILURE(commit());
+    };
+    ASSERT_NO_FATAL_FAILURE(choose("normal_error"));
+    auto check = [&](std::string const& key, std::wstring_view value) {
+        auto const* entry = workspace.semantic_tree().find("asset_inspector." + key);
+        ASSERT_NE(entry, nullptr);
+        EXPECT_TRUE(entry->label.contains(value)) << key;
+        EXPECT_GT(entry->visible_bounds.width, 0);
+    };
+    check("compression", L"Auto · normal error");
+    check("bc5_error", L"Negative source Z");
+    check("bc7_error", L"Pass");
+    check("normal_product", L"BC7");
+    check("normal_saving", L"996 B");
+    ASSERT_TRUE(workspace.semantic_tree().perform("asset_inspector.normal_limit", ui::Action::SetValue, L"0.1"));
+    ASSERT_NO_FATAL_FAILURE(commit());
+    check("bc7_error", L"Over limit");
+    check("normal_product", L"Uncompressed");
+    ASSERT_NO_FATAL_FAILURE(choose("automatic"));
+    EXPECT_EQ(workspace.semantic_tree().find("asset_inspector.normal_limit"), nullptr);
+    check("compression", L"Auto (Uncompressed)");
 }
 
 TEST(EditorInputDesktop, GeometryViewShortcuts) {

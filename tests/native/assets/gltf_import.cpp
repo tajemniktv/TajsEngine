@@ -588,10 +588,12 @@ TEST(AssetsGltfImport, ReviewCompressionPerOwnedTexture) {
             EXPECT_EQ(row.choices.front().label, "Auto (BC3)");
             EXPECT_FALSE(row.allows("bc1"));
             EXPECT_FALSE(row.allows("bc5"));
+            EXPECT_FALSE(row.allows("normal_error"));
         } else if (row.title.ends_with("normal")) {
             normal = row.key;
             EXPECT_EQ(row.choices.front().label, "Auto (BC5 XY)");
             EXPECT_TRUE(row.allows("bc5"));
+            EXPECT_TRUE(row.allows("normal_error"));
         }
     }
     ASSERT_FALSE(color.empty());
@@ -618,6 +620,9 @@ TEST(AssetsGltfImport, ReviewCompressionPerOwnedTexture) {
     check("bc7", "bc7", BC7, BC7);
     check("none", "automatic", None, BC5);
     check("automatic", "automatic", BC3, BC5);
+    // Equal RGB codes encode the diagonal direction exactly in mode 6.
+    // Reconstructing Z from XY moves it by more than five degrees.
+    check("automatic", "normal_error", BC3, BC7);
     AssetDatabase invalid;
     proposal.decisions = {{color, "bc5"}};
     prepare_native_import(invalid, proposal);

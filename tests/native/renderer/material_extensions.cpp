@@ -694,6 +694,23 @@ TEST(RendererMaterialExtensionsGpu, CompressionEditUploadsOnlyTheChangedProduct)
     EXPECT_EQ(restored.mesh_uploads, 0U);
     EXPECT_FALSE(restored.ray_blas_uploaded);
     EXPECT_EQ(capture(), original);
+    auto select = [&](std::string value, std::string property, TextureCompression expected, unsigned uploads) {
+        ASSERT_TRUE(scene::apply_asset_edit(
+                        database,
+                        {.operation = scene::AssetOperation::SetTextureCompression, .asset = normal, .property = property, .value = value})
+                        .changed);
+        receiver.material = database.resolve_material(material);
+        ASSERT_EQ(receiver.material.normal_texture.compression, expected);
+        ASSERT_EQ(receiver.material.normal_texture.image, image);
+        auto const publication = test::publish(viewer, world, true);
+        EXPECT_EQ(publication.texture_uploads, uploads);
+        EXPECT_EQ(publication.mesh_uploads, 0U);
+        EXPECT_FALSE(publication.ray_blas_uploaded);
+        EXPECT_EQ(capture(), original);
+    };
+    select("normal_error", "", TextureCompression::BC7, 1);
+    select("4", "texture.normal_limit", TextureCompression::BC7, 0);
+    select("0.1", "texture.normal_limit", TextureCompression::None, 1);
 }
 
 TEST(RendererMaterialExtensionsGpu, WetnessSignalReplay) {

@@ -137,6 +137,9 @@ void compressed() {
     EXPECT_EQ(texture.compression, TextureCompression::None);
     apply_texture_import_policy(texture, TextureGroup::Normal);
     EXPECT_EQ(texture.compression, TextureCompression::BC5);
+    EXPECT_TRUE(normal_selection_exclusion(texture).contains("no stored Z"));
+    EXPECT_THROW(set_texture_compression(texture, "normal_error"), std::invalid_argument);
+    EXPECT_EQ(texture.compression, TextureCompression::BC5);
     EXPECT_FALSE(texture.compression_override);
     apply_texture_import_policy(texture, TextureGroup::Preserve);
     EXPECT_EQ(texture.compression, TextureCompression::None);

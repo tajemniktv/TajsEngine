@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -382,6 +383,142 @@ TextureProduct build_hdr_texture_product(core::LinearImage const& image, bool co
         mip = std::move(next);
         current = &mip;
     }
+    return result;
+}
+
+namespace {
+using Vector = std::array<double, 3>;
+struct NormalPair {
+    Vector xyz, encoded;
+};
+NormalPair interpolate(NormalPair a, NormalPair const& b, double t) {
+    for (unsigned c = 0; c < 3; ++c) {
+        a.xyz[c] += (b.xyz[c] - a.xyz[c]) * t;
+        a.encoded[c] += (b.encoded[c] - a.encoded[c]) * t;
+    }
+    return a;
+}
+
+// The CPU codec decodes actual blocks. Only two strips are needed at
+// once, even on large sources. Keep four extra rows for bilinear neighbors.
+class NormalRows {
+public:
+    NormalRows(TextureProduct const& reference, TextureProduct const& candidate, unsigned level)
+        : raw_(reference), product_(candidate), mip_(level) {}
+    auto const& layout() const { return product_.mips.at(mip_); }
+
+    NormalPair center(unsigned x, unsigned y) {
+        auto const& mip = layout();
+        if (!strip_.GetPixels() || y < first_ || y >= first_ + rows_) {
+            first_ = y / 64 * 64;
+            rows_ = std::min(68U, mip.height - first_);
+            auto const     stride = mip.row_bytes;
+            auto const     start = mip.offset + (first_ / 4) * stride;
+            DirectX::Image image{mip.width,
+                                 rows_,
+                                 block_compression::format(product_.settings.compression),
+                                 stride,
+                                 static_cast<std::size_t>((rows_ + 3) / 4) * stride,
+                                 const_cast<std::uint8_t*>(product_.bytes.data() + start)};
+            // BC7 decodes to exact UNORM8 codes. Keep those codes so
+            // cancellation at tangent Z does not inherit float roundoff.
+            auto const format =
+                product_.settings.compression == TextureCompression::BC7 ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R32G32B32A32_FLOAT;
+            if (FAILED(DirectX::Decompress(image, format, strip_))) {
+                throw std::runtime_error("Could not decode a cooked normal product.");
+            }
+        }
+        auto const* src = raw_.bytes.data() + raw_.mips.at(mip_).offset + 4 * (std::size_t(y) * mip.width + x);
+        auto const* row = strip_.GetImage(0, 0, 0);
+        auto const* data = row->pixels + (y - first_) * row->rowPitch;
+        auto const  unpack = [](std::uint8_t const* p) -> Vector {
+            return {(p[0] - 127.5) / 127.5, (p[1] - 127.5) / 127.5, (p[2] - 127.5) / 127.5};
+        };
+        if (row->format == DXGI_FORMAT_R8G8B8A8_UNORM)
+            return {unpack(src), unpack(data + 4 * x)};
+        auto const* pixel = reinterpret_cast<float const*>(data) + 4 * x;
+        return {unpack(src), {2. * pixel[0] - 1., 2. * pixel[1] - 1., 0}};
+    }
+
+    NormalPair linear(double u, double v) {
+        auto const&    mip = layout();
+        auto const     x = std::clamp(u * mip.width - .5, 0., double(mip.width - 1));
+        auto const     y = std::clamp(v * mip.height - .5, 0., double(mip.height - 1));
+        unsigned const left = static_cast<unsigned>(x), top = static_cast<unsigned>(y);
+        auto const row = [&](unsigned j) { return interpolate(center(left, j), center(std::min(mip.width - 1, left + 1), j), x - left); };
+        return interpolate(row(top), row(std::min(mip.height - 1, top + 1)), y - top);
+    }
+
+private:
+    TextureProduct const& raw_;
+    TextureProduct const& product_;
+    unsigned              mip_, first_ = 0, rows_ = 0;
+    DirectX::ScratchImage strip_;
+};
+
+NormalProductError normal_error(TextureProduct const& raw, TextureProduct const& product) {
+    double             minimum = 1;
+    NormalProductError result;
+    auto const         compare = [&](NormalPair pair) {
+        auto& [a, b] = pair;
+        if (product.settings.compression == TextureCompression::BC5) {
+            b[2] = std::sqrt(std::max(0., 1 - b[0] * b[0] - b[1] * b[1]));
+        }
+        // Interpolation of exactly opposite codes can leave numerical noise.
+        auto const sign = [](double z) { return (z > 1e-12) - (z < -1e-12); };
+        result.sign_changes += sign(a[2]) != sign(b[2]);
+        auto const dot = [](Vector const& x, Vector const& y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
+        auto const aa = dot(a, a), bb = dot(b, b);
+        // Same degenerate-vector fallback as the unperturbed tangent frame.
+        if (aa <= 1e-12)
+            a = {0, 0, 1};
+        if (bb <= 1e-12)
+            b = {0, 0, 1};
+        minimum = std::min(minimum, dot(a, b) / std::sqrt(dot(a, a) * dot(b, b)));
+    };
+    for (unsigned level = 0; level < product.mips.size(); ++level) {
+        NormalRows  fine(raw, product, level), coarse(raw, product, level + 1);
+        auto const& extent = fine.layout();
+        for (unsigned y = 0; y < extent.height; ++y) {
+            for (unsigned x = 0; x < extent.width; ++x) {
+                compare(fine.center(x, y));
+                if (level + 1 < product.mips.size()) {
+                    double const u = (x + .75) / extent.width, v = (y + 1.) / extent.height;
+                    compare(interpolate(fine.linear(u, v), coarse.linear(u, v), .5));
+                }
+            }
+        }
+    }
+    result.worst_degrees = std::acos(std::clamp(minimum, -1., 1.)) * 180 / std::numbers::pi;
+    return result;
+}
+} // namespace
+
+bool has_negative_normal_z(platform::RgbaImage const& image) {
+    for (std::size_t i = 2; i < image.pixels.size(); i += 4) {
+        if (image.pixels[i] < 128)
+            return true;
+    }
+    return false;
+}
+
+NormalSelection measure_normal_products(Texture2DAsset const& texture, double limit_degrees) {
+    using enum TextureCompression;
+    auto const      image = decoded_texture(texture.image->bytes());
+    NormalSelection result{.limit_degrees = limit_degrees};
+    result.negative_source = has_negative_normal_z(image);
+    auto const cook = [&](TextureCompression codec) {
+        return build_texture_product(image, {TextureColorSpace::Linear, codec, texture.generate_mips, texture.max_dimension},
+                                     {.enabled = false});
+    };
+    auto const raw = cook(None);
+    result.xyz_bytes = raw.bytes.size();
+    if (!result.negative_source) {
+        result.bc5 = normal_error(raw, cook(BC5));
+    }
+    auto const bc7 = cook(BC7);
+    result.block_bytes = bc7.bytes.size();
+    result.bc7 = normal_error(raw, bc7);
     return result;
 }
 

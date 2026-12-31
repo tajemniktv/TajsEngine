@@ -430,7 +430,11 @@ std::size_t reimport_textures(scene::NativeProject& project) {
         auto const& previous = *record->get<Texture2DAsset>();
         auto        texture = previous;
         apply_texture_import_policy(texture, group);
-        if (texture.compression != previous.compression || texture.group != previous.group) {
+        if (previous.normal_selection && !texture.normal_selection) {
+            std::cout << std::format("{} switched to Auto. {}\n", record->name, normal_selection_exclusion(texture));
+        }
+        if (texture.compression != previous.compression || texture.group != previous.group ||
+            texture.normal_selection != previous.normal_selection) {
             auto const revision = record->revision;
             database.replace(id, std::move(texture));
             writes.push_back({*database.find(id), revision, {}});

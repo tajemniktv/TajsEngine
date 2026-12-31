@@ -459,6 +459,20 @@ semantics and unsuitable dimensions stay uncompressed. Compression is lossy.
 A filtered alpha value can still cross a cutoff. Use an explicit uncompressed
 override for exact comparisons. Two-channel DDS normals have no stored Z
 and use XY reconstruction when the binding and dimensions permit BC5.
+The optional **Auto · normal error** policy measures the actual BC5 and BC7
+products against the equivalent linear RGBA8 XYZ product. It requires a
+dedicated normal with stored XYZ and block-compatible dimensions. A negative
+source Z excludes BC5 before capping. The CPU compares directions at every
+mip center and halfway between levels at one displaced UV per fine texel.
+A change between negative, tangent and positive Z disqualifies a candidate.
+Among candidates within the sampled angle limit it minimizes mip payload,
+then worst error. It keeps XYZ if neither saves space within the limit.
+The native texture stores the limit and scores alongside the resolved format.
+The inspector prepares the edit on a worker. It publishes only for the same
+project, view and texture payload, rechecking bindings against the current
+catalog. Only the resolved product reaches material readers. This test cannot bound
+arbitrary UVs, hardware rounding, post-transform facing or highlight error.
+
 Import review and the texture inspector share compression choices. Auto
 shows the selected format. Owned model images can be checked together
 to apply a shared choice. Auto evaluates each image separately. Borrowed

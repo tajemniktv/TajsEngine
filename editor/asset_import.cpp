@@ -14,6 +14,49 @@
 #include <unordered_set>
 
 namespace tajs::editor {
+bool NormalComparisonJob::begin(std::unique_ptr<NormalComparisonJob>& slot, std::uint64_t generation, std::uint64_t view,
+                                assets::AssetRecord const& record, scene::AssetEdit const& edit) {
+    using enum scene::AssetOperation;
+    bool const choose = edit.operation == SetTextureCompression && edit.property != "texture.normal_limit" && edit.value == "normal_error";
+    if (!choose && edit.operation != SetTextureLimit && edit.operation != SetTextureMipmaps && edit.operation != SetTextureColorSpace)
+        return false;
+    auto const* texture = record.get<assets::Texture2DAsset>();
+    if (!texture || (!choose && !texture->normal_selection))
+        return false;
+    if (slot)
+        throw std::invalid_argument("A normal comparison is still running.");
+    slot.reset(new NormalComparisonJob(generation, view, record, edit));
+    return true;
+}
+
+NormalComparisonJob::NormalComparisonJob(std::uint64_t project, std::uint64_t owner, assets::AssetRecord const& record,
+                                         scene::AssetEdit const& edit)
+    : generation(project), view(owner), asset(record.id), original_(record) {
+    result_ = core::async(core::Priority::Background, [request = request_, texture = *original_.get<assets::Texture2DAsset>(), edit] {
+        return request.run([&](std::stop_token) { return scene::edited_texture(texture, edit); });
+    });
+}
+
+NormalComparisonJob::~NormalComparisonJob() { request_.cancel(); }
+
+void NormalComparisonJob::observe(std::uint64_t project, assets::AssetDatabase const* current) {
+    auto const* record = current && project == generation ? current->find(asset) : nullptr;
+    if (!record || !record->shares_payload(original_))
+        request_.cancel();
+}
+
+bool NormalComparisonJob::ready(std::uint64_t project, assets::AssetDatabase const* current) {
+    observe(project, current);
+    return result_.wait_for(std::chrono::seconds::zero()) == std::future_status::ready;
+}
+
+std::optional<assets::Texture2DAsset> NormalComparisonJob::take(std::uint64_t project, assets::AssetDatabase const* current) {
+    if (!ready(project, current))
+        throw std::logic_error("Normal comparison is still running.");
+    core::BackgroundTiming timing;
+    return result_.get().take(timing);
+}
+
 namespace {
 std::optional<std::filesystem::path> catalog_destination(scene::NativeProject const* project, ImportRequest const& request) {
     if (request.existing || request.destination.empty()) {

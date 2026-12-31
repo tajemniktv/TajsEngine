@@ -269,11 +269,12 @@ Options parse_options(int argc, wchar_t** argv) {
             auto const id = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
             auto       property = tajs::editor::utf8(argv[++index]);
             auto       value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            auto const operation = property == "texture.compression" ? tajs::scene::AssetOperation::SetTextureCompression
+            auto const operation = property == "texture.compression" || property == "texture.normal_limit"
+                                       ? tajs::scene::AssetOperation::SetTextureCompression
                                    : property == "geometry.weld_vertices" || property == "collision.bounds_padding_m"
                                        ? tajs::scene::AssetOperation::SetMeshBuildSetting
                                        : tajs::scene::AssetOperation::SetMaterialParameter;
-            if (!set && operation == tajs::scene::AssetOperation::SetTextureCompression)
+            if (!set && property == "texture.compression")
                 value = "automatic";
             options.asset_edits.push_back(
                 {.operation = operation, .asset = id, .property = std::move(property), .value = std::move(value)});
@@ -542,7 +543,8 @@ void write_usage() {
     std::cout
         << "Use --inspect-import with a model or image import, reimport or relink for a dry run. Repeat --import-choice KEY VALUE to resolve review rows.\n";
     std::cout
-        << "TajsEngine --project FILE.tproject --set-asset-property TEXTURE_ID texture.compression automatic|none|bc1|bc3|bc4|bc5|bc5_metallic_roughness|bc7\n";
+        << "TajsEngine --project FILE.tproject --set-asset-property TEXTURE_ID texture.compression automatic|normal_error|none|bc1|bc3|bc4|bc5|bc5_metallic_roughness|bc7\n";
+    std::cout << "TajsEngine --project FILE.tproject --set-asset-property TEXTURE_ID texture.normal_limit DEGREES\n";
     std::cout << "TajsEngine --project FILE.tproject --set-material-texture MATERIAL_ID PROPERTY TEXTURE_ID\n";
     std::cout << "TajsEngine --project FILE.tproject --clear-material-texture MATERIAL_ID PROPERTY\n";
     std::cout << "TajsEngine --project FILE.tproject --reset-material-texture MATERIAL_ID PROPERTY\n";

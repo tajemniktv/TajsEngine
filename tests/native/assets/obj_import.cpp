@@ -290,7 +290,7 @@ TEST(AssetsObjImport, NormalReimportRechecksHemisphereOnTheSameBinding) {
     AssetDatabase  catalog;
     AssetId        scene, material, texture;
     TextureBinding first;
-    for (unsigned z : {230U, 25U, 230U}) {
+    for (unsigned z : {230U, 25U, 230U, 229U}) {
         platform::RgbaImage input{16, 16, {}};
         for (unsigned i = 0; i < 256; ++i)
             input.pixels.insert(input.pixels.end(), {204, 128, static_cast<std::uint8_t>(z), 255});
@@ -313,7 +313,71 @@ TEST(AssetsObjImport, NormalReimportRechecksHemisphereOnTheSameBinding) {
         EXPECT_EQ(derived->id, texture);
         EXPECT_EQ(binding.compression, z < 128 ? TextureCompression::None : TextureCompression::BC5);
         EXPECT_EQ(platform::decode_texture_image(binding.image->bytes()).pixels.at(2), z);
+        if (z == 230 && binding.image == first.image) {
+            // With green reflected, (153,-1,205) is closer to the odd
+            // BC7 endpoint (155,-1,207) than reconstructed BC5 XY.
+            auto comparison = *derived->get<Texture2DAsset>();
+            set_texture_compression(comparison, "normal_error");
+            ASSERT_TRUE(comparison.normal_selection);
+            EXPECT_NEAR(comparison.normal_selection->bc5.worst_degrees, .134723, .0001);
+            EXPECT_NEAR(comparison.normal_selection->bc7.worst_degrees, .090111, .0001);
+            EXPECT_EQ(comparison.compression, TextureCompression::BC7);
+        }
         EXPECT_EQ(first.compression, TextureCompression::BC5);
+        EXPECT_EQ(platform::decode_texture_image(first.image->bytes()).pixels.at(2), 230U);
+    }
+    // Reimport must carry the budget, not the previously resolved codec.
+    auto measured = *catalog.find(texture)->get<Texture2DAsset>();
+    set_texture_compression(measured, "normal_error");
+    set_normal_error_limit(measured, 3.5);
+    ASSERT_TRUE(measured.normal_selection);
+    // Reducing blue by one changes the winning codec at equal payload.
+    EXPECT_NEAR(measured.normal_selection->bc5.worst_degrees, .134908, .0001);
+    EXPECT_NEAR(measured.normal_selection->bc7.worst_degrees, .358291, .0001);
+    ASSERT_EQ(measured.compression, TextureCompression::BC5);
+    catalog.replace(texture, measured);
+    for (unsigned size : {16U, 15U}) {
+        platform::RgbaImage next{size, size, {}};
+        for (unsigned i = 0; i < size * size; ++i) {
+            next.pixels.insert(next.pixels.end(), {204, 128, 25, 255});
+        }
+        auto const png = platform::encode_texture_png(next);
+        write(directory / "normal.png", {reinterpret_cast<char const*>(png.data()), png.size()});
+        NativeImportProposal proposal{};
+        proposal.source = read_native_import(source, AssetKind::Scene);
+        proposal.options.existing = scene;
+        auto draft = catalog;
+        prepare_native_import(draft, proposal);
+        ASSERT_FALSE(proposal.review.blocked());
+        // The OBJ also owns the unconverted source image. Check the reflected normal bound to this material.
+        auto const row = std::ranges::find(proposal.review.rows, "compression:map:texture:derived:Test:Normal", &ImportReviewRow::key);
+        ASSERT_NE(row, proposal.review.rows.end());
+        EXPECT_EQ(row->selected, size == 16 ? "normal_error" : "automatic");
+        if (size == 15) {
+            EXPECT_TRUE(row->warning);
+            EXPECT_TRUE(row->detail.contains("Switched to Auto"));
+            EXPECT_TRUE(row->detail.contains("Dimensions"));
+        }
+        accept_native_import(draft, proposal);
+        if (size == 15) {
+            EXPECT_TRUE(
+                std::ranges::any_of(proposal.result.diagnostics, [](auto const& line) { return line.contains("Switched to Auto"); }));
+        }
+        catalog = std::move(draft);
+        ASSERT_TRUE(catalog.find(texture));
+        auto const& updated = *catalog.find(texture)->get<Texture2DAsset>();
+        if (size == 16) {
+            ASSERT_TRUE(updated.normal_selection);
+            EXPECT_EQ(updated.normal_selection->limit_degrees, 3.5);
+            EXPECT_TRUE(updated.normal_selection->negative_source);
+            EXPECT_EQ(updated.compression, TextureCompression::BC7);
+        } else {
+            EXPECT_FALSE(updated.normal_selection);
+            EXPECT_EQ(updated.compression, TextureCompression::None);
+        }
+        auto const binding = catalog.resolve_material(material).normal_texture;
+        EXPECT_EQ(binding.image, updated.image);
+        EXPECT_EQ(binding.compression, updated.compression);
         EXPECT_EQ(platform::decode_texture_image(first.image->bytes()).pixels.at(2), 230U);
     }
 }

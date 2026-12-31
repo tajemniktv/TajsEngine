@@ -1,5 +1,7 @@
 #include "tests/support/environment.h"
+#include "tests/support/block_palette.h"
 #include "engine/assets/texture_product.h"
+#include "engine/scene/authoring.h"
 #include "engine/platform/dds_image.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/native_asset_codec.h"
@@ -17,6 +19,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <numbers>
 #include <stdexcept>
 #include <thread>
 #include <nlohmann/json.hpp>
@@ -274,6 +277,11 @@ TEST(AssetsTextureProducts, AutomaticNormalCompressionPreservesNegativeZ) {
     // A single negative sample rounds away at the capped level.
     replace(127);
     EXPECT_EQ(texture.compression, None);
+    auto capped = texture;
+    set_texture_compression(capped, "normal_error");
+    ASSERT_TRUE(capped.normal_selection);
+    EXPECT_TRUE(capped.normal_selection->negative_source);
+    EXPECT_NE(capped.compression, BC5);
     texture.compression_override = true;
     texture.compression = BC5;
     replace(0);
@@ -283,6 +291,136 @@ TEST(AssetsTextureProducts, AutomaticNormalCompressionPreservesNegativeZ) {
     EXPECT_EQ(texture.compression, None);
     replace(255);
     EXPECT_EQ(texture.compression, BC5);
+
+    // Independent horizontal X and vertical Z steps cannot both share
+    // a single interpolation axis. Keep the signed input recoverable
+    // even if an explicit lossy product crosses the tangent plane.
+    texture.max_dimension = 0;
+    for (unsigned i = 0; i < image.width * image.height; ++i) {
+        image.pixels[4 * i] = i % 2 ? 255 : 0;
+        image.pixels[4 * i + 2] = i / image.width % 2 ? 128 : 127;
+        image.pixels[4 * i + 3] = 255;
+    }
+    auto const encoded = tajs::platform::encode_texture_png(image);
+    texture.image = std::make_shared<ImageAsset const>(ImageAsset{encoded});
+    apply_texture_import_policy(texture, TextureGroup::Normal);
+    ASSERT_EQ(texture.compression, None);
+    tajs::test::TestDirectory temp;
+    DerivedDataOptions        cache{.directory = temp.path()};
+    auto const cook = [&] { return cached_texture_product(texture.image->bytes(), {.compression = texture.compression}, cache); };
+    auto const reference = cook();
+    ASSERT_TRUE(std::ranges::equal(image.pixels, std::span(reference.bytes).first(image.pixels.size())));
+    set_texture_compression(texture, "bc7");
+    apply_texture_import_policy(texture, TextureGroup::Normal);
+    ASSERT_TRUE(texture.compression_override);
+    ASSERT_EQ(texture.compression, BC7);
+    auto const compressed = cook();
+    unsigned   gained = 0, lost = 0;
+    for (unsigned i = 0; i < image.width * image.height; ++i) {
+        bool const source = image.pixels[4 * i + 2] >= 128;
+        bool const sampled = tajs::test::mode6_channel(compressed, 0, i % image.width, i / image.width, 2) > .5;
+        gained += sampled && !source;
+        lost += !sampled && source;
+    }
+    std::cout << "BC7 signed chart positive Z gains=" << gained << " losses=" << lost << '\n';
+    auto measured = texture;
+    set_texture_compression(measured, "normal_error");
+    ASSERT_TRUE(measured.normal_selection);
+    EXPECT_GE(measured.normal_selection->bc7.sign_changes, gained + lost);
+    EXPECT_EQ(measured.compression, None);
+    EXPECT_EQ(compressed.bytes, cook().bytes);
+    ASSERT_GT(clear_derived_data(cache), 0U);
+    EXPECT_EQ(compressed.bytes, cook().bytes);
+    set_texture_compression(texture, "automatic");
+    ASSERT_EQ(texture.compression, None);
+    EXPECT_EQ(reference.bytes, cook().bytes);
+    EXPECT_TRUE(std::ranges::equal(texture.image->bytes(), encoded));
+}
+
+TEST(AssetsTextureProducts, MeasuredNormalSelection) {
+    using enum TextureCompression;
+    using namespace tajs;
+    using enum scene::AssetOperation;
+    NormalSelection rule{.bc5 = {4}, .bc7 = {5}, .xyz_bytes = 1024, .block_bytes = 256};
+    EXPECT_EQ(rule.choose(), BC5);
+    rule.bc5.sign_changes = 1;
+    EXPECT_EQ(rule.choose(), BC7);
+    rule.limit_degrees = 4.99;
+    EXPECT_EQ(rule.choose(), None);
+    rule.bc5.sign_changes = 0;
+    rule.negative_source = true;
+    EXPECT_EQ(rule.choose(), None);
+
+    RgbaImage image{16, 16, {}};
+    for (unsigned i = 0; i < 256; ++i) {
+        image.pixels.insert(image.pixels.end(), {204, 128, 25, 255});
+    }
+    auto const     encoded = platform::encode_texture_png(image);
+    Texture2DAsset texture{.image = std::make_shared<ImageAsset const>(ImageAsset{encoded}), .group = TextureGroup::Normal};
+    set_texture_compression(texture, "normal_error");
+    ASSERT_TRUE(texture.normal_selection);
+    EXPECT_FALSE(texture.compression_override);
+    EXPECT_EQ(texture.compression, BC7);
+    auto const selected = *texture.normal_selection;
+    EXPECT_TRUE(selected.negative_source);
+    EXPECT_EQ(selected.limit_degrees, 5);
+    EXPECT_EQ(selected.xyz_bytes, 1364U);
+    EXPECT_EQ(selected.block_bytes, 368U);
+    // Opaque mode 6 rounds 204 and 128 up by one. Z is already odd.
+    double const expected =
+        std::acos((153. * 155 + 3 + 205. * 205) / (std::hypot(153., 1., 205.) * std::hypot(155., 3., 205.))) * 180 / std::numbers::pi;
+    EXPECT_NEAR(selected.bc7.worst_degrees, expected, .0001);
+    EXPECT_THROW(set_normal_error_limit(texture, -1), std::invalid_argument);
+    EXPECT_EQ(texture.normal_selection, selected);
+    AssetDatabase database;
+    auto          id = database.create("Measured normal", texture);
+    auto          get = [&]() { return *database.find(id)->get<Texture2DAsset>(); };
+    ASSERT_TRUE(scene::apply_asset_edit(
+                    database, {.operation = SetTextureCompression, .asset = id, .property = "texture.normal_limit", .value = "0.1"})
+                    .changed);
+    EXPECT_EQ(get().compression, None);
+    ASSERT_TRUE(scene::apply_asset_edit(database, {.operation = SetTextureMipmaps, .asset = id, .value = "false"}).changed);
+    EXPECT_EQ(get().normal_selection->xyz_bytes, 1024U);
+    EXPECT_EQ(get().normal_selection->block_bytes, 256U);
+    test::TestDirectory dir;
+    auto                saved = encode_native_asset(*database.find(id), dir.path());
+    auto const          restored = decode_native_asset(saved, dir.path());
+    ASSERT_EQ(restored.id, id);
+    auto const& reopened = *restored.get<Texture2DAsset>();
+    EXPECT_EQ(reopened.normal_selection, get().normal_selection);
+    EXPECT_EQ(reopened.compression, None);
+    EXPECT_TRUE(std::ranges::equal(reopened.image->bytes(), encoded));
+    auto damaged = nlohmann::json::parse(saved);
+    damaged["payload"]["normal_selection"]["limit_degrees"] = 190;
+    EXPECT_THROW(decode_native_asset(damaged.dump(), dir.path()), std::exception);
+    set_texture_compression(texture, "bc5");
+    EXPECT_FALSE(texture.normal_selection);
+    EXPECT_TRUE(texture.compression_override);
+    set_texture_compression(texture, "automatic");
+    EXPECT_FALSE(texture.compression_override);
+    EXPECT_EQ(texture.compression, None);
+    texture.group = TextureGroup::Preserve;
+    EXPECT_THROW(set_texture_compression(texture, "normal_error"), std::invalid_argument);
+
+    // Every center keeps its sign. Across the vertical split the displaced
+    // sample at x=1 mixes 126 and 129 with weight (1/4 + 3/8)/2.
+    // BC7 rounds 126 to 127. That moves 126.9375 to 127.625.
+    RgbaImage split{4, 4, {}};
+    for (unsigned i = 0; i < 16; ++i) {
+        split.pixels.insert(split.pixels.end(), {255, 127, static_cast<std::uint8_t>(i % 4 < 2 ? 126 : 129), 255});
+    }
+    Texture2DAsset boundary{.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(split)}),
+                            .generate_mips = false,
+                            .group = TextureGroup::Normal};
+    set_texture_compression(boundary, "normal_error");
+    EXPECT_EQ(boundary.compression, BC7);
+    boundary.generate_mips = true;
+    apply_texture_import_policy(boundary, TextureGroup::Normal);
+    ASSERT_TRUE(boundary.normal_selection);
+    EXPECT_LT(boundary.normal_selection->bc7.worst_degrees, 1.);
+    // Four crossings between 4 and 2, two more between 2 and 1.
+    EXPECT_EQ(boundary.normal_selection->bc7.sign_changes, 6U);
+    EXPECT_EQ(boundary.compression, None);
 }
 
 TEST(AssetsTextureProducts, SemanticGroupsAndCappedCache) {

@@ -291,6 +291,7 @@ private:
                 process_editor_actions();
                 if (closed_)
                     break;
+                finish_normal_comparison();
                 finish_navigation_job();
                 update_asset_drag_preview();
                 for (auto& tool : windows_.secondary()) {
@@ -380,6 +381,7 @@ private:
             float const elapsed = std::min(0.05F, static_cast<float>(raw_delta_seconds_));
             previous_tick = tick;
             process_editor_actions();
+            finish_normal_comparison();
             finish_navigation_job();
             update_asset_drag_preview();
             configure_diagnostics();
@@ -1630,8 +1632,8 @@ private:
             return false;
         if (!work.pending && !host.dirty)
             host.last_present = {};
-        bool const background = import_pending() || navigation_job_ || experiment_.valid() || gpu_->thumbnails.pending() ||
-                                work.pipelines.state == PipelinePreparation::State::Pending ||
+        bool const background = import_pending() || normal_comparison_ || navigation_job_ || experiment_.valid() ||
+                                gpu_->thumbnails.pending() || work.pipelines.state == PipelinePreparation::State::Pending ||
                                 std::ranges::any_of(windows_.secondary(), [](auto const& window) { return window->closing.load(); });
         bool const animate = input.moving_camera || work.live_updates || std::ranges::any_of(windows_.secondary(), [](auto const& w) {
                                  return w->viewport_pending && !w->closing && w->window.presentable();
@@ -3139,6 +3141,9 @@ private:
     }
 
     void sync_edited_catalog(scene::SessionChange const& edited, assets::AssetId selected = {}, PreparedPaths paths = {}) {
+        // Observe every publication, including Edit then Undo in one frame.
+        if (normal_comparison_)
+            normal_comparison_->observe(project_.generation(), project_.session().database().get());
         if (edited.catalog_changed || selected) {
             if (std::ranges::any_of(edited.documents, [](DocumentKey key) { return key.kind == DocumentKind::Scene; }))
                 list_project_scenes();
@@ -4393,19 +4398,24 @@ private:
         if (event.action == Move && !event.destination.empty() && native_project()) {
             value = utf8(native_project()->asset_store().asset_folder(event.destination).generic_wstring());
         }
-        scene::AssetEdit                  edit{.operation = operation,
-                                               .asset = event.asset,
-                                               .reference = event.reference,
-                                               .kind = event.kind,
-                                               .property = event.property,
-                                               .value = std::move(value),
-                                               .collision = event.collision,
-                                               .entity = event.entity,
-                                               .texture = event.texture_binding,
-                                               .terrain_brush = event.terrain_brush,
-                                               .terrain_stroke = event.terrain_stroke,
-                                               .terrain_stroke_source = event.terrain_stroke_source,
-                                               .terrain_stroke_breaks = event.terrain_stroke_breaks};
+        scene::AssetEdit edit{.operation = operation,
+                              .asset = event.asset,
+                              .reference = event.reference,
+                              .kind = event.kind,
+                              .property = event.property,
+                              .value = std::move(value),
+                              .collision = event.collision,
+                              .entity = event.entity,
+                              .texture = event.texture_binding,
+                              .terrain_brush = event.terrain_brush,
+                              .terrain_stroke = event.terrain_stroke,
+                              .terrain_stroke_source = event.terrain_stroke_source,
+                              .terrain_stroke_breaks = event.terrain_stroke_breaks};
+        if (auto const* record = database.find(event.asset);
+            record && NormalComparisonJob::begin(normal_comparison_, project_.generation(), views_.active(context_host_), *record, edit)) {
+            context_workspace().set_status(L"Comparing normal compression…");
+            return;
+        }
         std::optional<scene::EntityWorld> document;
         if (scene::asset_edit_requires_graph(edit)) {
             auto const* view = views_.find(views_.active(context_host_));
@@ -4776,6 +4786,37 @@ private:
         NavigationJob::submit(navigation_job_, {view.id, project_.generation(), projection.level, projection.catalog}, bake,
                               scene_runtime().navigation.preview_mesh);
         sync_navigation(context_workspace(), true);
+    }
+
+    void finish_normal_comparison() {
+        if (!normal_comparison_)
+            return;
+        auto const* view = views_.find(normal_comparison_->view);
+        bool const live = view && view->document.id == normal_comparison_->asset && project_.generation() == normal_comparison_->generation;
+        auto const current = live ? project_.session().database() : nullptr;
+        if (!normal_comparison_->ready(project_.generation(), current.get()) || actions_.transition() || import_pending())
+            return;
+        // Publishing a catalog edit would finish an unrelated transform.
+        if (live &&
+            std::ranges::any_of(scene_runtimes_, [](auto const& entry) { return entry.second.gesture || entry.second.terrain_gesture; }))
+            return;
+        auto job = std::move(normal_comparison_);
+        if (!live)
+            return;
+        HostScope const scope(context_host_, view->host);
+        try {
+            auto result = job->take(project_.generation(), current.get());
+            if (!result) {
+                context_workspace().set_status(L"Texture changed. Discarded the earlier normal comparison.");
+                return;
+            }
+            auto database = *current;
+            database.replace(job->asset, std::move(*result));
+            change_native_assets(std::move(database), {}, {}, {}, "Compare normal compression");
+            context_workspace().set_status(L"Normal comparison ready. Save the texture to keep it.");
+        } catch (std::exception const& error) {
+            context_workspace().set_status(L"Normal comparison failed. " + wide(error.what()));
+        }
     }
 
     void finish_navigation_job() {
@@ -6678,6 +6719,7 @@ private:
     AssetImport                                                       asset_import_;
     std::optional<ImportBatch>                                        import_batch_;
     std::deque<FileImport>                                            content_imports_;
+    std::unique_ptr<NormalComparisonJob>                              normal_comparison_;
     std::unique_ptr<NavigationJob>                                    navigation_job_;
     HostId                                                            import_host_ = main_document_host;
     std::shared_ptr<ImportDraft>                                      resolution_;

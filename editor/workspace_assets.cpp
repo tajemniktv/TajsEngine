@@ -2106,7 +2106,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         label(list, "asset_inspector.compression.label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, L"Compression");
         style_button(
             button(list, "asset_inspector.compression", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
-                   image->compression_override ? codec : L"Auto (" + codec + L")",
+                   image->normal_selection       ? L"Auto · normal error"
+                   : image->compression_override ? codec
+                                                 : L"Auto (" + codec + L")",
                    [this, id, texture = *image] {
                        auto const* anchor = tree.find("asset_inspector.compression");
                        if (!anchor)
@@ -2120,12 +2122,45 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                     [this, id, value = wide(choice.value)] {
                                         send_asset({.action = AssetAction::SetTextureCompression, .asset = id, .value = value});
                                     },
-                                .enabled = choice.value == "automatic" || choice.value != assets::texture_compression_value(texture)});
+                                .enabled = choice.value == "automatic" || choice.value != assets::texture_compression_value(texture),
+                                .tooltip = choice.value == "normal_error"
+                                               ? L"Compare BC5 and BC7 with uncompressed XYZ on import. Starts at a 5° sampled limit."
+                                               : L""});
                        }
                        open_menu("menu.asset.texture_compression", anchor->bounds, std::move(choices));
                    }),
             Icon::None, false, false, false, true);
         y += row;
+        if (image->normal_selection) {
+            auto const&    selection = *image->normal_selection;
+            constexpr auto key = "asset_inspector.normal_limit";
+            label(list, "asset_inspector.normal_limit.title", {4.F, y, w * .43F - 8.F, 25.F}, L"Angle limit (°)");
+            edit_field(list, key, {w * .43F, y, w * .57F - 4.F, 25.F}, L"Sampled angle limit",
+                       std::format(L"{:g}", selection.limit_degrees), [this, id](std::wstring next) {
+                           send_asset({.action = AssetAction::SetTextureCompression,
+                                       .asset = id,
+                                       .property = "texture.normal_limit",
+                                       .value = std::move(next)});
+                       });
+            tooltips[key] =
+                L"Experimental, 0–180°. Compares cooked directions with linear RGBA8 XYZ before shading. Every mip center and one displaced trilinear sample per texel between levels.";
+            y += row;
+            auto const score = [&](assets::NormalProductError const& result) {
+                if (result.sign_changes)
+                    return std::format(L"{:.3f}° · {} Z sign changes", result.worst_degrees, result.sign_changes);
+                return std::format(L"{:.3f}° · {}", result.worst_degrees,
+                                   result.worst_degrees <= selection.limit_degrees ? L"Pass" : L"Over limit");
+            };
+            readout("asset_inspector.bc5_error", L"BC5 sampled", selection.negative_source ? L"Negative source Z" : score(selection.bc5));
+            readout("asset_inspector.bc7_error", L"BC7 sampled", score(selection.bc7));
+            readout("asset_inspector.normal_product", L"Selected", codec);
+            bool const raw = image->compression == assets::TextureCompression::None;
+            readout("asset_inspector.normal_cost", L"Mip payload", std::format(L"{} B", raw ? selection.xyz_bytes : selection.block_bytes));
+            readout("asset_inspector.normal_saving", L"Saved vs XYZ",
+                    std::format(L"{} B", raw ? 0 : selection.xyz_bytes - selection.block_bytes));
+            tooltips["asset_inspector.normal_product"] =
+                L"Smallest passing payload, then lowest sampled angle. A Z sign change disqualifies a format. Uncompressed XYZ wins if neither qualifies or saves space.";
+        }
         if (image->compression == assets::TextureCompression::BC5)
             readout("asset_inspector.normal_encoding", L"Normal Z", L"Positive only (Z discarded)");
         button(

@@ -1055,7 +1055,7 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
                     throw std::runtime_error("Texture extent does not match native image data.");
                 }
             }
-            return Texture2DAsset{
+            auto texture = Texture2DAsset{
                 .image = std::make_shared<ImageAsset const>(ImageAsset{std::move(encoded)}),
                 .color_space = read_enum<TextureColorSpace>(payload.at("color_space"), color_spaces),
                 .compression = *metadata.texture_compression,
@@ -1066,6 +1066,22 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
                 .group = payload.contains("texture_group") ? read_enum<TextureGroup>(payload.at("texture_group"), texture_groups)
                                                            : TextureGroup::Unused,
                 .compression_override = payload.value("compression_override", *metadata.texture_compression != TextureCompression::None)};
+            if (auto const it = payload.find("normal_selection"); it != payload.end()) {
+                auto const error = [](Json const& entry) {
+                    return NormalProductError{entry.at("worst_degrees").get<double>(), read_unsigned(entry.at("sign_changes"))};
+                };
+                texture.normal_selection = NormalSelection{.limit_degrees = it->at("limit_degrees").get<double>(),
+                                                           .bc5 = error(it->at("bc5")),
+                                                           .bc7 = error(it->at("bc7")),
+                                                           .xyz_bytes = read_unsigned(it->at("xyz_bytes")),
+                                                           .block_bytes = read_unsigned(it->at("block_bytes")),
+                                                           .negative_source = it->at("negative_source").get<bool>()};
+                if (texture.compression_override || !normal_selection_exclusion(texture).empty() ||
+                    texture.normal_selection->choose() != texture.compression) {
+                    throw std::runtime_error("Invalid measured normal selection.");
+                }
+            }
+            return texture;
         }
         case AssetKind::EnvironmentTexture: {
             if (auto const recipe = payload.find("sky"); recipe != payload.end()) {
@@ -1138,14 +1154,27 @@ Json write_payload(AssetPayload const& payload, project::ObjectAccess const& pro
                     throw std::runtime_error("A native texture needs an image.");
                 }
                 auto const extent = platform::texture_image_dimensions(asset.image->bytes());
-                return {{"color_space", color_spaces.at(static_cast<std::size_t>(asset.color_space))},
-                        {"compression", compressions.at(static_cast<std::size_t>(asset.compression))},
-                        {"extent", Json::array({extent.width, extent.height})},
-                        {"generate_mips", asset.generate_mips},
-                        {"max_dimension", asset.max_dimension},
-                        {"texture_group", texture_groups.at(static_cast<size_t>(asset.group))},
-                        {"compression_override", asset.compression_override},
-                        {"image", publish_bulk(project_root, asset.image->bytes())}};
+                Json       result = {{"color_space", color_spaces.at(static_cast<std::size_t>(asset.color_space))},
+                                     {"compression", compressions.at(static_cast<std::size_t>(asset.compression))},
+                                     {"extent", Json::array({extent.width, extent.height})},
+                                     {"generate_mips", asset.generate_mips},
+                                     {"max_dimension", asset.max_dimension},
+                                     {"texture_group", texture_groups.at(static_cast<size_t>(asset.group))},
+                                     {"compression_override", asset.compression_override},
+                                     {"image", publish_bulk(project_root, asset.image->bytes())}};
+                if (asset.normal_selection) {
+                    auto const& review = *asset.normal_selection;
+                    auto const  error = [](NormalProductError const& e) {
+                        return Json{{"worst_degrees", e.worst_degrees}, {"sign_changes", e.sign_changes}};
+                    };
+                    result["normal_selection"] = {{"limit_degrees", review.limit_degrees},
+                                                  {"bc5", error(review.bc5)},
+                                                  {"bc7", error(review.bc7)},
+                                                  {"xyz_bytes", review.xyz_bytes},
+                                                  {"block_bytes", review.block_bytes},
+                                                  {"negative_source", review.negative_source}};
+                }
+                return result;
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
                 return write_environment(asset, project_root);
             } else if constexpr (std::is_same_v<T, SceneAsset>) {

@@ -838,6 +838,42 @@ AssetEditResult apply_asset_edit(EntityWorld& document, assets::AssetDatabase& d
     return apply_asset_edit(database, edit);
 }
 
+assets::Texture2DAsset edited_texture(assets::Texture2DAsset texture, AssetEdit const& edit) {
+    using enum AssetOperation;
+    auto const value = edit.value.value_or("");
+    if (edit.operation == SetTextureColorSpace) {
+        if (value == "srgb") {
+            texture.color_space = assets::TextureColorSpace::SRgb;
+        } else if (value == "linear") {
+            texture.color_space = assets::TextureColorSpace::Linear;
+        } else if (value == "automatic") {
+            texture.color_space = assets::TextureColorSpace::Automatic;
+        } else {
+            throw std::invalid_argument("Expected automatic, srgb, or linear.");
+        }
+    } else if (edit.operation == SetTextureLimit) {
+        static constexpr std::array limits{0U, 256U, 512U, 1024U, 2048U, 4096U, 8192U};
+        auto const                  found = std::ranges::find_if(limits, [&](auto n) { return std::to_string(n) == value; });
+        if (found == limits.end())
+            throw std::invalid_argument("Unknown texture size limit.");
+        texture.max_dimension = *found;
+    } else if (edit.operation == SetTextureCompression) {
+        if (edit.property == "texture.normal_limit") {
+            assets::set_normal_error_limit(texture, edit.value ? parse_finite_number(value) : assets::NormalSelection{}.limit_degrees);
+        } else {
+            assets::set_texture_compression(texture, value);
+        }
+    } else if (edit.operation == SetTextureMipmaps && (value == "true" || value == "false")) {
+        texture.generate_mips = value == "true";
+    } else {
+        throw std::invalid_argument("Mip generation expects true or false.");
+    }
+    if (edit.operation == SetTextureLimit || edit.operation == SetTextureColorSpace ||
+        (edit.operation == SetTextureMipmaps && texture.normal_selection))
+        assets::set_texture_compression(texture, assets::texture_compression_value(texture));
+    return texture;
+}
+
 AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit const& edit) {
     using enum AssetOperation;
     if (asset_edit_requires_graph(edit)) {
@@ -977,33 +1013,7 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             if (asset == nullptr) {
                 throw std::runtime_error("Select a Texture 2D asset.");
             }
-            auto texture = *asset;
-            if (edit.operation == SetTextureColorSpace) {
-                if (value == "srgb") {
-                    texture.color_space = assets::TextureColorSpace::SRgb;
-                } else if (value == "linear") {
-                    texture.color_space = assets::TextureColorSpace::Linear;
-                } else if (value == "automatic") {
-                    texture.color_space = assets::TextureColorSpace::Automatic;
-                } else {
-                    throw std::invalid_argument("Expected automatic, srgb, or linear.");
-                }
-            } else if (edit.operation == SetTextureLimit) {
-                static constexpr std::array limits{0U, 256U, 512U, 1024U, 2048U, 4096U, 8192U};
-                auto const                  found = std::ranges::find_if(limits, [&](auto n) { return std::to_string(n) == value; });
-                if (found == limits.end())
-                    throw std::invalid_argument("Unknown texture size limit.");
-                texture.max_dimension = *found;
-            } else if (edit.operation == SetTextureCompression) {
-                assets::set_texture_compression(texture, value);
-            } else if (value == "true" || value == "false") {
-                texture.generate_mips = value == "true";
-            } else {
-                throw std::invalid_argument("Mip generation expects true or false.");
-            }
-            if (edit.operation == SetTextureLimit || edit.operation == SetTextureColorSpace)
-                assets::set_texture_compression(texture, assets::texture_compression_value(texture));
-            database.replace(edit.asset, std::move(texture));
+            database.replace(edit.asset, edited_texture(*asset, edit));
             result.affects_world = true;
             break;
         }

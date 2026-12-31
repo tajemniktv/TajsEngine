@@ -335,6 +335,29 @@ class ImportReconciliation(unittest.TestCase):
         self.pbr["roughnessFactor"] = 0.75
         self.assertIn(key, self.cli(*refresh, success=False))
 
+    def test_measured_normal_reopens_and_reports_mixed_use(self):
+        self.cli("--import-asset", self.source)
+        original = self.records()
+        image = original["Normal pattern"]
+        texture = image["id"]
+        self.cli("--set-asset-property", texture, "texture.compression", "normal_error")
+        self.cli("--set-asset-property", texture, "texture.normal_limit", "0")
+        saved = self.records()["Normal pattern"]["payload"]
+        self.assertEqual(saved["normal_selection"]["limit_degrees"], 0)
+        self.assertEqual(saved["compression"], "none")
+        self.cli("--set-asset-property", texture, "texture.normal_limit", "181", success=False)
+        self.assertEqual(saved, self.records()["Normal pattern"]["payload"])
+        self.cli("--reset-asset-property", texture, "texture.normal_limit")
+        self.assertEqual(self.records()["Normal pattern"]["payload"]["normal_selection"]["limit_degrees"], 5)
+        self.cli("--set-asset-property", texture, "texture.normal_limit", "0")
+        self.cli("--set-material-texture", original["Painted metal"]["id"], "occlusion_texture", texture)
+        self.assertIn("Normal pattern switched to Auto. Requires a dedicated normal texture.", self.cli("--reimport-textures"))
+        refreshed = self.records()["Normal pattern"]
+        self.assertEqual(refreshed["id"], texture)
+        self.assertEqual(refreshed["payload"]["image"], image["payload"]["image"])
+        self.assertNotIn("normal_selection", refreshed["payload"])
+        self.assertFalse(refreshed["payload"]["compression_override"])
+
     def test_reference_repair_and_explicit_clear(self):
         self.model["images"][2]["uri"] = "Missing.png"
         self.cli("--import-asset", self.source, success=False)

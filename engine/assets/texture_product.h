@@ -6,6 +6,11 @@
 #include "engine/core/image_pixels.h"
 
 namespace tajs::assets {
+struct NormalSelection;
+struct Texture2DAsset;
+bool has_negative_normal_z(platform::RgbaImage const& image);
+NormalSelection measure_normal_products(Texture2DAsset const& texture, double limit_degrees);
+
 struct TextureProductSettings {
     TextureColorSpace  color_space = TextureColorSpace::Linear;
     TextureCompression compression = TextureCompression::None;

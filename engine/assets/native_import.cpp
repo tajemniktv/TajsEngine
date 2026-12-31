@@ -1,5 +1,6 @@
 #include "engine/core/diagnostics/diagnostics.h"
 #include "engine/assets/native_import.h"
+#include "engine/assets/texture_product.h"
 #include "engine/assets/derived_data.h"
 #include "engine/assets/import_correspondence.h"
 #include "engine/assets/import_material.h"
@@ -23,6 +24,7 @@
 #include "engine/entity_graph/native_graph_json.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <limits>
@@ -101,14 +103,8 @@ bool positive_hemisphere(std::shared_ptr<ImageAsset const> const& source) {
         if (auto it = known.find(source); it != known.end())
             return it->second;
     }
-    auto const image = decoded_texture(source->bytes());
-    bool       positive = true;
-    for (std::size_t blue = 2; blue < image.pixels.size(); blue += 4) {
-        if (image.pixels[blue] < 128) {
-            positive = false;
-            break;
-        }
-    }
+    auto const       image = decoded_texture(source->bytes());
+    bool const       positive = !has_negative_normal_z(image);
     std::scoped_lock lock(mutex);
     if (known.size() % 256 == 0)
         std::erase_if(known, [](auto const& entry) { return entry.first.expired(); });
@@ -136,10 +132,57 @@ bool compatible_compression(Texture2DAsset const& texture, TextureCompression co
 }
 } // namespace
 
+TextureCompression NormalSelection::choose() const {
+    using enum TextureCompression;
+    auto const valid = [](double degrees) { return std::isfinite(degrees) && degrees >= 0 && degrees <= 180; };
+    if (!valid(limit_degrees) || !valid(bc5.worst_degrees) || !valid(bc7.worst_degrees) || !xyz_bytes || !block_bytes) {
+        throw std::invalid_argument("Normal comparison needs finite angles from 0 to 180 degrees and nonempty products.");
+    }
+    if (block_bytes >= xyz_bytes)
+        return None;
+    bool const xy = !negative_source && !bc5.sign_changes && bc5.worst_degrees <= limit_degrees;
+    bool const xyz = !bc7.sign_changes && bc7.worst_degrees <= limit_degrees;
+    if (xy && (!xyz || bc5.worst_degrees <= bc7.worst_degrees))
+        return BC5;
+    return xyz ? BC7 : None;
+}
+
+void set_normal_error_limit(Texture2DAsset& texture, double degrees) {
+    if (!texture.normal_selection)
+        throw std::invalid_argument("Choose Auto normal error before editing the angle limit.");
+    auto review = *texture.normal_selection;
+    review.limit_degrees = degrees;
+    texture.compression = review.choose();
+    texture.normal_selection = review;
+}
+
+std::string_view normal_selection_exclusion(Texture2DAsset const& texture) {
+    if (texture.group != TextureGroup::Normal)
+        return "Requires a dedicated normal texture.";
+    if (texture.color_space == TextureColorSpace::SRgb)
+        return "Normal comparison requires linear data.";
+    if (!texture.image || platform::is_hdr_image(texture.image->bytes()))
+        return "Requires a linear XYZ image.";
+    if (platform::is_dds_image(texture.image->bytes()) && platform::dds_image_info(texture.image->bytes()).channels < 3)
+        return "DDS has no stored Z channel.";
+    if (!supports_blocks(texture, false))
+        return "Dimensions do not support block compression.";
+    return {};
+}
+
 void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group) {
     texture.group = group;
     if (texture.compression_override)
         return;
+    if (texture.normal_selection) {
+        if (normal_selection_exclusion(texture).empty()) {
+            auto const review = measure_normal_products(texture, texture.normal_selection->limit_degrees);
+            texture.compression = review.choose();
+            texture.normal_selection = review;
+            return;
+        }
+        texture.normal_selection.reset();
+    }
     texture.compression = TextureCompression::None;
     // Two-channel DDS has no signed Z sample. Only a normal binding
     // establishes that the RG channels describe a tangent direction.
@@ -167,6 +210,8 @@ void apply_texture_import_policy(Texture2DAsset& texture, TextureGroup group) {
 }
 
 std::string_view texture_compression_value(Texture2DAsset const& texture) {
+    if (texture.normal_selection)
+        return "normal_error";
     return texture.compression_override ? compression_values.at(static_cast<unsigned>(texture.compression)) : "automatic";
 }
 
@@ -175,7 +220,20 @@ std::string_view texture_compression_label(TextureCompression compression) {
 }
 
 void set_texture_compression(Texture2DAsset& texture, std::string_view value) {
+    if (value == "normal_error") {
+        if (auto const reason = normal_selection_exclusion(texture); !reason.empty()) {
+            throw std::invalid_argument(std::string(reason));
+        }
+        auto next = texture;
+        next.compression_override = false;
+        if (!next.normal_selection)
+            next.normal_selection.emplace();
+        apply_texture_import_policy(next, next.group);
+        texture = std::move(next);
+        return;
+    }
     if (value == "automatic") {
+        texture.normal_selection.reset();
         texture.compression_override = false;
         apply_texture_import_policy(texture, texture.group);
         return;
@@ -186,6 +244,7 @@ void set_texture_compression(Texture2DAsset& texture, std::string_view value) {
     auto const codec = static_cast<TextureCompression>(found - compression_values.begin());
     if (codec != TextureCompression::None && (!supports_blocks(texture, false) || !compatible_compression(texture, codec)))
         throw std::invalid_argument("Compression is incompatible with the texture dimensions, color space or channel use.");
+    texture.normal_selection.reset();
     texture.compression_override = true;
     texture.compression = codec;
 }
@@ -195,6 +254,9 @@ std::vector<TextureCompressionChoice> texture_compression_choices(Texture2DAsset
     set_texture_compression(automatic, "automatic");
     std::vector<TextureCompressionChoice> choices{
         {"automatic", std::format("Auto ({})", texture_compression_label(automatic.compression))}};
+    if (normal_selection_exclusion(texture).empty()) {
+        choices.push_back({"normal_error", "Auto · normal error"});
+    }
     bool const blocks = supports_blocks(texture, false);
     for (unsigned i = 0; i < compression_values.size(); ++i) {
         auto const codec = static_cast<TextureCompression>(i);
@@ -451,12 +513,24 @@ void review_compression(NativeImportProposal& proposal, Texture2DAsset& texture,
         row.choices.push_back({std::move(choice.value), std::move(choice.label)});
     auto const decision = proposal.decisions.find(row.key);
     row.selected = decision == proposal.decisions.end() ? std::string(texture_compression_value(texture)) : decision->second;
+    std::string fallback;
+    if (texture.normal_selection && row.selected == "normal_error" && !row.allows(row.selected)) {
+        row.warning = true;
+        fallback = std::format("\nSwitched to Auto. {}", normal_selection_exclusion(texture));
+        row.selected = "automatic";
+        if (decision != proposal.decisions.end())
+            decision->second = row.selected;
+    }
     if (row.allows(row.selected)) {
         set_texture_compression(texture, row.selected);
         row.detail =
             std::format("{} × {} px · {}", texture.extent.width, texture.extent.height, texture_compression_label(texture.compression));
         if (texture.compression == TextureCompression::BC5)
             row.detail += "\nXY only. Reconstructs positive Z.";
+        if (texture.normal_selection) {
+            row.detail += std::format("\nAuto · normal error, {:g}° sampled limit.", texture.normal_selection->limit_degrees);
+        }
+        row.detail += fallback;
     } else {
         row.blocking = true;
         row.detail = "The selected compression no longer fits this texture. Choose another format.";
@@ -467,7 +541,8 @@ void review_compression(NativeImportProposal& proposal, Texture2DAsset& texture,
 }
 
 AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture, bool const refresh,
-                     TextureGroup group = TextureGroup::Unused, std::vector<AssetRecord>* image_edits = nullptr) {
+                     TextureGroup group = TextureGroup::Unused, std::vector<AssetRecord>* image_edits = nullptr,
+                     std::vector<std::string>* diagnostics = nullptr) {
     auto const* record = database.find(run.source, key);
     if (record) {
         if (!refresh || run.preserve_existing(record->import_provenance, key)) {
@@ -476,6 +551,7 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         if (auto const* previous = record->get<Texture2DAsset>()) {
             texture.color_space = previous->color_space;
             texture.max_dimension = previous->max_dimension;
+            texture.normal_selection = previous->normal_selection;
             if (previous->compression_override) {
                 texture.compression_override = true;
                 texture.compression = previous->compression;
@@ -492,7 +568,11 @@ AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, s
         auto const parent = run.plan->mapping_key(key);
         review_compression(run.plan->proposal, texture, "compression:" + parent, "Compression · " + name, parent);
     } else {
+        bool const measured = texture.normal_selection.has_value();
         apply_texture_import_policy(texture, group);
+        if (measured && !texture.normal_selection && diagnostics) {
+            diagnostics->push_back(std::format("{} switched to Auto. {}", name, normal_selection_exclusion(texture)));
+        }
     }
     if (record && image_edits) {
         auto edit = *record;
@@ -542,7 +622,7 @@ std::vector<AssetId> import_model_meshes(AssetDatabase& staged, ModelSource cons
         auto const id =
             reference ? reference
                       : import_image(staged, run, key, image.name, Texture2DAsset{.image = image.image, .color_space = image.color_space},
-                                     run.refresh && !incomplete_bake, groups[image.image.get()], &image_edits);
+                                     run.refresh && !incomplete_bake, groups[image.image.get()], &image_edits, diagnostics);
         static_cast<void>(images.emplace(image.image.get(), id));
     }
     if (!image_edits.empty()) {
@@ -1537,7 +1617,8 @@ void inspect_image(AssetDatabase& catalog, NativeImportProposal& proposal, std::
     settings.generate_mips = mips == "on";
     review_compression(proposal, settings, "image.compression", "Compression", "image");
     if (settings.color_space != texture->color_space || settings.compression != texture->compression ||
-        settings.compression_override != texture->compression_override || settings.generate_mips != texture->generate_mips)
+        settings.compression_override != texture->compression_override || settings.normal_selection != texture->normal_selection ||
+        settings.generate_mips != texture->generate_mips)
         catalog.replace(id, std::move(settings));
 }
 } // namespace
@@ -1742,6 +1823,10 @@ void accept_native_import(AssetDatabase& catalog, NativeImportProposal& proposal
         throw std::invalid_argument("Resolve import problems before accepting.");
     }
     validate_import_inputs(proposal.source);
+    for (auto const& row : proposal.review.rows) {
+        if (row.warning && row.key.starts_with("compression:"))
+            proposal.result.diagnostics.push_back(row.title + "\n" + row.detail);
+    }
     if (proposal.result.replace_hierarchy) {
         if (proposal.decisions.at("hierarchy") == "replace") {
             replace_imported_hierarchy(catalog, std::move(*proposal.result.replace_hierarchy));

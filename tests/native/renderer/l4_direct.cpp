@@ -1,5 +1,6 @@
 #include "tests/support/graphics.h"
 #include "tests/support/frame_measurement.h"
+#include "engine/assets/asset_database.h"
 #include "engine/graphics/diagnostics/options.h"
 #include <format>
 #include "tests/support/primary_cases.h"
@@ -142,19 +143,23 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
     // BC4 channel. A second duty cycle distinguishes all three mips.
     auto& binding = m.normal_texture;
     binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
-    auto const normal = [](double red, bool xy) {
+    using enum assets::TextureCompression;
+    auto const normal = [](double red, assets::TextureCompression codec) {
         // T = +X, B = -Y, N = -Z. XY is the ideal RG8 control.
-        double const x = (2 * red - 255) / 255, y = 1. / 255;
-        return unit({x, -y, xy ? -std::sqrt(1 - x * x - y * y) : -229. / 255});
+        // These stripes and their box reductions have even RGB and opaque
+        // alpha. The two mode 6 endpoints therefore round RGB up one.
+        double const bias = codec == BC7 ? 2 : 0;
+        double const x = (2 * red - 255 + bias) / 255, y = (1 + bias) / 255;
+        return unit({x, -y, codec == BC5 ? -std::sqrt(1 - x * x - y * y) : -(229. + bias) / 255});
     };
     // Each parent pixel spans one complete four-texel period. A camera
     // step of one texel moves the narrow highlight by a quarter pixel.
     // The full integral is invariant, even when the point sample changes.
-    auto check_footprint = [&](unsigned low, bool xy, bool moving) {
+    auto check_footprint = [&](unsigned low, bool moving) {
         auto      comparison = world;
         Vec const incident = moving ? Vec{-.7, 0, -std::sqrt(.51)} : Vec{0, 0, -1};
         comparison.lights.front().properties.direction = {float(incident[0]), 0, float(incident[2])};
-        auto const   shade = [&](double red) { return specular(normal(red, xy), {0, 0, -1}, incident, m.roughness); };
+        auto const   shade = [&](double red) { return specular(normal(red, binding.compression), {0, 0, -1}, incident, m.roughness); };
         double const mean = (low * shade(80) + (factor - low) * shade(192)) / factor;
         SCOPED_TRACE(moving);
         if (moving)
@@ -207,7 +212,8 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                 previous = value;
             }
             if (moving)
-                std::cout << "Moving specular " << provider.label << " roughness=" << m.roughness << " BC5=" << xy << " mean=" << mean
+                std::cout << "Moving specular " << provider.label << " roughness=" << m.roughness
+                          << " codec=" << assets::texture_compression_label(binding.compression) << " mean=" << mean
                           << " NRMSE=" << std::sqrt(squared / factor) / mean << " temporal RMS=" << std::sqrt(variation / factor) / mean
                           << '\n';
         }
@@ -215,13 +221,13 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
     // Each resolved pixel covers one whole texel. At scale four, a
     // jittered primary covers exactly one stripe period at every phase.
     // Black diffuse isolates the dielectric lobe even in Path Reference.
-    auto check_readers = [&](bool xy) {
+    auto check_readers = [&]() {
         auto  comparison = world;
         auto& surface = comparison.sections.front().material;
         surface.base_color = {0, 0, 0};
         Vec const incident{-.7, 0, -std::sqrt(.51)};
         comparison.lights.front().properties.direction = {-.7F, 0, float(incident[2])};
-        auto const shade = [&](double red) { return specular(normal(red, xy), {0, 0, -1}, incident, surface.roughness); };
+        auto const shade = [&](double red) { return specular(normal(red, binding.compression), {0, 0, -1}, incident, surface.roughness); };
         auto const low = shade(80), high = shade(192);
         ASSERT_GT(low, 10 * high);
         for (unsigned scale : {1U, 4U}) {
@@ -236,7 +242,8 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                 ASSERT_TRUE(provider.matches(viewer.frame_plan()));
                 double const expected = scale == 1 || settings.software_primary() ? low : shade(164);
                 auto const   value = viewer.capture_linear(Output::DirectSpecular).pixels.at(center * 4);
-                std::cout << "Footprint " << provider.label << " scale=" << scale << " xy=" << xy << " rough=" << m.roughness
+                std::cout << "Footprint " << provider.label << " scale=" << scale
+                          << " codec=" << assets::texture_compression_label(binding.compression) << " rough=" << m.roughness
                           << " value=" << value << " expected=" << expected << '\n';
                 ASSERT_NEAR(value, expected, .005 * expected + 1e-6);
             }
@@ -263,9 +270,9 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                 }
             }
             double const fraction = (sum / 256 - high) / (low - high);
-            std::cout << "Footprint TajsPT scale=" << scale << " xy=" << xy << " rough=" << m.roughness << " low_fraction=" << fraction
-                      << " mean=" << sum / 256 << " integral=" << .25 * low + .75 * high
-                      << " shader=" << completed->stage_shader(Stage::Reference) << '\n';
+            std::cout << "Footprint TajsPT scale=" << scale << " codec=" << assets::texture_compression_label(binding.compression)
+                      << " rough=" << m.roughness << " low_fraction=" << fraction << " mean=" << sum / 256
+                      << " integral=" << .25 * low + .75 * high << " shader=" << completed->stage_shader(Stage::Reference) << '\n';
             EXPECT_NEAR(fraction, .25, 6 * std::sqrt(.25 * .75 / (256 * 32)) + .005);
         }
     };
@@ -278,23 +285,25 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
         binding.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png({32, 32, bytes})});
         for (float roughness : {.25F, .5F}) {
             m.roughness = roughness;
-            auto const   response = [&](Vec n) { return specular(n, {0, 0, -1}, {0, 0, -1}, roughness); };
-            auto const   integral = [&](bool xy) { return (low * response(normal(80, xy)) + (4 - low) * response(normal(192, xy))) / 4; };
-            double const integrated = integral(false);
-            for (bool xy : {false, true}) {
-                binding.compression = xy ? assets::TextureCompression::BC5 : assets::TextureCompression::None;
+            auto const response = [&](Vec n) { return specular(n, {0, 0, -1}, {0, 0, -1}, roughness); };
+            auto const integral = [&](assets::TextureCompression codec) {
+                return (low * response(normal(80, codec)) + (4 - low) * response(normal(192, codec))) / 4;
+            };
+            double const integrated = integral(None);
+            for (auto codec : {None, BC5, BC7}) {
+                binding.compression = codec;
+                SCOPED_TRACE(int(codec));
                 if (low == 1) {
-                    ASSERT_NO_FATAL_FAILURE(check_readers(xy));
+                    ASSERT_NO_FATAL_FAILURE(check_readers());
                 }
                 for (unsigned mip : {0U, 1U, 2U}) {
                     SCOPED_TRACE(mip);
                     SCOPED_TRACE(roughness);
-                    SCOPED_TRACE(xy);
                     float const scale = float(1U << mip);
                     binding.transform.scale = {scale, scale};
                     binding.transform.offset = {scale / 64, scale / 64};
                     double const red = mip == 2 ? 192 - 28 * low : mip == 1 && low == 1 ? 136 : 80;
-                    auto const   expected = normal(red, xy);
+                    auto const   expected = normal(red, binding.compression);
                     test::publish(viewer, world, false);
                     for (auto output : {Output::Normals, Output::DirectSpecular}) {
                         select_frame_output(frame, output);
@@ -319,9 +328,10 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                             for (unsigned c = 0; c < 3; ++c)
                                 EXPECT_NEAR(pixel[c], predicted, .005 * predicted + 1e-6);
                             if (mip == 2) {
-                                std::cout << "TM1 low=" << low << " matched integral=" << integral(xy) << " roughness=" << roughness
-                                          << " BC5=" << xy << " specular=" << pixel[0] << " filtered prediction=" << predicted
-                                          << " integrated XYZ=" << integrated << " amplification=" << pixel[0] / integrated << '\n';
+                                std::cout << "TM1 low=" << low << " matched integral=" << integral(codec) << " roughness=" << roughness
+                                          << " codec=" << assets::texture_compression_label(binding.compression) << " specular=" << pixel[0]
+                                          << " filtered prediction=" << predicted << " integrated XYZ=" << integrated
+                                          << " amplification=" << pixel[0] / integrated << '\n';
                                 EXPECT_GT(pixel[0], integrated);
                             }
                         }
@@ -337,17 +347,18 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                             ASSERT_TRUE(viewer.frame_plan().available());
                             ASSERT_TRUE(test::software_primary.matches(viewer.frame_plan()));
                             auto const image = viewer.capture_linear(output);
-                            auto const traced = normal(192, xy);
+                            auto const traced = normal(192, codec);
                             for (unsigned c = 0; c < 3; ++c) {
                                 double const value = output == Output::Normals ? traced[c] : response(traced);
                                 EXPECT_NEAR(image.pixels.at(center * 4 + c), value, output == Output::Normals ? .001 : .005 * value + 1e-6);
                             }
                             if (output == Output::DirectSpecular)
-                                std::cout << "TM1 base-mip specular=" << image.pixels.at(center * 4) << '\n';
+                                std::cout << "TM1 base-mip codec=" << assets::texture_compression_label(binding.compression)
+                                          << " specular=" << image.pixels.at(center * 4) << '\n';
                         }
-                        check_footprint(low, xy, false);
+                        check_footprint(low, false);
                         if (low == 1)
-                            check_footprint(low, xy, true);
+                            check_footprint(low, true);
                         test::visibility_buffer.apply(frame);
                     }
                 }

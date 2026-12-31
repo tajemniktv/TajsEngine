@@ -174,6 +174,9 @@ Use the compression keys printed by `--inspect-import` for individual model
 images. Repeat `--import-choice` to set several in one review. For a saved
 texture, `texture.compression` reads the native image and accepts the same
 values. Resetting that property reapplies Auto without opening the model.
+For [measured normal compression](#compare-normal-compression), set
+`texture.compression` to `normal_error` and set `texture.normal_limit`
+in degrees. Reset the latter to restore the experimental 5° limit.
 
 Run `python tools/tajs.py test --preset development --filter 'assets.import_reconciliation|editor.import_review|editor.model_import_workflow|ui.gallery'`
 for the CLI, desktop and reusable controls. The desktop workflow needs a
@@ -514,6 +517,27 @@ With `$exe` set to the Development executable above, isolate the failing layer.
   coverage and peak semantics.
 
 ## Capture and compare
+
+### Compare normal compression
+
+Open a dedicated linear XYZ normal in the Texture Editor. Choose
+**Compression → Auto · normal error** in the inspector or select this
+policy during model import review. Check **Selected**, both sampled errors
+and the mip payload. The experimental **Angle limit (°)** starts at 5 and
+accepts 0 through 180. Editing it reuses the scores. Choose ordinary
+**Auto** or a specific format to leave the comparison.
+
+The inspector compares products in the background. Keep the texture open
+until the status reports completion, then save. A changed texture, closed
+view or different project invalidates the result. The CLI waits for the
+comparison. The measurement uses every texel center
+and a clamped, trilinear sample at LOD *level* + 0.5 and UV
+`((x + 0.75) / width, (y + 1) / height)` for each adjacent mip pair.
+The limit applies to these CPU samples against uncompressed RGBA8 XYZ.
+Check the highlight in motion separately. Reimport or changing the mip
+chain measures the new products. If a replacement loses its stored Z,
+dedicated use or eligible dimensions, import review explains the switch
+back to ordinary Auto. Check that decision before accepting the import.
 
 ### Inspect normal filtering
 

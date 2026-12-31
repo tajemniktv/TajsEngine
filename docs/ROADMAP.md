@@ -84,15 +84,20 @@ compressed residency comparison found that an incompatible intermediate
 extent can also pin finer levels. The catalog estimate leaves the benefit
 of changing allocation policy unverified.
 
-**[M1.3b — Normal representation and filtering](https://github.com/tajemniktv/TajsEngine/issues/318)**
-compares the highlight from a filtered normal with the integral of shaded
-samples. Check what vector length can tell a reader, which differences
-come from footprint selection and what single-normal guides can preserve.
-The [first comparison](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8263996758)
-exposed an abrupt highlight when BC5 reconstructed a tangent direction.
-[Trace the hemisphere correction](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8264256529)
-through moving views and both primary providers before deciding what
-M1.4 can assume about the material inputs.
+[M1.3b — Normal representation and filtering](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8263996758)
+showed how averaging normals can lose a highlight. On Facade019A some
+original XY pairs already reconstruct a tangent. The [hemisphere comparison](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8264701167)
+traced an abrupt highlight to geometric replacement. Tilting rejected
+normals reduced some errors but increased others under motion.
+
+**[M1.3c — Normal representation and automatic product selection](https://github.com/tajemniktv/TajsEngine/issues/319)**
+compares signed XYZ and positive-Z XY under matched filtering. BC7 reduced
+the worst base-level direction error on Facade019A but lost a nearly flat
+[Hidden Alley normal](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8265142012).
+The [opt-in comparison](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8265310540)
+uses a sampled angle limit and rejects Z sign changes. Review its highlight
+and storage tradeoffs before changing defaults or deciding what M1.4 can
+assume about material inputs.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

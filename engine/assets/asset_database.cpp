@@ -322,6 +322,10 @@ void check_payload(AssetPayload const& payload) {
                     asset.extent.height > 16'384U) {
                     throw std::invalid_argument("A texture needs an image and valid import options.");
                 }
+                if (asset.normal_selection && (asset.compression_override || !normal_selection_exclusion(asset).empty() ||
+                                               asset.normal_selection->choose() != asset.compression)) {
+                    throw std::invalid_argument("Measured normal selection does not match the texture product.");
+                }
                 if (asset.max_dimension && asset.compression != TextureCompression::None) {
                     auto [w, h] = platform::texture_image_dimensions(asset.image->bytes());
                     while (std::max(w, h) > asset.max_dimension) {
