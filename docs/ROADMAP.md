@@ -53,19 +53,18 @@ starts after the coarse preview. The odd-width check covers one streaming
 reader with an uncompressed product. Qualification under motion, multiple
 readers and memory pressure remains open.
 
-**Closure remains pending.** The wider regression run reported a texture
-allocation failure in `RendererPrimaryModesGpu.Contracts`. The isolated
-case also failed on the previously installed build. Repeat it and the
-[full review filter](https://github.com/tajemniktv/TajsEngine/issues/310#issuecomment-8256576467)
-with more memory available before closing M0. The cause remains open.
-The M1 source checks can proceed independently.
+**M0 is complete for this scope.** The [quieter rerun](https://github.com/tajemniktv/TajsEngine/issues/310#issuecomment-8258059106)
+passed the isolated primary modes check and all 294 selected regressions.
+The earlier texture allocation failure did not recur. Its cause remains
+unconfirmed.
 
 ## Now
 
 ### M1 — Trustworthy foundations
 
 **Does an imported surface keep its meaning from source to shading?**
-Start with the two perforated panels in
+Follow the [M1 investigation](https://github.com/tajemniktv/TajsEngine/issues/314)
+starting with the two perforated panels in
 [Textured.gltf](../tests/fixtures/rendering/Sources/Textured.gltf).
 Read the source indices, positions, tangent frame, UVs and image bytes
 independently of the importer. Check winding and UV orientation after
