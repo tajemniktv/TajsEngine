@@ -9,6 +9,7 @@
 #include "editor/transform_gizmo.h"
 
 #include "engine/assets/asset_database.h"
+#include "engine/assets/canonical_mesh.h"
 #include "engine/platform/image.h"
 
 #include <array>
@@ -319,8 +320,38 @@ TEST(EditorViewportPicking, EarlierPickSurvivesRepackingButNotDeletion) {
     EXPECT_TRUE(lifetime.expired());
 }
 
+namespace {
+namespace chart = test::chart;
+constexpr float point_error = .00002F;
+
+void check_chart_pick(scene::RenderWorldSnapshot const& world, chart::Probe const& probe, scene::EntityId entity, unsigned primitive,
+                      float z) {
+    SCOPED_TRACE(probe.name);
+    constexpr DirectX::XMFLOAT2 viewport{chart::width, chart::height};
+    DirectX::XMFLOAT2 const     pixel{static_cast<float>(chart::width / 2 + probe.x32), static_cast<float>(chart::height / 2 - probe.y32)};
+    std::optional<unsigned>     picked_primitive = ~0U;
+    DirectX::XMFLOAT3           position{};
+    EXPECT_EQ(editor::pick_object(world, world.camera, pixel.x, pixel.y, viewport.x, viewport.y, &picked_primitive, &position), entity);
+    if (entity) {
+        EXPECT_EQ(picked_primitive, primitive);
+        EXPECT_NEAR(position.x, probe.x32 / 32.F, point_error);
+        EXPECT_NEAR(position.y, probe.y32 / 32.F, point_error);
+        EXPECT_NEAR(position.z, z, point_error);
+    } else {
+        EXPECT_FALSE(picked_primitive);
+    }
+
+    constexpr float fallback_distance = 6.F;
+    bool            surface = false;
+    auto const      target = editor::placement_target(world, world.camera, pixel, viewport, fallback_distance, surface);
+    EXPECT_EQ(surface, entity != 0);
+    EXPECT_NEAR(target.x, probe.x32 / 32.F, point_error);
+    EXPECT_NEAR(target.y, probe.y32 / 32.F, point_error);
+    EXPECT_NEAR(target.z, entity ? z : chart::camera_z + fallback_distance, point_error);
+}
+}
+
 TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
-    namespace chart = test::chart;
     test::TestDirectory temp;
     chart::Fixture      fixture(temp.path());
 
@@ -341,43 +372,18 @@ TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
                                                  .primitive = behind_primitive};
     DirectX::XMStoreFloat4x4(&background.transform, DirectX::XMMatrixIdentity());
 
-    auto const check_sample = [&](scene::RenderWorldSnapshot const& world, chart::Probe const& probe, scene::EntityId entity,
-                                  unsigned primitive, float z) {
-        SCOPED_TRACE(probe.name);
-        constexpr DirectX::XMFLOAT2 viewport{chart::width, chart::height};
-        DirectX::XMFLOAT2 const pixel{static_cast<float>(chart::width / 2 + probe.x32), static_cast<float>(chart::height / 2 - probe.y32)};
-        std::optional<unsigned> picked_primitive = ~0U;
-        DirectX::XMFLOAT3       position{};
-        EXPECT_EQ(editor::pick_object(world, world.camera, pixel.x, pixel.y, viewport.x, viewport.y, &picked_primitive, &position), entity);
-        if (entity) {
-            EXPECT_EQ(picked_primitive, primitive);
-            EXPECT_NEAR(position.x, probe.x32 / 32.F, .00002F);
-            EXPECT_NEAR(position.y, probe.y32 / 32.F, .00002F);
-            EXPECT_NEAR(position.z, z, .00002F);
-        } else {
-            EXPECT_FALSE(picked_primitive);
-        }
-
-        constexpr float fallback_distance = 6.F;
-        bool            surface = false;
-        auto const      target = editor::placement_target(world, world.camera, pixel, viewport, fallback_distance, surface);
-        EXPECT_EQ(surface, entity != 0);
-        EXPECT_NEAR(target.x, probe.x32 / 32.F, .00002F);
-        EXPECT_NEAR(target.y, probe.y32 / 32.F, .00002F);
-        EXPECT_NEAR(target.z, entity ? z : chart::camera_z + fallback_distance, .00002F);
-    };
     auto const check_chart = [&](scene::RenderWorldSnapshot world, std::span<chart::Probe const> probes) {
         ASSERT_EQ(world.sections.size(), 1U);
         ASSERT_EQ(world.sections.front().id, fixture.entity);
         ASSERT_FLOAT_EQ(world.sections.front().material.alpha_cutoff, .5F);
         for (auto const& probe : probes) {
-            check_sample(world, probe, probe.covered ? fixture.entity : 0U, 0U, probe.z);
+            check_chart_pick(world, probe, probe.covered ? fixture.entity : 0U, 0U, probe.z);
         }
 
         world.sections.push_back(background);
         for (auto const& probe : probes) {
-            check_sample(world, probe, probe.covered ? fixture.entity : behind, probe.covered ? 0U : behind_primitive,
-                         probe.covered ? probe.z : behind_z);
+            check_chart_pick(world, probe, probe.covered ? fixture.entity : behind, probe.covered ? 0U : behind_primitive,
+                             probe.covered ? probe.z : behind_z);
         }
     };
 
@@ -389,7 +395,7 @@ TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
 
     auto opened_bind = bind_world;
     opened_bind.sections.front().material.alpha_cutoff = 0.F;
-    check_sample(opened_bind, chart::rest.back(), fixture.entity, 0U, 0.F);
+    check_chart_pick(opened_bind, chart::rest.back(), fixture.entity, 0U, 0.F);
 
     // Every posed probe lies inside an authored triangle. Opening the mask
     // recovers the known hit point at the two pixels that selected through it.
@@ -397,7 +403,7 @@ TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
     opened.sections.front().material.alpha_cutoff = 0.F;
     for (auto const& probe : chart::posed) {
         if (!probe.covered) {
-            check_sample(opened, probe, fixture.entity, 0U, probe.z);
+            check_chart_pick(opened, probe, fixture.entity, 0U, probe.z);
         }
     }
 
@@ -413,8 +419,239 @@ TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
         refreshed.sections.push_back(background);
         for (auto const& probe : chart::posed) {
             bool const covered = probe.covered && hole != 2 + probe.triangle;
-            check_sample(refreshed, probe, covered ? textured.entity : behind, covered ? 0U : behind_primitive,
-                         covered ? probe.z : behind_z);
+            check_chart_pick(refreshed, probe, covered ? textured.entity : behind, covered ? 0U : behind_primitive,
+                             covered ? probe.z : behind_z);
+        }
+    }
+}
+
+namespace {
+
+using namespace renderer;
+using DirectX::XMFLOAT3;
+
+void expect_point(XMFLOAT3 actual, XMFLOAT3 expected) {
+    EXPECT_NEAR(actual.x, expected.x, point_error);
+    EXPECT_NEAR(actual.y, expected.y, point_error);
+    EXPECT_NEAR(actual.z, expected.z, point_error);
+}
+
+// Parent the reopened mesh and its skeleton before starting the existing
+// animation player. Child shear followed by a signed parent scale gives
+// (s*(x-y/2)+1/4, y, x/2+y/4+2z+1/8). All probes stay on pixel centers.
+void place_chart(chart::Fixture& fixture, float sign) {
+    auto                         graph = fixture.graph();
+    std::vector<scene::EntityId> roots;
+    for (auto id : graph.entities()) {
+        if (!graph.record(id).parent) {
+            roots.push_back(id);
+        }
+    }
+    auto const parent = graph.insert({.position = {.25F, 0, .125F},
+                                      .id = scene::allocate_entity_id(graph),
+                                      .local_basis = {sign, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1}});
+    auto const shear = graph.insert({.id = scene::allocate_entity_id(graph),
+                                     .parent = parent,
+                                     .local_basis = {1, 0, .25F, 0, -.5F, 1, .125F, 0, 0, 0, 1, 0, 0, 0, 0, 1}});
+    for (auto id : roots) {
+        auto record = graph.record(id);
+        record.parent = shear;
+        graph.replace(std::move(record));
+    }
+    fixture.database.replace(fixture.scene_id, assets::SceneAsset{std::move(graph)});
+}
+
+void check_corners(scene::EvaluatedStaticMeshSection const& row, float sign) {
+    ASSERT_TRUE(row.mesh && row.mesh->deformation_active);
+    ASSERT_EQ(row.mesh->vertices.size(), 6U);
+    ASSERT_EQ(row.mesh->indices.size(), 6U);
+    // Hand transformed A,C,B and A,D,C at 1 s. The two sides of the
+    // mirrored seam must carry the same deformation at shared points.
+    XMFLOAT3 const a{.25F, -1, -1.375F}, b{.25F + sign * 3.25F, -1, 1.25F}, c{.25F + sign * 1.5F, 1, 2.375F},
+        d{.25F - sign * 1.75F, 1, -.25F};
+    std::array const expected{a, c, b, a, d, c};
+    auto const       transform = DirectX::XMLoadFloat4x4(&row.transform);
+    XMFLOAT3         displacement;
+    DirectX::XMStoreFloat3(&displacement, DirectX::XMVector3TransformNormal(DirectX::XMVectorSet(1, 2, 0, 0), transform));
+    expect_point(displacement, {0, 2, 1});
+    for (unsigned i = 0; i < expected.size(); ++i) {
+        auto const& v = row.mesh->vertices.at(row.mesh->indices[i]);
+        XMFLOAT3    world;
+        DirectX::XMStoreFloat3(&world, DirectX::XMVector3TransformCoord(DirectX::XMLoadFloat3(&v.position), transform));
+        expect_point(world, expected[i]);
+        EXPECT_TRUE(world.x >= row.bounds.min.x && world.x <= row.bounds.max.x && world.y >= row.bounds.min.y &&
+                    world.y <= row.bounds.max.y && world.z >= row.bounds.min.z && world.z <= row.bounds.max.z);
+    }
+}
+
+std::array<chart::Probe, 4> placed_probes(int sign) {
+    // The same eighths of the same corners as chart::posed, now in World.
+    auto            probes = chart::posed;
+    constexpr float z[]{1.203125F, 1.578125F, -.578125F, -.625F};
+    for (unsigned i = 0; i < probes.size(); ++i) {
+        probes[i].x32 = 8 + sign * (probes[i].x32 - probes[i].y32 / 2);
+        probes[i].z = z[i];
+    }
+    return probes;
+}
+
+void check_primary(Renderer& view, scene::RenderWorldSnapshot const& world, chart::Fixture const& fixture,
+                   std::span<chart::Probe const> probes, float sign, test::PrimaryCase provider) {
+    SCOPED_TRACE(provider.label);
+    auto const capture = [&](Output output) {
+        auto frame = geometry_fixture_options(output);
+        provider.apply(frame);
+        view.draw(world.camera, frame);
+        auto const& plan = view.frame_plan();
+        EXPECT_TRUE(plan.available() && provider.matches(plan) && plan.fallback_reasons().empty());
+        EXPECT_FALSE(plan.executes(Stage::Lighting) || plan.executes(Stage::Shadow));
+        return view.capture_linear(output);
+    };
+    auto const triangles = capture(Output::TriangleIdentity);
+    auto const ids = view.capture_surface_ids();
+    auto const depth = view.capture_linear(Output::Depth);
+    auto const hits =
+        provider.primary_visibility == scene::PrimaryVisibility::Raster ? view.capture_source_hits() : std::vector<Renderer::SourceHit>{};
+    auto const positions = capture(Output::WorldPosition);
+    auto const normals = capture(Output::VertexNormal);
+    auto const geometric = capture(Output::GeometricNormal);
+    auto const tangents = capture(Output::Tangent);
+    auto const uv = capture(Output::Uv0);
+    // Vertex normals retain the source -Z. Solve N dot T = 0 for
+    // both transformed chart axes. The posed face plane instead follows
+    // the cross product of C-A and B-A, oriented to the authored side.
+    double worst = 0, position_error = 0, depth_error = 0;
+    for (auto const& p : probes) {
+        SCOPED_TRACE(p.name);
+        auto const pixel = p.pixel();
+        auto const at = pixel * 4;
+        EXPECT_EQ(ids.pixels.at(pixel), p.covered ? fixture.entity : 0U);
+        EXPECT_EQ(triangles.pixels.at(at), p.covered ? 1.F : 0.F);
+        double const expected = p.covered ? (p.z - chart::camera_z - chart::near_z) / (chart::far_z - chart::near_z) : 1.;
+        depth_error = std::max(depth_error, std::abs(depth.pixels.at(at) - expected));
+        EXPECT_NEAR(depth.pixels.at(at), expected, .00002);
+        if (!p.covered) {
+            continue;
+        }
+        if (provider.primary_visibility == scene::PrimaryVisibility::Raster) {
+            EXPECT_EQ(hits.at(pixel).front_face, sign > 0);
+            EXPECT_EQ(hits.at(pixel).triangle, p.triangle);
+        }
+        ASSERT_EQ(triangles.pixels.at(at + 1), float(p.triangle));
+        EXPECT_EQ(triangles.pixels.at(at + 2), 0.F);
+        auto const face = assets::canonical_triangle(*fixture.mesh().canonical, 0, static_cast<unsigned>(triangles.pixels.at(at + 1)));
+        EXPECT_EQ(face.face, p.triangle);
+        EXPECT_EQ(face.corners, (p.triangle ? std::array{3U, 5U, 4U} : std::array{0U, 2U, 1U}));
+        auto const check = [&](auto const& image, unsigned c, double value) {
+            auto const actual = image.pixels.at(at + c);
+            worst = std::max(worst, std::abs(actual - value));
+            EXPECT_NEAR(actual, value, .002) << c;
+        };
+        auto const axis = [&](auto const& image, double x, double y, double z) {
+            auto const length = std::hypot(x, y, z);
+            check(image, 0, x / length);
+            check(image, 1, y / length);
+            check(image, 2, z / length);
+        };
+        std::array const point{p.x32 / 32., p.y32 / 32., double(p.z)};
+        for (unsigned c = 0; c < 3; ++c) {
+            auto const value = positions.pixels.at(at + c);
+            position_error = std::max(position_error, std::abs(value - point[c]));
+            EXPECT_NEAR(value, point[c], .002);
+        }
+        check(uv, 0, .875);
+        check(uv, 1, p.triangle ? .75 : .25);
+        axis(normals, sign, 1, -2);
+        axis(geometric, sign * 21, 33, -26);
+        if (p.triangle) {
+            axis(tangents, -sign * .5, 1, .25);
+        } else {
+            axis(tangents, sign, 0, .5);
+        }
+        EXPECT_EQ(tangents.pixels.at(at + 3), p.triangle ? sign : -sign);
+    }
+    std::cout << std::format("{} sign={} attribute error={} position error (m)={} depth error={}\n", provider.label, sign, worst,
+                             position_error, depth_error);
+}
+
+void check_segments(Renderer& view, scene::RenderWorldSnapshot const& world, std::span<chart::Probe const> probes) {
+    auto const& row = world.sections.front();
+    auto const  publication = view.geometry_publication();
+    // Native ACB / ADC order. Geometry sees even the masked triangles.
+    constexpr DirectX::XMFLOAT2 weights[]{{.25F, .625F}, {.125F, .75F}, {.125F, .125F}, {.25F, .125F}};
+    for (unsigned i = 0; i < probes.size(); ++i) {
+        auto const& p = probes[i];
+        SCOPED_TRACE(p.name);
+        XMFLOAT3 const start{p.x32 / 32.F, p.y32 / 32.F, -3.5F};
+        for (bool through : {false, true}) {
+            XMFLOAT3 const end{start.x, start.y, p.z + (through ? 1.F : -1.F) / 32};
+            auto const     source = view.project_source(publication, row.surface_key(), start, end);
+            ASSERT_EQ(source.status, through ? ProjectionStatus::Unique : ProjectionStatus::Miss);
+            if (through) {
+                EXPECT_EQ(source.source_triangle, p.triangle);
+                EXPECT_NEAR(source.barycentrics.x, weights[i].x, point_error);
+                EXPECT_NEAR(source.barycentrics.y, weights[i].y, point_error);
+                expect_point(source.position_m, {start.x, start.y, p.z});
+            }
+            auto const shadow = view.trace_shadow_segment(start, end, publication);
+            bool const blocked = through && p.covered;
+            EXPECT_EQ(shadow.status, blocked ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
+            if (blocked) {
+                EXPECT_EQ(shadow.entity, row.id);
+                EXPECT_EQ(shadow.source_triangle, p.triangle);
+            }
+        }
+        check_chart_pick(world, p, p.covered ? row.id : 0U, 0, p.z);
+    }
+}
+
+}
+
+TEST(EditorViewportGpu, AffinePosedChart) {
+    test::TestDirectory temp;
+    graphics::Device    device(test::validation());
+    Renderer            view(device, test::shader_assets());
+    view.resize(chart::width, chart::height);
+    for (int sign : {1, -1}) {
+        SCOPED_TRACE(sign);
+        chart::Fixture fixture(temp.path() / (sign == 1 ? "positive" : "negative"));
+        place_chart(fixture, static_cast<float>(sign));
+        auto world = fixture.evaluate(1);
+        ASSERT_EQ(world.sections.size(), 1U);
+        ASSERT_EQ(world.sections.front().id, fixture.entity);
+        ASSERT_NO_FATAL_FAILURE(check_corners(world.sections.front(), static_cast<float>(sign)));
+        auto const probes = placed_probes(sign);
+        view.set_world(world, true);
+        ASSERT_NO_FATAL_FAILURE(check_segments(view, world, probes));
+        for (auto provider : test::primary_cases) {
+            ASSERT_NO_FATAL_FAILURE(check_primary(view, world, fixture, probes, static_cast<float>(sign), provider));
+        }
+        // The covered probes are 4.70 and 5.08 m from the near plane.
+        // Comparing the unconverted mesh distances (2.35 and 2.54)
+        // against the plane at 3.5 m would select the wrong surface.
+        auto plane = section(999, 0);
+        plane.transform._11 = plane.transform._22 = 8;
+        world.sections.push_back(plane);
+        for (bool open : {false, true}) {
+            // Opening the mask exposes two chart points in front of the
+            // plane. The plane still hides the two more distant points.
+            world.sections.front().material.alpha_cutoff = open ? 0.F : .5F;
+            test::publish(view, world, true);
+            for (auto provider : test::primary_cases) {
+                auto frame = geometry_fixture_options(Output::TriangleIdentity);
+                provider.apply(frame);
+                view.draw(world.camera, frame);
+                ASSERT_TRUE(provider.matches(view.frame_plan()) && view.frame_plan().fallback_reasons().empty());
+                auto const ids = view.capture_surface_ids();
+                for (auto const& p : probes) {
+                    auto const winner = open && p.z < 0 ? fixture.entity : plane.id;
+                    EXPECT_EQ(ids.pixels.at(p.pixel()), winner);
+                }
+            }
+            for (auto const& p : probes) {
+                bool const front = open && p.z < 0;
+                check_chart_pick(world, p, front ? fixture.entity : plane.id, 0, front ? p.z : 0);
+            }
         }
     }
 }

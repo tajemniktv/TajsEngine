@@ -63,33 +63,28 @@ open in the [resource-pressure investigation](https://github.com/tajemniktv/Tajs
 ### M1 — Trustworthy foundations
 
 **Which surface representations can their readers trust, and within what limits?**
-[M1.1 — Imported reference surface](https://github.com/tajemniktv/TajsEngine/issues/314)
-starts with the two perforated panels in
-[Textured.gltf](../tests/fixtures/rendering/Sources/Textured.gltf).
-Read the source indices, positions, tangent frame, UVs and image bytes
-independently of the importer. Check winding and UV orientation after
-coordinate conversion. Predict coverage on both sides of the mask cutoff
-and verify the winning surface on each placement before comparing color.
-Use single-change variants where symmetric coverage, a nearly neutral
-normal channel or a constant mask can hide mistakes. Include a reflected
-placement. Resolve the first mismatch before changing a later representation.
+[M1.1 — Imported reference surface](https://github.com/tajemniktv/TajsEngine/issues/314#issuecomment-8258960890)
+established a baseline for [Textured.gltf](../tests/fixtures/rendering/Sources/Textured.gltf)
+and its controlled variants. The tested placements retained their source
+identity and material side under reflection even though projected winding
+reversed. The odd-width texture recovered its filtered values after eviction
+and camera repacking. Those results cover the measured inputs and readers.
 
-The original 16×8 images fit the resident tail. Once the source checks
-pass, keep the geometry and mask fixed and use a 129×32 variant of the
-packed occlusion, roughness and metallic texture. Follow it through
-storage, cooking, streaming and shading. Check demand, the bound mip
-range and the sampled result separately during camera repacking.
-Separate transfer and mip generation from block compression, then test
-the authored trilinear filter at boundaries and through loss and return
-of a contributing mip. Check material parameters before shading.
+**[M1.2 — Geometry and coordinates](https://github.com/tajemniktv/TajsEngine/issues/316)**
+follows the same posed hit through a hierarchy with shear, nonuniform
+scale and reflection. Use a reopened glTF chart with a mirrored UV seam,
+skin, morph and cutout. Derive World positions, tangent frames and finite
+hit intervals independently. Compare source corners, raster visibility,
+software rays and editor placement. Check where geometry should intersect
+even though coverage rejects a hit, and where comparing local distances
+would select the wrong placement.
 
-The panel result covers only the tested inputs. Use it to refine the
-remaining M1 questions. Reuse [independent controls](DESIGN.md#reference-hierarchy)
-and existing results wherever their assumptions hold.
+Reuse [independent controls](DESIGN.md#reference-hierarchy) for topology
+and coordinate conversion. Resolve the first unexplained difference with
+the responsible owner before changing a downstream representation.
 
 | Provisional investigation | Decision |
 | --- | --- |
-| M1.2 Geometry and coordinates | Which transforms, tangent frames and topologies preserve orientation and finite intersections? |
 | M1.3 Texture representation | How much error comes from cooking, encoding, reconstruction and changing residency? |
 | M1.4 Material evaluation | Do parameter interpretation and scattering match the declared mathematical and physical models? |
 | M1.5 Consumer agreement | Which surfaces can raster visibility, rays, shadows and picking consume together? |
