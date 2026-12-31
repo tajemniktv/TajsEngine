@@ -212,12 +212,12 @@ function(tajs_shader source entry stage)
     set(variant "")
     set(shader_defines "")
     # Keep the distribution experiment out of ordinary shaders. Expand
-    # only entry points that read a mapped normal on visibility triangles.
+    # only entry points that read a mapped primary normal.
     if("NORMAL_COMPARISON" IN_LIST ARGN)
         set(variant "-normal-filter")
         list(APPEND shader_defines "-DTAJS_NORMAL_COMPARISON=1")
     elseif(ARGC EQUAL 3 OR "${ARGN}" STREQUAL "PROJECT_SOURCES")
-        if(entry MATCHES "^(ShadeVisibility(ScreenDiffuse|Compact)?|ResolveOpaqueMaterial)$")
+        if(entry MATCHES "^(ShadeVisibility(ScreenDiffuse|Compact)?|ResolveOpaqueMaterial|TracePrimary)$")
             tajs_shader("${source}" "${entry}" "${stage}" ${ARGN} NORMAL_COMPARISON)
         elseif(entry STREQUAL "ResolveVisibility")
             math(EXPR needs_normal "${guide_mask} & 1")

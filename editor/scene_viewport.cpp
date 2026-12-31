@@ -56,7 +56,7 @@ void SceneViewport::update_settings(scene::SceneDocument const& document, SceneD
     }
     renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
-    frame.normal_filter = view.reference_override ? renderer::NormalFilter::Current : view.normal_filter;
+    frame.normal_comparison = view.reference_override ? renderer::NormalComparison{} : view.normal_comparison;
     bool const clip_changed =
         clipping.near_distance_m != view.camera_clipping.near_distance_m || clipping.far_distance_m != view.camera_clipping.far_distance_m;
     view.camera_clipping = clipping;
@@ -95,7 +95,7 @@ void SceneViewport::refresh(scene::SceneDocument const& document, assets::AssetD
     }
     renderer::select_frame_output(frame, view.render_output());
     frame.debug_light = view.debug_light;
-    frame.normal_filter = view.reference_override ? renderer::NormalFilter::Current : view.normal_filter;
+    frame.normal_comparison = view.reference_override ? renderer::NormalComparison{} : view.normal_comparison;
     auto staged = hidden_graph_entities(document, view.hidden);
     auto world = extract_base_world(document, database, view, view.hidden);
     if (!view.framed) {
@@ -511,22 +511,22 @@ void SceneViewport::tick_preview(scene::SceneDocument const& document, assets::A
 }
 
 void SceneViewport::set_output(scene::SceneDocument const& document, assets::AssetDatabase const& database, SceneDocumentViewState& view,
-                               renderer::Output output, unsigned light_slot, renderer::NormalFilter normal_filter) {
+                               renderer::Output output, unsigned light_slot, renderer::NormalComparison normal_comparison) {
     bool const reference_override = output == renderer::Output::PathReference ? !view.reference_override : false;
     auto const ordinary_output = output == renderer::Output::PathReference ? view.output : output;
     auto const selected_output = reference_override ? renderer::Output::PathReference : ordinary_output;
     if (output == renderer::Output::PathReference) {
         light_slot = view.debug_light;
-        normal_filter = view.normal_filter;
+        normal_comparison = view.normal_comparison;
     }
-    auto const selected_filter = reference_override ? renderer::NormalFilter::Current : normal_filter;
-    if (frame_.output == selected_output && frame_.debug_light == light_slot && frame_.normal_filter == selected_filter) {
+    auto const selected_comparison = reference_override ? renderer::NormalComparison{} : normal_comparison;
+    if (frame_.output == selected_output && frame_.debug_light == light_slot && frame_.normal_comparison == selected_comparison) {
         return;
     }
     auto frame = frame_;
     renderer::select_frame_output(frame, selected_output);
     frame.debug_light = light_slot;
-    frame.normal_filter = selected_filter;
+    frame.normal_comparison = selected_comparison;
     if (!same_publication_inputs(world_, frame, frame_)) {
         if (live()) {
             throw std::invalid_argument("Stop playback before changing the render path.");
@@ -537,7 +537,7 @@ void SceneViewport::set_output(scene::SceneDocument const& document, assets::Ass
     frame_ = frame;
     view.output = ordinary_output;
     view.debug_light = light_slot;
-    view.normal_filter = normal_filter;
+    view.normal_comparison = normal_comparison;
     view.reference_override = reference_override;
     dirty_ = true;
 }

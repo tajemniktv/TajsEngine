@@ -509,9 +509,22 @@ public float3 pbr_emission(PbrSurface surface, float3 emission, float3 view)
     return emission * pbr_coat_transmittance(surface.coat, dot(surface.coat_normal, view));
 }
 
-public float3 pbr_visible_normal(float3 normal, float3 geometric, float3 view)
+public float3 pbr_visible_normal(float3 normal, float3 geometric, float3 view, uint correction = 0u)
 {
-    return dot(normal, view) > 0.0 && dot(normal, geometric) > 0.0 ? normal : geometric;
+    const bool visible = dot(normal, view) > 0.0 && dot(normal, geometric) > 0.0;
+    if (visible || (correction & 2u) == 0u)
+        return visible ? normal : geometric;
+
+    // Move along the arc toward the geometric normal. At the tangent
+    // boundary the view may still be behind the normal. In that case
+    // solve dot(tangent + height * geometric, view) = 0 without division.
+    const float facing = dot(geometric, view);
+    const float3 tangent = normal - dot(normal, geometric) * geometric;
+    if (!(facing > 0.0 && dot(tangent, tangent) > 1e-12))
+        return geometric;
+    const float3 boundary = normalize(facing * tangent + max(0.0, -dot(tangent, view)) * geometric);
+    // Move just inside both open hemispheres before guide quantization.
+    return normalize(boundary + geometric / 255.0);
 }
 
 float coat_crossing_weight(PbrSurface surface, float3 view, float3 outgoing)

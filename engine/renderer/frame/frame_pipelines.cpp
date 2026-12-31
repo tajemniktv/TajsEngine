@@ -565,7 +565,6 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const visibility_identity_ps = material_shader("VisibilityIdentity.dxil");
     auto const visibility_depth_ps = material_shader("VisibilityDepth.dxil");
     auto const visibility_resolve_shared_ps = material_shader("ResolveVisibilityShared.dxil");
-    auto const software_primary_ps = material_shader("TracePrimary.dxil");
     auto const primary_material_ps = material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = assets / "ScreenReflections.dxil";
     auto const temporal_ps = assets / "TemporalResolve.dxil";
@@ -643,10 +642,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     create_pipeline(resolved_shared, visibility_resolve_shared_pipeline_, "Create fullscreen shared visibility material resolve");
 
     shared_surface.vertex = preview_vs;
-    shared_surface.pixel = software_primary_ps;
     shared_surface.InputLayout = {};
     shared_surface.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    create_pipeline(shared_surface, software_primary_pipeline_, "Create software primary pipeline");
+    shared_surface.pixel = material_shader("TracePrimary.dxil");
+    create_pipeline(shared_surface, regular_.software_primary, "Create software primary pipeline");
+    shared_surface.pixel = material_shader("TracePrimary-normal-filter.dxil");
+    create_pipeline(shared_surface, comparison_.software_primary, "Create software primary normal comparison");
 
     desc.vertex = view_vs;
     desc.NumRenderTargets = 1U;
@@ -976,15 +977,17 @@ FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& p
     return (plan.can_project_receivers() ? projected_local_masks_ : visibility_local_masks_)[walk_index(plan.effective)];
 }
 
-FramePipelines::VisibilityMaterials& FramePipelines::visibility_materials(FramePlan const& plan) {
-    return plan.effective.normal_filter == NormalFilter::Current ? regular_ : comparison_;
+FramePipelines::PrimaryMaterials& FramePipelines::primary_materials(FramePlan const& plan) {
+    return plan.effective.normal_comparison.active() ? comparison_ : regular_;
 }
 
-FramePipelines::Pipeline& FramePipelines::visibility_surface(FramePlan const& plan) {
+FramePipelines::Pipeline& FramePipelines::primary_surface(FramePlan const& plan) {
+    if (plan.effective.software_primary())
+        return primary_materials(plan).software_primary;
     if (plan.shared_surfaces)
         return visibility_resolve_shared_pipeline_;
     auto const mask = plan.guide_mask();
-    return (mask & 1U ? visibility_materials(plan) : regular_).guides[mask];
+    return (mask & 1U ? primary_materials(plan) : regular_).guides[mask];
 }
 
 FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& plan, unsigned mask) {
@@ -992,7 +995,7 @@ FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& pla
     bool const projected = plan.can_project_receivers() && includes(plan.pass(Stage::Lighting).reads, FrameProduct::RayScene);
     if (plan.effective.split_material_resolve)
         return projected ? projected_resolved_lighting_ : resolved_lighting_;
-    auto& kernels = visibility_materials(plan);
+    auto& kernels = primary_materials(plan);
     if (plan.compact_material)
         return projected ? kernels.projected_compact : kernels.compact;
     if (plan.effective.shadow_receiver) {
@@ -1113,11 +1116,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
     if (depth_prepass)
         add(frame.visibility_buffer() && !frame.depth_only ? visibility_identity_pipeline_ : visibility_depth_pipeline_);
     if (plan.pass(Stage::Surface).required) {
-        if (frame.visibility_buffer()) {
-            add(visibility_surface(plan));
-        } else {
-            add(software_primary_pipeline_);
-        }
+        add(primary_surface(plan));
         add_tail(raster_surface);
     }
     if (plan.pass(Stage::Visibility).required && frame.technique != Technique::Off) {
@@ -1152,7 +1151,7 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
         add(local_mask_pipeline(plan));
     }
     if (plan.executes(Stage::MaterialResolve))
-        add(visibility_materials(plan).resolve);
+        add(primary_materials(plan).resolve);
     if (plan.pass(Stage::Lighting).required) {
         if (plan.pass(Stage::Sky).required) {
             add(sky_pipeline_);

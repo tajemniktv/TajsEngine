@@ -264,7 +264,7 @@ bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& pre
         return false;
     // World-only reflection hits read surface guides, secondary shading and
     // camera extinction. AO, shadow maps and camera-visible emission are downstream.
-    return current.normal_filter == previous.normal_filter && current.primary_visibility == previous.primary_visibility &&
+    return current.normal_comparison == previous.normal_comparison && current.primary_visibility == previous.primary_visibility &&
            current.reflection_range == previous.reflection_range && same_secondary_direct(current, previous) &&
            (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
            current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting &&
@@ -315,7 +315,8 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.indirect_ray_budget);
         mix(o.indirect_debug);
         mix(o.debug_light);
-        mix(o.normal_filter);
+        mix(o.normal_comparison.filter);
+        mix(o.normal_comparison.hemisphere);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.depth_prediction);
@@ -1719,7 +1720,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     bool const coverage_changed = previous_coverage != shadows_.local_coverage() ||
                                   plan.directional_pages.coverage_revision != last_plan_.directional_pages.coverage_revision;
-    plan.lighting_history_invalidated = plan.effective.normal_filter != last_plan_.effective.normal_filter || coverage_changed ||
+    plan.lighting_history_invalidated = plan.effective.normal_comparison != last_plan_.effective.normal_comparison || coverage_changed ||
                                         (plan.uses_probes && probes_.needs_update());
     if (plan.lighting_history_invalidated) {
         history_.lighting_changed();
@@ -1804,7 +1805,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         unsigned const flags = work.reflection_retained ? 1U : 0U;
         frame.indirect_work = {work.reflection_slots, work.reflection_first, work.reflection_pixels, flags};
     }
-    frame.indirect_work.w |= static_cast<unsigned>(options.normal_filter) << 1U;
+    frame.indirect_work.w |= (static_cast<unsigned>(options.normal_comparison.filter) << 1U) |
+                             (static_cast<unsigned>(options.normal_comparison.hemisphere) << 3U);
     frame.composable_controls =
         options.contribution_mask() | (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) |
         (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |
@@ -2088,8 +2090,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         recorded->stage_shaders[static_cast<unsigned>(stage)] = pipelines_.stage_shader(pipeline);
     };
     if (begin_stage(Stage::Surface)) {
-        record_shader(Stage::Surface,
-                      !plan.effective.visibility_buffer() ? pipelines_.software_primary_pipeline_ : pipelines_.visibility_surface(plan));
+        record_shader(Stage::Surface, pipelines_.primary_surface(plan));
         draw_surfaces(list, plan, centered_inverse_projection);
     }
     auto const begin_pixel_counters = [&](Stage stage) {
@@ -2177,7 +2178,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         draw_sky(list, centered_inverse_projection);
     }
     if (begin_stage(Stage::MaterialResolve)) {
-        record_shader(Stage::MaterialResolve, pipelines_.visibility_materials(plan).resolve);
+        record_shader(Stage::MaterialResolve, pipelines_.primary_materials(plan).resolve);
         // Only the split resolve exchanges full-precision materials.
         // Reusing the scratch UAV requires ordering both read/write boundaries.
         bind_view(list, slot.constants->GetGPUVirtualAddress(), true);
@@ -2185,7 +2186,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         list.SetGraphicsRootUnorderedAccessView(ray_diagnostics_root, materials->GetGPUVirtualAddress());
         Device::transition(list, *materials, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list.OMSetRenderTargets(0, nullptr, FALSE, nullptr);
-        list.SetPipelineState(pipelines_.visibility_materials(plan).resolve.Get());
+        list.SetPipelineState(pipelines_.primary_materials(plan).resolve.Get());
         {
             auto const detail = gpu_detail(list, "Material resolve draw");
             list.DrawInstanced(3, 1, 0, 0);
@@ -2645,7 +2646,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
     }
     list.SetGraphicsRootShaderResourceView(surface_instances_root, surface_instances_address_);
     if (plan.effective.visibility_buffer()) {
-        list.SetPipelineState(pipelines_.visibility_surface(plan).Get());
+        list.SetPipelineState(pipelines_.primary_surface(plan).Get());
         {
             auto const detail = gpu_detail(list, "Fullscreen surface draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);
@@ -2660,7 +2661,7 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& p
         list.SetGraphicsRoot32BitConstant(
             primitive_base_root,
             output == Output::TriangleIdentity || std::ranges::contains(attribute_outputs, output) ? material_channel(output) : 0U, 0U);
-        list.SetPipelineState(pipelines_.software_primary_pipeline_.Get());
+        list.SetPipelineState(pipelines_.primary_surface(plan).Get());
         {
             auto const detail = gpu_detail(list, "Fullscreen surface draw");
             list.DrawInstanced(3U, 1U, 0U, 0U);

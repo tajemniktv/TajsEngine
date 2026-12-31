@@ -517,10 +517,11 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 
 ### Inspect normal filtering
 
-In an Edit viewport with raster visibility and surface lighting, open the
-output picker and choose **Final lighting** or **Direct specular**.
-Use the same camera and light for each selection. Move across a minified
-glossy surface to check highlight width, brightness and flicker.
+In an Edit viewport with surface lighting, open the output picker and
+choose **Final lighting** or **Direct specular**. The two sections are
+independent. Select one option, reopen the menu and choose the other.
+Use the same camera and light, then move across a minified glossy surface
+to check highlight width, brightness and flicker.
 
 | Normal filtering | What changes |
 | --- | --- |
@@ -529,7 +530,18 @@ glossy surface to check highlight width, brightness and flicker.
 | Variance roughness | Also widen the lobe using the spread of those directions. |
 | Four shaded samples | Average four lighting responses. Guides still carry one mean normal. |
 
-The choice belongs to the viewport. It leaves project settings and texture
+| Hemisphere correction | What changes |
+| --- | --- |
+| Geometric fallback | Use the geometric normal when the direction fails either hemisphere test. |
+| Limit BC5 XY | Cap the filtered XY radius before reconstructing Z. |
+| Tilt rejected normals | Rotate rejected directions toward the geometric normal. |
+| Limit and tilt | Limit BC5 first, then tilt any rejected direction. |
+
+Raster visibility supports both sections. Software primary rays support
+hemisphere correction with their ordinary resident-base lookup. Select
+**Current** and **Geometric fallback** to restore both defaults.
+
+The choices belong to the viewport. They leave project settings and texture
 products intact. Use **Direct specular** to isolate analytic highlights,
 then **Final lighting** to see how environment lighting and reconstruction
 change the result. Path Reference uses its own sampling while active.

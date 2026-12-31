@@ -159,9 +159,20 @@ static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 // Instrumented studies opt in per view. Keep the saved direct-light sampler
 // and independent Path Reference separate from these comparisons.
 using scene::AnalyticLightSelection;
-// View-local raster comparison. Never stored in a Scene or applied to traced hits.
+// Per-view primary normal comparisons. Only raster visibility supplies a footprint.
 enum class NormalFilter { Current, Mean, Variance, Shaded };
 inline constexpr std::array normal_filter_names{"current", "mean", "variance", "shaded"};
+
+// These two bits also select the shader operations in execution order.
+enum class HemisphereCorrection { Current, LimitXY, Tilt, Both };
+inline constexpr std::array hemisphere_names{"current", "limit_xy", "tilt", "both"};
+
+struct NormalComparison {
+    NormalFilter         filter = NormalFilter::Current;
+    HemisphereCorrection hemisphere = HemisphereCorrection::Current;
+    bool operator==(NormalComparison const&) const = default;
+    [[nodiscard]] constexpr bool active() const { return filter != NormalFilter::Current || hemisphere != HemisphereCorrection::Current; }
+};
 
 enum class IndirectDebug {
     None,
@@ -281,7 +292,7 @@ struct FrameOptions {
     unsigned                             indirect_ray_budget = 0;
     IndirectDebug                        indirect_debug = IndirectDebug::None;
     unsigned                             debug_light = 0;
-    NormalFilter                         normal_filter = NormalFilter::Current;
+    NormalComparison                     normal_comparison{};
     std::optional<ShadowReceiverRequest> shadow_receiver{};
     AnalyticLightSelection               light_selection = AnalyticLightSelection::None;
     bool                                 split_material_resolve = false;
@@ -306,9 +317,14 @@ struct FrameOptions {
     }
     [[nodiscard]] constexpr bool software_primary() const { return primary_visibility == scene::PrimaryVisibility::SoftwareRay; }
     [[nodiscard]] constexpr bool visibility_buffer() const { return !software_primary(); }
-    [[nodiscard]] constexpr bool allows_normal_filter(Output target) const {
-        return visibility_buffer() && !shadow_receiver &&
-               (target == Output::DirectSpecular || (target == Output::Lighting && !path_transport));
+    [[nodiscard]] constexpr bool allows_normal_comparison(Output target) const {
+        return !shadow_receiver && (target == Output::DirectSpecular || (target == Output::Lighting && !path_transport));
+    }
+
+    [[nodiscard]] constexpr NormalComparison comparison_for(Output target) const {
+        if (!allows_normal_comparison(target))
+            return {};
+        return {software_primary() ? NormalFilter::Current : normal_comparison.filter, normal_comparison.hemisphere};
     }
 
     [[nodiscard]] constexpr bool identity_only(bool has_nontriangles) const {

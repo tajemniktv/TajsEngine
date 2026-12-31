@@ -2544,8 +2544,9 @@ Only opt-in views select the comparison shaders. Ordinary lighting and
 normal guides compile without the comparison loop. The comparison adds
 no cooked texture, material row or guide attachment.
 Subpixel taps can themselves be minified, so the trial cannot resolve all
-variation. Hair, traced hits, Path Reference and surfaces without explicit
-visibility gradients retain their usual normal sampling.
+variation. Software primary rays retain resident-base sampling even
+when comparing hemisphere corrections. Path Reference and secondary rays
+use neither experiment.
 
 For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
 compare effective opacity against the high 24 bits of a hashed sample
@@ -2567,11 +2568,28 @@ directional sources. The path sampler draws Charlie half-vectors and
 accounts for rejected directions.
 
 For an exterior non-hair surface, the base and coat shading normals must
-face both the view and the geometric normal. Otherwise the geometric
-normal replaces the invalid direction. Rasterized closed primitives keep
+face both the view and the geometric normal. By default, the geometric
+normal replaces a direction that fails either test. Rasterized closed primitives keep
 their authored outward frame on interior views. This hemisphere check
 can change abruptly at grazing angles. It does not reconstruct the
 distribution of directions lost when averaging a normal map.
+
+The [hemisphere comparison](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8264256529)
+separates two steps on raster visibility triangles and software primary hits.
+
+- At decode, the optional BC5 limit caps the radius of filtered signed XY
+  at 254/255 before reconstructing positive Z and applying normal scale.
+  It can move valid directions too. Signed XYZ bypasses this operation.
+- After normal mapping and paint, the tilt option keeps the azimuth of a
+  rejected direction. It rotates toward the geometric normal to the first
+  point on the arc satisfying both closed hemispheres, adds 1/255 of the
+  geometric normal and normalizes again. A missing tangent direction or
+  nonpositive geometric view cosine retains the geometric fallback.
+
+The software primary pass packs the result into its existing guides.
+Lighting rechecks the packed directions. Secondary intersections still
+use the ordinary rule. These opt-in approximations do not move a hit,
+change a geometric horizon or establish a physically correct distribution.
 
 Primary and secondary composable hits share the direct response and
 approximate absorption through a slab. Both scale mesh-space

@@ -1174,22 +1174,40 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
     ASSERT_TRUE(workspace.semantic_tree().perform(lighting + ".star", ui::Action::Activate));
     EXPECT_TRUE(workspace.layout_preferences().starred_outputs.empty());
     for (auto output : {renderer::Output::Lighting, renderer::Output::DirectSpecular}) {
-        for (auto mode : {renderer::NormalFilter::Current, renderer::NormalFilter::Mean, renderer::NormalFilter::Variance,
-                          renderer::NormalFilter::Shaded}) {
+        renderer::FrameOptions frame;
+        frame.output = output;
+        frame.normal_comparison = {renderer::NormalFilter::Shaded, renderer::HemisphereCorrection::LimitXY};
+        // Each section changes one dimension and retains the other.
+        auto const choose = [&](std::string const& entry, renderer::NormalComparison expected) {
+            workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, frame, {}, true);
             commands.clear();
             workspace.show_view_picker();
-            auto const id = std::format("output.{}", static_cast<int>(output));
-            if (output == renderer::Output::DirectSpecular)
+            if (output == renderer::Output::DirectSpecular) {
                 ASSERT_TRUE(workspace.semantic_tree().perform("menu.search", ui::Action::SetValue, L"Direct specular"));
-            ASSERT_TRUE(workspace.semantic_tree().perform(id, ui::Action::Activate)) << id;
-            ASSERT_TRUE(workspace.semantic_tree().perform(id + ".normal." + renderer::normal_filter_names[static_cast<unsigned>(mode)],
-                                                          ui::Action::Activate));
+            }
+            auto const id = std::format("output.{}", static_cast<int>(output));
+            ASSERT_TRUE(workspace.semantic_tree().perform(id, ui::Action::Activate));
+            ASSERT_TRUE(workspace.semantic_tree().perform(id + entry, ui::Action::Activate)) << entry;
             ASSERT_EQ(commands.size(), 1U);
             auto const& event = std::get<editor::Event>(commands.front());
             EXPECT_EQ(event.action, editor::Action::SetOutput);
             EXPECT_EQ(event.index, static_cast<int>(output));
-            EXPECT_EQ(event.normal_filter, mode);
+            EXPECT_EQ(event.normal_comparison, expected);
+        };
+        for (auto mode : {renderer::NormalFilter::Current, renderer::NormalFilter::Mean, renderer::NormalFilter::Variance,
+                          renderer::NormalFilter::Shaded}) {
+            choose(std::string(".normal.") + renderer::normal_filter_names[static_cast<unsigned>(mode)],
+                   {mode, renderer::HemisphereCorrection::LimitXY});
         }
+        for (auto correction : {renderer::HemisphereCorrection::Current, renderer::HemisphereCorrection::LimitXY,
+                                renderer::HemisphereCorrection::Tilt, renderer::HemisphereCorrection::Both}) {
+            auto const entry = std::string(".hemisphere.") + renderer::hemisphere_names[static_cast<unsigned>(correction)];
+            frame.primary_visibility = scene::PrimaryVisibility::Raster;
+            choose(entry, {renderer::NormalFilter::Shaded, correction});
+            frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+            choose(entry, {renderer::NormalFilter::Current, correction});
+        }
+        workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, {}, {}, true);
     }
     for (bool shift : {false, true}) {
         for (unsigned i = 0; i < (shift ? renderer::geometry_shortcuts.size() : 9U); ++i) {

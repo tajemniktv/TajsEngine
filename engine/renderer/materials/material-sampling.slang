@@ -228,12 +228,31 @@ public float sample_alpha(uint binding, float2 uv)
     return lerp(lerp(taps.w, taps.z, f.x), lerp(taps.x, taps.y, f.x), f.y);
 }
 
-public float3 decode_material_normal(uint binding, float3 texel)
+// Only primary evaluation in an opt-in kernel reads these bits.
+public uint hemisphere_correction()
+{
+#ifdef TAJS_NORMAL_COMPARISON
+    return (indirect_work.w >> 3u) & 3u;
+#else
+    return 0u;
+#endif
+}
+
+public float3 decode_material_normal(uint binding, float3 texel, uint correction = 0u)
 {
     float3 normal = texel * 2.0 - 1.0;
     // BC5 stores tangent-space XY; reconstruct the positive normal hemisphere.
     if (binding != 0u && (material_bindings[binding].flags & 2u) != 0u)
     {
+        // Limit the filtered radius, preserving azimuth. Do not treat
+        // either stored channel as a complete direction on its own.
+        if ((correction & 1u) != 0u)
+        {
+            const float radius = 254.0 / 255.0;
+            const float squared = dot(normal.xy, normal.xy);
+            if (squared > radius * radius)
+                normal.xy *= radius * rsqrt(squared);
+        }
         normal.z = sqrt(saturate(1.0 - dot(normal.xy, normal.xy)));
     }
     return normal;

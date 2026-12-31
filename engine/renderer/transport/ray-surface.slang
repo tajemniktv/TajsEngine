@@ -124,14 +124,14 @@ float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_suppl
             float4(triangle.uv0_b, triangle.uv1_b) - uv_a, float4(triangle.uv0_c, triangle.uv1_c) - uv_a);
 }
 
-float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale, bool use_supplied_tangent)
+float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale, bool use_supplied_tangent, uint correction)
 {
     if (binding == 0u)
     {
         return normal;
     }
     const float4 frame = ray_surface_frame(hit, normal, binding, use_supplied_tangent);
-    return material_normal_map(normal, frame, binding, scale, hit_coordinates(hit));
+    return material_normal_map(normal, frame, binding, scale, hit_coordinates(hit), correction);
 }
 
 public float3 ray_base_emission(RayHit hit)
@@ -141,7 +141,7 @@ public float3 ray_base_emission(RayHit hit)
 }
 
 public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omit_detail_normal = false,
-        bool include_emission = true)
+        bool include_emission = true, uint correction = 0u)
 {
     const GpuSurfaceMaterial source = scene_instances[hit.surface_row].material;
     RaySurfaceMaterial material;
@@ -157,21 +157,21 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omi
     float3 base_normal = surface_normal;
     [branch] if (!omit_detail_normal)
     {
-        base_normal = ray_surface_map(hit, surface_normal, source.textures.z, source.material_factors.z, true);
+        base_normal = ray_surface_map(hit, surface_normal, source.textures.z, source.material_factors.z, true, correction);
     }
     float3 lower = surface_normal;
     float3 upper = surface_normal;
     if (advanced.masked_maps.x != 0u)
     {
-        lower = ray_surface_map(hit, surface_normal, advanced.masked_maps.w, advanced.masked_factors.y, true);
+        lower = ray_surface_map(hit, surface_normal, advanced.masked_maps.w, advanced.masked_factors.y, true, correction);
     }
     if (advanced.masked2_maps.x != 0u)
     {
-        upper = ray_surface_map(hit, surface_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true);
+        upper = ray_surface_map(hit, surface_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true, correction);
     }
-    const float3 normal = pbr_visible_normal(painted_normal(paint, base_normal, lower, upper), material.geometric_normal, view);
+    const float3 normal = pbr_visible_normal(painted_normal(paint, base_normal, lower, upper), material.geometric_normal, view, correction);
     const float3 coat_normal = pbr_visible_normal(ray_surface_map(hit, surface_normal, source.layers.maps1.x,
-            source.layers.coat.w, false), material.geometric_normal, view);
+            source.layers.coat.w, false, correction), material.geometric_normal, view, correction);
     const uint tangent_binding = material_uses_hair(source.layers) ? 0u : source.textures.z;
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,
             coordinates, hit.surface_row, ray_surface_frame(hit, normal, tangent_binding, true));

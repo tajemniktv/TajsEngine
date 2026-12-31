@@ -88,8 +88,11 @@ of changing allocation policy unverified.
 compares the highlight from a filtered normal with the integral of shaded
 samples. Check what vector length can tell a reader, which differences
 come from footprint selection and what single-normal guides can preserve.
-Compare interactive alternatives on the same visible surface before
-deciding what M1.4 can assume about the material inputs.
+The [first comparison](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8263996758)
+exposed an abrupt highlight when BC5 reconstructed a tangent direction.
+[Trace the hemisphere correction](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8264256529)
+through moving views and both primary providers before deciding what
+M1.4 can assume about the material inputs.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

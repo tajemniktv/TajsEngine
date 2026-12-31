@@ -218,9 +218,10 @@ public float4 material_uv_frame(float3 normal, uint binding, float3 dpdx, float3
     return float4(tangent, dot(cross(normal, tangent), bitangent) < 0.0 ? -1.0 : 1.0);
 }
 
-public float3 material_normal_map(float3 normal, float4 frame, uint binding, float scale, LayerCoordinates coordinates)
+public float3 material_normal_map(float3 normal, float4 frame, uint binding, float scale, LayerCoordinates coordinates,
+        uint correction = 0u)
 {
-    float3 map = decode_material_normal(binding, layer_sample(binding, coordinates).xyz);
+    float3 map = decode_material_normal(binding, layer_sample(binding, coordinates).xyz, correction);
     map.xy *= scale;
     const float3 bitangent = cross(normal, frame.xyz) * frame.w;
     const float3 mapped = frame.xyz * map.x + bitangent * map.y + normal * map.z;

@@ -657,9 +657,9 @@ TEST_F(RendererL4EnvironmentGpu, NormalFilterEnvironment) {
     map.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
     map.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
     auto const center = [&](NormalFilter mode) {
-        frame.normal_filter = mode;
+        frame.normal_comparison.filter = mode;
         auto const pixel = capture(Output::Lighting).pixels.at(4 * (side * side / 2));
-        EXPECT_EQ(viewer.frame_plan().effective.normal_filter, mode);
+        EXPECT_EQ(viewer.frame_plan().effective.normal_comparison.filter, mode);
         EXPECT_TRUE(viewer.frame_plan().effective.environment_lighting);
         return pixel;
     };
@@ -724,6 +724,43 @@ TEST_F(RendererL4EnvironmentGpu, NormalFilterEnvironment) {
                 }
             }
         }
+    }
+
+    // With an orthographic frontal view, tilting (1,1/255,0) should
+    // reproduce the nearly identical authored XYZ direction (1,1/255,1/255).
+    // Compare the environment response as well as the guide sent downstream.
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+    frame.specular_indirect = scene::SpecularIndirect::Environment;
+    image.pixels.clear();
+    for (unsigned i = 0; i < 16; ++i) {
+        image.pixels.insert(image.pixels.end(), {255, 128, 128, 255});
+    }
+    map.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
+    for (auto const& provider : test::primary_cases) {
+        provider.apply(frame);
+        auto const sample = [&](HemisphereCorrection mode) {
+            frame.normal_comparison.hemisphere = mode;
+            auto const value = center(NormalFilter::Current);
+            EXPECT_EQ(viewer.frame_plan().effective.normal_comparison.hemisphere, mode);
+            auto const guide = viewer.capture_linear(Output::Normals);
+            return std::pair{value, -guide.pixels.at(4 * (side * side / 2) + 2)};
+        };
+        map.compression = assets::TextureCompression::None;
+        test::publish(viewer, world, frame.software_primary());
+        auto const authored = sample(HemisphereCorrection::Current);
+        map.compression = assets::TextureCompression::BC5;
+        test::publish(viewer, world, frame.software_primary());
+        auto const fallback = sample(HemisphereCorrection::Current);
+        auto const tilt = sample(HemisphereCorrection::Tilt);
+        auto const limited = sample(HemisphereCorrection::Both);
+        EXPECT_NEAR(fallback.second, 1., .001);
+        EXPECT_NEAR(tilt.second, 1. / 255, .001);
+        EXPECT_NEAR(limited.second, std::sqrt(1. - std::pow(254. / 255, 2)), .001);
+        EXPECT_GT(std::abs(fallback.first - authored.first), .001);
+        EXPECT_NEAR(tilt.first, authored.first, .005 * authored.first + 1e-6);
+        EXPECT_NEAR(sample(HemisphereCorrection::Current).first, fallback.first, 1e-6);
+        std::cout << std::format("Environment horizon {} XYZ={} default={} tilt={} both={}\n", provider.label, authored.first,
+                                 fallback.first, tilt.first, limited.first);
     }
 }
 

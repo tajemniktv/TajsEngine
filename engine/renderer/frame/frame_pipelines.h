@@ -236,14 +236,14 @@ private:
         [[nodiscard]] auto& select(this auto& self, bool trace) { return trace ? self.general : self.no_local_rays; }
     };
     LightingKernels<Pipeline> primary_lighting_;
-    struct VisibilityMaterials {
+    struct PrimaryMaterials {
         LightingKernels<Pipeline> lighting, projected;
-        Pipeline                  compact, projected_compact, resolve;
+        Pipeline                  compact, projected_compact, resolve, software_primary;
         std::array<Pipeline, 16>  guides;
     };
-    VisibilityMaterials regular_, comparison_;
-    [[nodiscard]] VisibilityMaterials& visibility_materials(FramePlan const& plan);
-    [[nodiscard]] Pipeline& visibility_surface(FramePlan const& plan);
+    PrimaryMaterials regular_, comparison_;
+    [[nodiscard]] PrimaryMaterials& primary_materials(FramePlan const& plan);
+    [[nodiscard]] Pipeline& primary_surface(FramePlan const& plan);
     LightingKernels<Variants> tail_lighting_;
     Variants                  surface_pipeline_, shared_surface_pipeline_, material_pipeline_;
     [[nodiscard]] static PrimitivePipelines tail(Variants const& variants) { return {variants[0].Get(), variants[1].Get(), nullptr}; }
@@ -251,8 +251,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, preview_pipeline_, outline_pipeline_,
         overlay_pipeline_, occlusion_pipeline_, reflections_pipeline_, sky_pipeline_, transmittance_pipeline_,
         multiple_scattering_pipeline_, sky_radiance_pipeline_, sky_filter_pipeline_, temporal_pipeline_, probe_pipeline_,
-        composition_pipeline_, path_denoise_pipeline_, software_primary_pipeline_, primary_material_pipeline_,
-        blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
+        composition_pipeline_, path_denoise_pipeline_, primary_material_pipeline_, blended_refraction_depth_pipeline_,
+        visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
     Pipeline                                resolved_lighting_, visibility_material_;
     std::array<Variants, techniques.size()> tail_visibility_;
     Pipeline                                receiver_ray_visibility_, projected_map_visibility_;

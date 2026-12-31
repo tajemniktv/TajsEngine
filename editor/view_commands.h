@@ -27,7 +27,7 @@ struct Event {
     Action                       action;
     int                          index = 0;
     unsigned                     light_slot = 0;
-    renderer::NormalFilter       normal_filter = renderer::NormalFilter::Current;
+    renderer::NormalComparison   normal_comparison = {};
     std::wstring                 value{};
     scene::EntityId              entity = 0;
     scene::EntityId              target_entity = 0;

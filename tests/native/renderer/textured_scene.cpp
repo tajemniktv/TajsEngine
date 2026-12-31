@@ -11,6 +11,8 @@
 #include "engine/renderer/materials/texture_product_upload.h"
 #include "tests/support/render_fixture.h"
 #include "tests/support/primary_cases.h"
+#include "tests/support/tm1_specular.h"
+#include "engine/renderer/diagnostics/completed_frame.h"
 #include "tests/support/required_allocation_fault.h"
 #include <numbers>
 #include "tools/capture/source_model.h"
@@ -568,6 +570,109 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
                 else
                     EXPECT_LT(radiance[1], radiance[0] * .1F);
             }
+        }
+    }
+    // At the center of the box the geometric normal is -Z and
+    // the mapped azimuth is (1,-1/255). Cross the view horizon
+    // while holding the triangle plane and the light fixed.
+    using namespace test::tm1;
+    using enum HemisphereCorrection;
+    constexpr Vec face{0, 0, -1};
+    auto const    tangent = unit({1, -1. / 255, 0});
+    frame.capture_guides = true;
+    select_frame_output(frame, Output::DirectSpecular);
+    enum class Layer { Base, Paint, Coat };
+    for (auto layer : {Layer::Base, Layer::Paint, Layer::Coat}) {
+        for (auto codec : {None, BC5}) {
+            assets::TextureBinding map;
+            core::RgbaImage        ramp{4, 4, {}};
+            for (unsigned i = 0; i < 16; ++i) {
+                ramp.pixels.insert(ramp.pixels.end(), {255, 128, 128, 255});
+            }
+            map.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(ramp)});
+            map.compression = codec;
+            material = {};
+            material.base_color = {0, 0, 0};
+            material.specular_factor = layer == Layer::Coat ? 0.F : 1.F;
+            material.index_of_refraction = 1.5F;
+            material.roughness = .5F;
+            if (layer == Layer::Paint) {
+                auto& paint = material.masked_layer.emplace();
+                paint.mask.image = test::texel({255, 0, 0, 255});
+                paint.normal_map = map;
+                paint.color = {0, 0, 0};
+            } else if (layer == Layer::Coat) {
+                material.coat = 1;
+                material.coat_roughness = .5F;
+                material.coat_normal_texture = map;
+            } else {
+                material.normal_texture = map;
+            }
+            for (auto const& provider : test::primary_cases) {
+                provider.apply(frame);
+                test::publish(viewer, world, frame.software_primary());
+                auto const uploaded = viewer.material_mips().uploaded_bytes;
+                for (double yaw : {-.04, 0., .04, .14}) {
+                    world.camera.yaw = float(yaw);
+                    world.camera.position.x = -3.5F * std::tan(float(yaw));
+                    Vec const view{-std::sin(yaw), 0, -std::cos(yaw)};
+                    for (auto mode : {Current, LimitXY, Tilt, Both, Current}) {
+                        SCOPED_TRACE(
+                            std::format("{} layer={} BC5={} yaw={} mode={}", provider.label, int(layer), codec == BC5, yaw, int(mode)));
+                        // Solve the boundary in angles, independently of the
+                        // shader's projection. Elevation is above the plane.
+                        bool const   limit = codec == BC5 && (mode == LimitXY || mode == Both);
+                        double const elevation = codec == None ? std::atan2(1., std::hypot(255., 1.)) : limit ? std::acos(254. / 255.) : 0.;
+                        auto const   direction = [&](double angle) -> Vec {
+                            return {tangent[0] * std::cos(angle), tangent[1] * std::cos(angle), -std::sin(angle)};
+                        };
+                        double const horizon = std::max(0., std::atan(tangent[0] * std::tan(yaw)));
+                        bool const   rejected = elevation <= horizon;
+                        Vec const    tilted = unit({direction(horizon)[0], direction(horizon)[1], direction(horizon)[2] - 1. / 255});
+                        Vec const    expected = !rejected ? direction(elevation) : mode == Tilt || mode == Both ? tilted : face;
+                        frame.normal_comparison = {.hemisphere = mode};
+                        viewer.draw(world.camera, frame);
+                        auto const done = viewer.latest_completed_frame();
+                        ASSERT_TRUE(done && done->plan.available() && provider.matches(done->plan));
+                        ASSERT_EQ(done->plan.effective.normal_comparison, frame.normal_comparison);
+                        EXPECT_EQ(done->stage_shader(Stage::Surface).contains("-normal-filter"), mode != Current);
+                        EXPECT_EQ(done->stage_shader(Stage::Lighting).contains("-normal-filter"),
+                                  mode != Current && !frame.software_primary());
+                        if (mode != Current) {
+                            EXPECT_TRUE(done->plan.lighting_history_invalidated);
+                        }
+                        EXPECT_EQ(viewer.material_mips().uploaded_bytes, uploaded);
+                        ASSERT_EQ(viewer.capture_surface_ids().pixels.at(center / 4), 1U);
+                        auto const guide = viewer.capture_linear(Output::Normals);
+                        auto const value = viewer.capture_linear(Output::DirectSpecular).pixels.at(center);
+                        for (unsigned c = 0; c < 3; ++c) {
+                            EXPECT_NEAR(guide.pixels.at(center + c), layer == Layer::Coat ? face[c] : expected[c], .001);
+                        }
+                        double const prediction = specular(expected, view, face, .5);
+                        EXPECT_NEAR(value, prediction, .005 * prediction + 1e-6);
+                        if (layer == Layer::Base && codec == BC5) {
+                            std::cout << std::format("Horizon {} yaw={} mode={} nz={} light={} expected={}\n", provider.label, yaw,
+                                                     hemisphere_names.at(unsigned(mode)), -guide.pixels.at(center + 2), value, prediction);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A mapped normal can face this light, but the geometric surface
+    // cannot. Neither adjustment may turn it into a reflected path.
+    world.camera.position.x = world.camera.yaw = 0;
+    light.properties.direction = {.8F, 0, .6F};
+    material.normal_texture = material.coat_normal_texture;
+    material.specular_factor = 1;
+    for (auto const& provider : test::primary_cases) {
+        provider.apply(frame);
+        test::publish(viewer, world, frame.software_primary());
+        for (auto mode : {Current, LimitXY, Tilt, Both}) {
+            frame.normal_comparison.hemisphere = mode;
+            viewer.draw(world.camera, frame);
+            ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+            EXPECT_NEAR(viewer.capture_linear(Output::DirectSpecular).pixels.at(center), 0., 1e-6);
         }
     }
     device.wait_idle();

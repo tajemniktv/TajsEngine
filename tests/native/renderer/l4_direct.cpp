@@ -424,11 +424,11 @@ TEST(RendererL4DirectGpu, NormalFilterComparison) {
                     select_frame_output(frame, output);
                     for (auto mode :
                          {NormalFilter::Current, NormalFilter::Mean, NormalFilter::Variance, NormalFilter::Shaded, NormalFilter::Current}) {
-                        frame.normal_filter = mode;
+                        frame.normal_comparison.filter = mode;
                         view.draw(world.camera, frame);
                         auto const& plan = view.frame_plan();
                         ASSERT_TRUE(plan.available() && test::visibility_buffer.matches(plan));
-                        ASSERT_EQ(plan.effective.normal_filter, mode);
+                        ASSERT_EQ(plan.effective.normal_comparison.filter, mode);
                         auto const completed = view.latest_completed_frame();
                         ASSERT_TRUE(completed);
                         for (auto stage : {Stage::Surface, Stage::Lighting}) {
@@ -476,11 +476,11 @@ TEST(RendererL4DirectGpu, NormalFilterComparison) {
         for (unsigned round = 0; round < 16; ++round) {
             for (unsigned offset = 0; offset < modes.size(); ++offset) {
                 auto const index = (round + offset) % modes.size();
-                frame.normal_filter = modes[index];
+                frame.normal_comparison.filter = modes[index];
                 view.draw(world.camera, frame);
                 auto const completed = view.latest_completed_frame();
                 ASSERT_TRUE(completed && completed->plan.available());
-                ASSERT_EQ(completed->plan.effective.normal_filter, modes[index]);
+                ASSERT_EQ(completed->plan.effective.normal_comparison.filter, modes[index]);
                 if (round >= 4) {
                     timings[index].push_back(test::frame_cost(*completed).pass_ms[static_cast<unsigned>(Stage::Lighting)]);
                 }

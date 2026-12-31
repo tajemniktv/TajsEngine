@@ -212,7 +212,7 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
             coordinates.dy *= 0.5;
         }
     }
-    return material_normal_map(normal, frame, binding, scale, coordinates);
+    return material_normal_map(normal, frame, binding, scale, coordinates, hemisphere_correction());
 }
 
 float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bool use_supplied_tangent)
@@ -230,7 +230,7 @@ float3 visible_material_normal(Surface input, bool front_face, SurfaceDerivative
     // On the exterior, apply the same hemisphere test as ray surfaces.
     if (input.emissive_sided.y == 2u && dot(geometric, view) <= 0.0)
         return normal;
-    return pbr_visible_normal(normal, geometric, view);
+    return pbr_visible_normal(normal, geometric, view, hemisphere_correction());
 }
 
 float3 layered_normal(Surface input, float3 vertex_normal, GpuAdvancedMaterial advanced, SurfacePaint paint, SurfaceDerivatives derivatives, uint quadrant)

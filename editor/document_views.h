@@ -141,7 +141,7 @@ struct SceneDocumentViewState {
     float                                     foliage_spacing_m = 2.F;
     renderer::Output                          output = renderer::Output::Lighting;
     unsigned                                  debug_light = 0;
-    renderer::NormalFilter                    normal_filter = renderer::NormalFilter::Current;
+    renderer::NormalComparison                normal_comparison = {};
     bool                                      reference_override = false;
     bool                                      sky_clock_finished = false;
     bool                                      framed = false;
@@ -244,7 +244,7 @@ public:
         state->framed = previous.framed;
         state->output = previous.output;
         state->debug_light = previous.debug_light;
-        state->normal_filter = previous.normal_filter;
+        state->normal_comparison = previous.normal_comparison;
         state->reference_override = previous.reference_override;
         unsigned number = 1;
         for (auto const& view : views_) {
