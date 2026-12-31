@@ -20,6 +20,7 @@ using Status = ShadowSegmentStatus;
 using DirectX::XMFLOAT3;
 constexpr XMFLOAT3          receiver{.1F, .2F, -3};
 constexpr XMFLOAT3          emitter{.1F, .2F, 3};
+constexpr std::array        single_row{0U};
 constexpr ShadowPublication published{7, 42};
 
 TEST(RendererShadowSegment, AcceptedBlockerSurvivesEarlierUncertainty) {
@@ -35,8 +36,11 @@ TEST(RendererShadowSegment, AcceptedBlockerSurvivesEarlierUncertainty) {
                                 RayInstanceInput{blas, uncertain.transform, uncertain.id}};
     RayAcceleration  acceleration;
     acceleration.set_instances(placements);
-    std::array        sections{caster, uncertain};
-    ShadowSegmentView view{published, &acceleration, sections};
+    auto camera = test::section(3);
+    camera.readers = {.camera = true, .caster = false, .rays = false};
+    std::array        sections{camera, caster, uncertain};
+    std::array const  ray_rows{1U, 2U};
+    ShadowSegmentView view{published, &acceleration, sections, ray_rows};
     for (auto const& ends : {std::array{receiver, emitter}, std::array{emitter, receiver}}) {
         auto const hit = view.trace(ends[0], ends[1], published);
         ASSERT_EQ(hit.status, Status::Blocked);
@@ -50,7 +54,7 @@ TEST(RendererShadowSegment, AcceptedBlockerSurvivesEarlierUncertainty) {
     ASSERT_EQ(alpha.status, Status::Incomplete);
     EXPECT_EQ(alpha.entity, 2U);
     EXPECT_EQ(alpha.omission, ShadowOmission::AlphaCoverage);
-    auto& material = sections[1].material;
+    auto& material = sections[2].material;
     material.alpha_blend = false;
     material.alpha_cutoff = .5F;
     EXPECT_EQ(view.trace(receiver, {.1F, .2F, -.75F}).status, Status::Clear);
@@ -98,8 +102,8 @@ TEST(RendererShadowSegment, MixedPageNeedsAnExactBlocker) {
     RayInstanceInput const placement{build_ray_blas(mesh->vertices, mesh->indices), section.transform, section.id};
     RayAcceleration        acceleration;
     acceleration.set_instances(std::span(&placement, 1));
-    ShadowSegmentView          view{published, &acceleration, std::span(&section, 1)};
-    SourceProjectionView const projection{published, &acceleration, std::span(&section, 1)};
+    ShadowSegmentView          view{published, &acceleration, std::span(&section, 1), single_row};
+    SourceProjectionView const projection{published, &acceleration, std::span(&section, 1), single_row};
     auto                       key = section.surface_key();
     key.page = 3;
     EXPECT_EQ(projection.project(published, key, receiver, emitter).status, ProjectionStatus::Incomplete);
@@ -148,7 +152,7 @@ TEST(RendererShadowSegment, BoundsAndCoarseGeometry) {
     RayAcceleration  acceleration;
     RayInstanceInput placement{.blas = {}, .local_to_world = section.transform, .key = section.id};
     acceleration.set_instances(std::span(&placement, 1));
-    ShadowSegmentView view{published, &acceleration, std::span(&section, 1)};
+    ShadowSegmentView view{published, &acceleration, std::span(&section, 1), single_row};
     auto const        missing = view.trace(receiver, emitter);
     ASSERT_EQ(missing.status, Status::Incomplete);
     EXPECT_EQ(missing.omission, ShadowOmission::MissingTriangles);

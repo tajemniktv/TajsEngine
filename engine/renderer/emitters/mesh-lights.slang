@@ -57,7 +57,7 @@ public float continuation_emission_weight(uint count, RayHit hit, float3 directi
     {
         const uint mid = (first + end) / 2;
         const MeshLight light = load_mesh_light(mid);
-        if (light.instance < hit.instance || (light.instance == hit.instance && light.source_triangle < hit.source_triangle))
+        if (light.instance < hit.surface_row || (light.instance == hit.surface_row && light.source_triangle < hit.source_triangle))
         {
             first = mid + 1;
         }
@@ -69,7 +69,7 @@ public float continuation_emission_weight(uint count, RayHit hit, float3 directi
     if (first < count)
     {
         const MeshLight light = load_mesh_light(first);
-        if (light.instance == hit.instance && light.source_triangle == hit.source_triangle)
+        if (light.instance == hit.surface_row && light.source_triangle == hit.source_triangle)
         {
             return power_weight(bsdf_pdf, mesh_light_pdf(first, light, hit.distance, direction));
         }
@@ -113,7 +113,7 @@ public float3 mesh_direct_lighting(uint count, float3 origin, RaySurfaceMaterial
     // integral for one-sided emitters and non-shadow-casting geometry.
     RayHit hit;
     if (!ray_nearest(origin, direction, 0.0, distance * 1.001, hit, true, coverage_seed, false, skip_null) ||
-            hit.instance != light.instance || hit.source_triangle != light.source_triangle)
+            hit.surface_row != light.instance || hit.source_triangle != light.source_triangle)
     {
         return 0.0;
     }

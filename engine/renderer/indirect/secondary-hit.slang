@@ -4,6 +4,7 @@ import frame.frame_data;
 import transport.ray_query;
 import transport.ray_surface;
 import materials.material_layers;
+import geometry.scene_instance;
 import materials.material_sampling;
 
 // Only alternative probe/reflection PSOs import this file. The same optional
@@ -40,9 +41,9 @@ public bool reduced_probe_hit(RayHit hit)
     {
         return false;
     }
-    const RayGpuMaterial base = ray_materials[hit.instance];
+    const GpuSurfaceMaterial base = scene_instances[hit.surface_row].material;
     const GpuMaterialLayers layers = base.layers;
-    const GpuAdvancedMaterial advanced = advanced_materials[hit.instance];
+    const GpuAdvancedMaterial advanced = advanced_materials[hit.surface_row];
     // Only the base detail normal is omitted. Smooth interpolated normals,
     // tint, emission, factors, coverage, sidedness and visibility are shared.
     // Height scale defaults to one. The bound height map enables bump shading.
@@ -68,8 +69,8 @@ public void record_probe_hit(uint sample, RayHit hit, RaySurfaceMaterial materia
 {
     const uint state = (hit.front_face ? 1u : 0u) | (reduced ? 2u : 0u) |
         (material.pbr.transmission > 0.0 ? 4u : 0u) | (material.pbr.coat > 0.0 ? 8u : 0u) |
-        (any(material.emission > 0.0) ? 16u : 0u) | (ray_materials[hit.instance].emission_cutoff.w > 0.0 ? 32u : 0u);
-    record_probe_sample(sample, uint4(hit.instance + 1u, hit.source_triangle, asuint(hit.distance), state));
+        (any(material.emission > 0.0) ? 16u : 0u) | (scene_instances[hit.surface_row].material.emission_cutoff.w > 0.0 ? 32u : 0u);
+    record_probe_sample(sample, uint4(hit.surface_row + 1u, hit.source_triangle, asuint(hit.distance), state));
 }
 
 public float3 secondary_direct(RayHit hit, RaySurfaceMaterial material, float3 view,
@@ -84,7 +85,7 @@ public float3 secondary_direct(RayHit hit, RaySurfaceMaterial material, float3 v
     // Hash only locates a candidate. The full key includes outgoing direction,
     // position, primitive and side, barycentrics, shadow policy and bias.
     // The host rejects a different publication or a skipped producer.
-    const uint4 a = uint4(asuint(hit.position), hit.instance);
+    const uint4 a = uint4(asuint(hit.position), hit.surface_row);
     const uint4 b = uint4(asuint(view), asuint(bias) | (shadows ? 0u : 0x80000000u));
     const uint4 c = uint4(asuint(hit.barycentrics), hit.source_triangle, hit.front_face ? 1u : 0u);
     const uint hash = coverage_hash(a.x ^ coverage_hash(a.y) ^ coverage_hash(a.z + a.w) ^ c.z);

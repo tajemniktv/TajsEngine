@@ -108,7 +108,7 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
                                               scene::RayBuildMethod              method = scene::RayBuildSettings{}.build);
 
 struct RayInstanceInput {
-    // Empty BLAS reserves a source/material row for raster-only pages or point/line geometry.
+    // A ray participant without triangles (e.g. a line) has no BLAS and cannot certify coverage.
     std::shared_ptr<RayBlas const> blas;
     DirectX::XMFLOAT4X4            local_to_world{};
     std::uint64_t                  key = 0; // Optional stable entity identity for detecting order changes.

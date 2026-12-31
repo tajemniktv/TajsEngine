@@ -41,7 +41,7 @@ struct ShadowReceiverSample {
     DirectX::XMFLOAT3     origin_m{};
     float                 maximum_m = 0;
     DirectX::XMFLOAT3     direction{};
-    unsigned              caster_row = 0;
+    unsigned              caster_ray_slot = 0;
     DirectX::XMFLOAT4     comparison{};
     DirectX::XMFLOAT3     bias_m{}, geometric{}, smooth_normal{};
 };

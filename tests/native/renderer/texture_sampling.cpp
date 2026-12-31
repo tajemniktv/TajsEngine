@@ -8,6 +8,8 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/renderer/materials/material_textures.h"
+#include "engine/renderer/materials/material_mips.h"
+#include "engine/graphics/diagnostics/adapter_identity.h"
 #include "engine/renderer/materials/texture_product_upload.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/texture_product.h"
@@ -261,7 +263,14 @@ std::vector<std::uint8_t> sample_texture(graphics::Device& device, std::filesyst
                                          .MaxLOD = D3D12_FLOAT32_MAX};
         device.native().CreateSampler(&sampler, samplers.cpu(index));
     }
-    auto bindings = device.upload(std::as_bytes(std::span(data.bindings)));
+    auto records = data.bindings;
+    for (auto& binding : std::span(records).subspan(1)) {
+        if (!binding.product_extent) {
+            auto const& level = requests[binding.texture == alternate_slot ? 1U : 0U].mips.front();
+            binding.set_product_extent(level.width, level.height);
+        }
+    }
+    auto bindings = device.upload(std::as_bytes(std::span(records)));
     auto probes = device.upload(std::as_bytes(std::span(data.probes)));
     // Both descriptor bases are zero. All other Frame constants are irrelevant
     // to the shared texture sampler; extra storage accommodates appended fields.
@@ -336,7 +345,165 @@ void verify(graphics::Device& device, std::filesystem::path const& assets, Fixtu
     std::cout << label << " texture sampling: " << data.probes.size() << " transformed-UV/wrap/min/mag/mip cases, maximum linear error "
               << maximum_error << '\n';
 }
+
+constexpr unsigned   product_width = 129, product_height = 32, product_levels = 8;
+constexpr std::array gradients{.022F, .04F, .05F, .008F};
+
+constexpr std::uint8_t mip_code(unsigned i) { return static_cast<std::uint8_t>(32 + 28 * i); }
+
+// Distinct linear UNORM8 colors at every product level. A suffix has its
+// own allocation with resource mip zero at the first included product mip.
+assets::TextureProduct mip_chart(unsigned base) {
+    assets::TextureProduct chart;
+    for (unsigned i = base; i < product_levels; ++i) {
+        auto const w = product_width >> i, h = std::max(1U, product_height >> i);
+        chart.mips.push_back({w, h, 4 * w, h, chart.bytes.size()});
+        for (unsigned pixel = 0; pixel < w * h; ++pixel)
+            chart.bytes.insert(chart.bytes.end(), {0, mip_code(i), 0, 255});
+    }
+    return chart;
+}
+
+unsigned nearest_product(float dx, unsigned base) {
+    auto const lambda = std::log2(129.0 * std::abs(double(dx)));
+    return static_cast<unsigned>(std::floor(std::clamp(lambda, double(base), 7.) + .5));
+}
+
+bool matches_mip(long code, float dx, unsigned base) { return code == mip_code(nearest_product(dx, base)); }
+
+void check_mip(float green, float dx, unsigned base) {
+    ASSERT_TRUE(std::isfinite(green));
+    auto const code = std::lround(255. * green);
+    auto const level = (code - 32) / 28;
+    std::cout << std::format("dx={} base={} actual={} product={} view={} expected={}\n", dx, base, code, level,
+                             level - static_cast<long>(base), mip_code(nearest_product(dx, base)));
+    EXPECT_TRUE(matches_mip(code, dx, base)) << "dx=" << dx << " base=" << base << " code=" << code;
+}
 } // namespace
+
+TEST(RendererTextureSamplingGpu, OddWidthProductMipSelection) {
+    graphics::Device device(test::validation());
+    ASSERT_TRUE(device.capabilities().direct_heap_indexing);
+    auto const info = graphics::adapter_identity(device.native().GetAdapterLuid());
+    std::cout << std::format("device={} driver={}\n", info.at("device"), info.at("driver"));
+    Fixture data;
+    data.bindings.push_back({.filtering = 7U});
+    data.bindings.back().set_product_extent(product_width, product_height);
+    for (auto dx : gradients)
+        data.probes.push_back({1, 0, {.375F, .625F}, {dx, 0}, {}});
+    // Keep an unrelated 1x1 cyan texture in the same dispatch.
+    data.bindings.push_back({.texture = alternate_slot, .filtering = 7U});
+    data.probes.push_back({2, 0, {.375F, .625F}, {.022F, 0}, {}});
+    EXPECT_FALSE(matches_mip(60, .022F, 1)); // View-relative result.
+    EXPECT_FALSE(matches_mip(88, .05F, 1));  // Stuck at product level 2.
+    for (unsigned base : {0U, 1U}) {
+        auto const chart = mip_chart(base);
+        for (auto dx : gradients)
+            std::cout << std::format("before width={} height={} count={} base={} nearest dx={} dy=0 expected={}\n",
+                                     chart.mips.front().width, chart.mips.front().height, chart.mips.size(), base, dx,
+                                     mip_code(nearest_product(dx, base)));
+        auto const result =
+            sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(chart, L"Odd width mip chart"));
+        for (unsigned i = 0; i < gradients.size(); ++i) {
+            auto const value = test::read_pixel<std::array<float, 4>>(result, i);
+            check_mip(value[1], gradients[i], base);
+        }
+        auto const cyan = test::read_pixel<std::array<float, 4>>(result, gradients.size());
+        EXPECT_EQ(cyan, (std::array{0.F, 1.F, 1.F, 0.F}));
+    }
+}
+
+TEST(RendererTextureSamplingGpu, OddWidthMipEvictionAndPromotion) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    auto             resources = std::make_shared<RenderResources>(device);
+    auto             world = test::world();
+    auto&            box = world.sections.emplace_back(test::section(1));
+    auto             mesh = std::make_shared<assets::MeshAsset>(*box.mesh);
+    // The front face spans 32 pixels at this orthographic scale. Only U varies.
+    for (auto& vertex : mesh->vertices)
+        vertex.uv = {.5F + vertex.position.x * 32.F * gradients.front(), .5F};
+    box.mesh = mesh;
+    world.bounds = box.bounds = test::bounds(box);
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 2.F;
+    box.material.roughness = 1.F;
+    auto& binding = box.material.metallic_roughness_texture;
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    // Supply authored per-level colors at the cooked-product boundary.
+    // Preparation, demand, transfers, descriptors and drawing are the real view's.
+    auto stream = std::make_shared<MaterialMipStream>();
+    stream->product = mip_chart(0);
+    binding.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(
+        {product_width, product_height,
+         std::vector<std::uint8_t>(stream->product.bytes.begin(), stream->product.bytes.begin() + stream->product.mips[1].offset)})});
+    RenderTextureKey const key{binding.image.get(), assets::TextureColorSpace::Linear, assets::TextureCompression::None, true};
+    auto const             tail = mip_chart(1);
+    auto const             upload = texture_product_upload(tail, L"Odd width resident suffix");
+    stream->coarse = std::make_shared<RenderTexture const>(
+        RenderTexture{binding.image, key, graphics::upload_sampled_textures(device, {&upload, 1}).front(), tail.bytes.size()});
+    stream->resident = stream->coarse;
+    resources->remember_stream(key, stream);
+    Renderer view(device, test::shader_assets(), resources);
+    view.resize(64, 64);
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
+    frame.material_mip_upload_kib = 64;
+    auto const initial = view.set_interactive_world(world, frame);
+    std::cout << std::format("setup suffix={} texture_uploads={} bindings={}\n", tail.bytes.size(), initial.texture_uploads,
+                             initial.material_bindings_generated);
+    ASSERT_EQ(initial.material_bindings_generated, 1U);
+    ASSERT_EQ(initial.texture_uploads, 0U);
+    auto const publication = view.geometry_publication();
+    auto const inspect = [&](std::string_view step, unsigned base, unsigned requested, unsigned pending) {
+        EXPECT_EQ(view.geometry_publication(), publication);
+        auto const& m = view.material_mips();
+        auto const  textures = view.footprints().textures;
+        ASSERT_EQ(textures.size(), 1U);
+        auto const& t = textures.front();
+        ASSERT_TRUE(t.stream);
+        auto const completed = view.latest_completed_frame();
+        std::cout << std::format("{} slot={} width={} height={} resource_base={} levels={} requested={} merged={} admitted={} resident={} "
+                                 "shared={} pinned={} pending={} uploaded={} copied={} reused={} last_frame={} submission={}\n",
+                                 step, t.slot, t.width, t.height, t.first_mip, t.levels, m.requested_mip, m.merged_mip, m.admitted_mip,
+                                 m.resident_mip, m.shared, m.pinned, m.pending, m.uploaded_bytes, m.copied_bytes, m.reused_bytes,
+                                 completed ? completed->frame_id : 0, device.last_submission());
+        EXPECT_EQ(m.shared + m.pinned, 0U);
+        EXPECT_EQ(m.streamed, 1U);
+        EXPECT_EQ(m.requested_mip, requested);
+        EXPECT_EQ(m.merged_mip, requested);
+        EXPECT_EQ(m.admitted_mip, requested);
+        EXPECT_EQ(t.stream->resident, base);
+        EXPECT_EQ(t.pin, MaterialMipPin::None);
+        EXPECT_EQ(t.height >> t.first_mip, product_height >> base);
+        EXPECT_EQ(t.levels, product_levels - base);
+        EXPECT_EQ(t.width >> t.first_mip, product_width >> base);
+        EXPECT_EQ(m.pending, pending);
+    };
+    auto const read = [&](std::string_view step, unsigned base, unsigned pending) {
+        std::cout << std::format("before {} dx=.022 dy=0 base={} expected={}\n", step, base, mip_code(nearest_product(.022F, base)));
+        view.draw(camera, frame);
+        ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+        ASSERT_NO_FATAL_FAILURE(inspect(step, base, 0, pending));
+        ASSERT_EQ(view.capture_source_hits().at(32 * 64 + 32).entity, box.id);
+        auto const image = view.capture_linear(Output::Normals);
+        check_mip(image.pixels.at(4 * (32 * 64 + 32) + 3), .022F, base);
+    };
+    view.prepare(camera, frame);
+    ASSERT_NO_FATAL_FAILURE(inspect("warm", 1, 0, 1));
+    device.wait_idle();
+    ASSERT_NO_FATAL_FAILURE(read("full", 0, 0));
+    auto away = camera;
+    away.position.x = 10;
+    view.prepare(away, frame);
+    ASSERT_NO_FATAL_FAILURE(inspect("evict", 1, 1, 0));
+    ASSERT_NO_FATAL_FAILURE(read("suffix", 1, 1));
+    ASSERT_NO_FATAL_FAILURE(read("restored", 0, 0));
+    auto const& traffic = view.material_mips();
+    EXPECT_EQ(traffic.uploaded_bytes, 2U * product_width * product_height * 4U);
+    EXPECT_EQ(traffic.copied_bytes + traffic.reused_bytes, 2U * tail.bytes.size());
+}
 
 TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
     graphics::Device device(tajs::test::validation());

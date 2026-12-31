@@ -11,6 +11,7 @@ struct GpuTextureBinding
     uint filtering;
     float3 uv_row0;
     float3 uv_row1;
+    uint product_extent;
 };
 
 StructuredBuffer<GpuTextureBinding> material_bindings : register(t144);
@@ -92,12 +93,17 @@ float4 material_sample_filtered_impl(GpuTextureBinding parameters, float2 uv, fl
     Texture2D<float4> texture = material_texture_resource(parameters);
     uint width, height, levels;
     texture.GetDimensions(0u, width, height, levels);
-    const float2 size = float2(width, height);
+    const uint2 product = uint2(parameters.product_extent & 0xffffu, parameters.product_extent >> 16u);
+    // Each mip halves the longest axis with integer truncation. Its highest
+    // set bit therefore drops by exactly one, even for odd extents.
+    const uint base = firstbithigh(max(product.x, product.y)) - firstbithigh(max(width, height));
+    const float2 size = float2(product);
     const float footprint_squared = max(dot(dx * size, dx * size), dot(dy * size, dy * size));
     const float lod = 0.5 * log2(max(footprint_squared, 1.0e-20));
     // SampleGrad may approximate oblique footprint lengths. Use the same
     // isotropic LOD for default trilinear filtering and authored filters.
-    const float level = clamp(lod, 0.0, float(max(levels, 1u) - 1u));
+    const float product_level = clamp(lod, float(base), float(base + max(levels, 1u) - 1u));
+    const float level = product_level - float(base);
     if (parameters.filtering == 0u)
     {
         return texture.SampleLevel(material_sampler_resource(parameters), uv, level);
@@ -118,7 +124,7 @@ float4 material_sample_filtered_impl(GpuTextureBinding parameters, float2 uv, fl
     }
     if (mip_filter == 1u)
     {
-        return material_sample_level(parameters, uv, uint(floor(level + 0.5)), nearest_min);
+        return material_sample_level(parameters, uv, uint(floor(product_level + 0.5)) - base, nearest_min);
     }
     if (!nearest_min)
     {
@@ -137,7 +143,7 @@ float4 material_sample_filtered_impl(GpuTextureBinding parameters, float2 uv, fl
 // wrapper preserves convenient callers without a vector function-call ABI.
 // Derivatives are evaluated by the caller, outside this callable helper.
 [noinline]
-void material_sample_filtered_shared(uint texture_index, uint sampler_index, uint filtering,
+void material_sample_filtered_shared(uint texture_index, uint sampler_index, uint filtering, uint product_extent,
         float u, float v, float dx_u, float dx_v, float dy_u, float dy_v,
         out float r, out float g, out float b, out float a)
 {
@@ -145,6 +151,7 @@ void material_sample_filtered_shared(uint texture_index, uint sampler_index, uin
     parameters.texture = texture_index;
     parameters.sampler = sampler_index;
     parameters.filtering = filtering;
+    parameters.product_extent = product_extent;
     const float4 result = material_sample_filtered_impl(parameters, float2(u, v), float2(dx_u, dx_v), float2(dy_u, dy_v));
     r = result.r;
     g = result.g;
@@ -155,7 +162,7 @@ void material_sample_filtered_shared(uint texture_index, uint sampler_index, uin
 float4 material_sample_filtered(GpuTextureBinding parameters, float2 uv, float2 dx, float2 dy)
 {
     float r, g, b, a;
-    material_sample_filtered_shared(parameters.texture, parameters.sampler, parameters.filtering,
+    material_sample_filtered_shared(parameters.texture, parameters.sampler, parameters.filtering, parameters.product_extent,
             uv.x, uv.y, dx.x, dx.y, dy.x, dy.y, r, g, b, a);
     return float4(r, g, b, a);
 }

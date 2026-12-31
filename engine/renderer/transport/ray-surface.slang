@@ -4,6 +4,7 @@ import frame.frame_data;
 import emitters.direct_sampling;
 import materials.material_sampling;
 import materials.material_layers;
+import geometry.scene_instance;
 import materials.bump_map;
 import materials.pbr;
 import transport.ray_query;
@@ -40,7 +41,7 @@ float3 ray_surface_vertex_normal(uint packed, float3x3 world_to_local)
 public float3 ray_surface_source_normal(RayHit hit)
 {
     const RayGeometryTriangle triangle = ray_triangle(hit);
-    const float3x3 world_to_local =(float3x3) ray_instances[hit.instance].world_to_local;
+    const float3x3 world_to_local =(float3x3) ray_instances[hit.ray_slot].world_to_local;
     const float3 a = ray_surface_vertex_normal(triangle.normal_a, world_to_local);
     const float3 b = ray_surface_vertex_normal(triangle.normal_b, world_to_local);
     const float3 c = ray_surface_vertex_normal(triangle.normal_c, world_to_local);
@@ -55,7 +56,7 @@ float3 ray_surface_normal(RayHit hit, float3 geometric)
 
 public bool ray_surface_transform(RayHit hit, out float3x3 local_to_world)
 {
-    const float3x3 world_to_local =(float3x3) ray_instances[hit.instance].world_to_local;
+    const float3x3 world_to_local =(float3x3) ray_instances[hit.ray_slot].world_to_local;
     const float3 cofactor_x = cross(world_to_local[1], world_to_local[2]);
     const float3 cofactor_y = cross(world_to_local[2], world_to_local[0]);
     const float3 cofactor_z = cross(world_to_local[0], world_to_local[1]);
@@ -77,7 +78,7 @@ float3 ray_surface_bump(RayHit hit, float3 normal, GpuAdvancedMaterial advanced)
     float3x3 local_to_world;
     if (!ray_surface_transform(hit, local_to_world)) { return normal; }
     const RayGeometryTriangle triangle = ray_triangle(hit);
-    const float3x3 world_to_local = (float3x3) ray_instances[hit.instance].world_to_local;
+    const float3x3 world_to_local = (float3x3) ray_instances[hit.ray_slot].world_to_local;
     const float3 a = ray_surface_vertex_normal(triangle.normal_a, world_to_local);
     const float3 b = ray_surface_vertex_normal(triangle.normal_b, world_to_local);
     const float3 c = ray_surface_vertex_normal(triangle.normal_c, world_to_local);
@@ -101,7 +102,7 @@ public float4 ray_surface_source_tangent(RayHit hit, RayGeometryTriangle triangl
     const float4 b = ray_unpack_tangent(triangle.tangent_b);
     const float4 c = ray_unpack_tangent(triangle.tangent_c);
     const float4 tangent = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
-    return float4(mul(tangent.xyz, local_to_world), tangent.w * float(ray_instances[hit.instance].orientation_sign));
+    return float4(mul(tangent.xyz, local_to_world), tangent.w * float(ray_instances[hit.ray_slot].orientation_sign));
 }
 
 float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_supplied_tangent)
@@ -109,7 +110,7 @@ float4 ray_surface_frame(RayHit hit, float3 normal, uint binding, bool use_suppl
     const RayGeometryTriangle triangle = ray_triangle(hit);
     float3x3 local_to_world;
     if (!ray_surface_transform(hit, local_to_world)) { return float4(pbr_reference_tangent(normal), 1.0); }
-    if (use_supplied_tangent && material_accepts_tangent(binding, ray_materials[hit.instance].layers))
+    if (use_supplied_tangent && material_accepts_tangent(binding, scene_instances[hit.surface_row].material.layers))
     {
         const float4 tangent = ray_surface_source_tangent(hit, triangle, local_to_world);
         if (tangent.w != 0.0)
@@ -135,17 +136,17 @@ float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale, boo
 
 public float3 ray_base_emission(RayHit hit)
 {
-    const RayGpuMaterial source = ray_materials[hit.instance];
+    const GpuSurfaceMaterial source = scene_instances[hit.surface_row].material;
     return material_base_emission(source.emission_cutoff.rgb, source.emissive_sided.x, hit_coordinates(hit));
 }
 
 public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omit_detail_normal = false,
         bool include_emission = true)
 {
-    const RayGpuMaterial source = ray_materials[hit.instance];
+    const GpuSurfaceMaterial source = scene_instances[hit.surface_row].material;
     RaySurfaceMaterial material;
     const LayerCoordinates coordinates = hit_coordinates(hit);
-    const GpuAdvancedMaterial advanced = advanced_materials[hit.instance];
+    const GpuAdvancedMaterial advanced = advanced_materials[hit.surface_row];
     const SurfacePaint paint = sample_surface_paint(advanced, coordinates);
     const float3 color = material_color(paint, source.color_opacity.rgb * hit.vertex_color.rgb,
             hit.vertex_color.rgb, source.textures.x, coordinates);
@@ -173,7 +174,7 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omi
             source.layers.coat.w, false), material.geometric_normal, view);
     const uint tangent_binding = material_uses_hair(source.layers) ? 0u : source.textures.z;
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,
-            coordinates, hit.instance, ray_surface_frame(hit, normal, tangent_binding, true));
+            coordinates, hit.surface_row, ray_surface_frame(hit, normal, tangent_binding, true));
     material.ao = material_occlusion(source.material_factors.w, source.textures.w, coordinates);
     material.emission = pbr_emission(material.pbr, include_emission ? ray_base_emission(hit) : float3(0.0), view);
     return material;

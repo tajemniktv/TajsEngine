@@ -745,7 +745,7 @@ Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::s
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Buffer = {.FirstElement = 0U, .NumElements = 1U, .StructureByteStride = 0U, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
     device.CreateShaderResourceView(nullptr, &null_geometry, srvs_.cpu(visibility_geometry_srv));
-    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(visibility_instances_srv));
+    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(scene_instances_srv));
     auto null_primary = unused;
     null_primary.Format = DXGI_FORMAT_R32G32_UINT;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_material_srv));

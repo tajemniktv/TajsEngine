@@ -3,6 +3,7 @@ module path_medium;
 import frame.frame_data;
 import materials.pbr;
 import materials.material_layers;
+import geometry.scene_instance;
 import materials.material_sampling;
 import transport.path_dielectric;
 import transport.path_volume;
@@ -122,12 +123,12 @@ public void path_set_current_medium(inout PathMedium media[path_medium_capacity]
 // the medium, so do not sample its paint, normal maps or surface lobes.
 public RaySurfaceMaterial path_hit_material(RayHit hit, float3 view, bool emission = true)
 {
-    const GpuMaterialLayers layers = ray_materials[hit.instance].layers;
+    const GpuMaterialLayers layers = scene_instances[hit.surface_row].material.layers;
     [branch] if (material_is_null_interface(layers))
     {
         RaySurfaceMaterial result = {};
         result.geometric_normal = hit.geometric_normal;
-        evaluate_medium_interface(result.pbr, layers, advanced_materials[hit.instance]);
+        evaluate_medium_interface(result.pbr, layers, advanced_materials[hit.surface_row]);
         return result;
     }
     return ray_surface_material(hit, view, false, emission);
@@ -175,7 +176,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
                 hit, true, coverage_seed, false, !participating_media_enabled(), true, float2(0.0, unbounded_light_distance), !shadows);
         // Traversal discards these non-boundaries if they do not cast shadows.
         // A covered opaque caster makes the connection zero even in a medium.
-        if (found && !ray_material_has_connection_boundary(ray_materials[hit.instance].layers))
+        if (found && !ray_material_has_connection_boundary(scene_instances[hit.surface_row].material.layers))
         {
             return 0.0;
         }
@@ -195,7 +196,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
         const PbrSurface material = source.pbr;
         const bool closed = path_implicit_boundary(material);
         const bool exiting = closed && !hit.front_face;
-        if (exiting && (count == 0u || stack[count - 1u].instance != hit.instance))
+        if (exiting && (count == 0u || stack[count - 1u].instance != hit.surface_row))
         {
             return 0.0;
         }
@@ -207,7 +208,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
                 current.ior == destination_ior;
         if (material.null_interface)
         {
-            path_set_current_medium(stack, count, background, path_boundary_medium(material, hit.instance, hit.front_face, current));
+            path_set_current_medium(stack, count, background, path_boundary_medium(material, hit.surface_row, hit.front_face, current));
         }
         else if (!material.unlit && transmission > 0.0 && straight_interface && material.iridescence == 0.0)
         {
@@ -229,7 +230,7 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
                 }
                 else if (count < path_medium_capacity)
                 {
-                    stack[count] = path_material_medium(material, hit.instance, destination_ior);
+                    stack[count] = path_material_medium(material, hit.surface_row, destination_ior);
                     stack[count++].entered_optically = true;
                 }
                 else
@@ -238,9 +239,9 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
                 }
             }
             path_set_current_medium(stack, count, background,
-                    path_boundary_medium(material, hit.instance, hit.front_face, path_current_medium(stack, count, background)));
+                    path_boundary_medium(material, hit.surface_row, hit.front_face, path_current_medium(stack, count, background)));
         }
-        else if (closed || (shadows && ray_instances[hit.instance].casts_shadows != 0u))
+        else if (closed || (shadows && ray_instances[hit.ray_slot].casts_shadows != 0u))
         {
             return 0.0;
         }

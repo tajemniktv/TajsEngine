@@ -6,29 +6,9 @@ import frame.raster_surface;
 import frame.surface_history;
 import materials.surface_eval;
 import materials.material_layers;
-
-// The native 304-byte instance stream is also the source for indexed raster
-// draws. Decode its unchanged source rows, never a compacted instance index.
-struct VisibilityInstance
-{
-    float3 axis_x;
-    float3 axis_y;
-    float3 axis_z;
-    float3 normal_x;
-    float3 normal_y;
-    float3 normal_z;
-    float3 origin;
-    uint source_row_orientation;
-    float4 color_opacity;
-    float4 material_factors;
-    float4 emission_cutoff;
-    uint4 textures;
-    uint2 emissive_sided;
-    GpuMaterialLayers layers;
-};
+import geometry.scene_instance;
 
 ByteAddressBuffer visibility_geometry : register(t133);
-StructuredBuffer<VisibilityInstance> visibility_instances : register(t134);
 Texture2D<uint2> visibility_identity : register(t135);
 StructuredBuffer<SurfaceInstance> visibility_history : register(t138);
 Texture2D<float> visibility_depth : register(t142);
@@ -48,7 +28,7 @@ public uint2 visibility_entity(float4 pixel)
     return visibility_history[visibility_triangle(pixel).x].entity_id;
 }
 
-Vertex visibility_vertex(ByteAddressBuffer stream, uint4 geometry, uint index, VisibilityInstance instance)
+Vertex visibility_vertex(ByteAddressBuffer stream, uint4 geometry, uint index, GpuSceneInstance instance)
 {
     const uint address = geometry.x + index * geometry.w;
     const uint tail = geometry.w == 48u ? geometry.y - 24u : address + 48u;
@@ -67,20 +47,20 @@ Vertex visibility_vertex(ByteAddressBuffer stream, uint4 geometry, uint index, V
     result.normal_z = instance.normal_z;
     result.origin = instance.origin;
     result.source_row_orientation = instance.source_row_orientation;
-    result.color_opacity = instance.color_opacity;
-    result.material_factors = instance.material_factors;
-    result.emission_cutoff = instance.emission_cutoff;
-    result.textures = instance.textures;
-    result.emissive_sided = instance.emissive_sided;
-    result.dielectric = instance.layers.dielectric;
-    result.coat = instance.layers.coat;
-    result.sheen = instance.layers.sheen;
-    result.transmission = instance.layers.transmission;
-    result.attenuation = instance.layers.attenuation;
-    result.diffuse_transmission = instance.layers.diffuse_transmission;
-    result.maps0 = instance.layers.maps0;
-    result.maps1 = instance.layers.maps1;
-    result.maps2 = instance.layers.maps2;
+    result.color_opacity = instance.material.color_opacity;
+    result.material_factors = instance.material.material_factors;
+    result.emission_cutoff = instance.material.emission_cutoff;
+    result.textures = instance.material.textures;
+    result.emissive_sided = instance.material.emissive_sided;
+    result.dielectric = instance.material.layers.dielectric;
+    result.coat = instance.material.layers.coat;
+    result.sheen = instance.material.layers.sheen;
+    result.transmission = instance.material.layers.transmission;
+    result.attenuation = instance.material.layers.attenuation;
+    result.diffuse_transmission = instance.material.layers.diffuse_transmission;
+    result.maps0 = instance.material.layers.maps0;
+    result.maps1 = instance.material.layers.maps1;
+    result.maps2 = instance.material.layers.maps2;
     return result;
 }
 
@@ -161,7 +141,7 @@ public bool reconstruct_visibility(float4 pixel, out RasterSurface input,
     const uint row = identity.x - 1u;
     const uint primitive = identity.y & 0x7fffffffu;
     const SurfaceInstance history = visibility_history[row];
-    const VisibilityInstance instance = visibility_instances[row];
+    const GpuSceneInstance instance = scene_instances[row];
     const uint4 geometry = visibility_geometry.Load4(history.geometry_offset);
     if (primitive >= geometry.z)
     {

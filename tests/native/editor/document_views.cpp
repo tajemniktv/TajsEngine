@@ -1,4 +1,10 @@
 #include "tests/support/environment.h"
+#include "tests/support/gpu_gate.h"
+#include "tests/support/primary_cases.h"
+#include "engine/graphics/diagnostics/adapter_identity.h"
+#include "editor/asset_import.h"
+#include "editor/content_browser.h"
+#include "editor/editor_project.h"
 #include "tests/support/graphics.h"
 #include "tests/support/required_allocation_fault.h"
 #include "engine/assets/engine_content.h"
@@ -388,6 +394,303 @@ TEST(EditorViewportGpu, PlayKeepsItsPaintUntilEditCanFundTheLatestRevision) {
     EXPECT_EQ(memory().allocated_bytes, cold.allocated_bytes);
     EXPECT_EQ(memory().pending_retirement_bytes, 0U);
     device.set_streaming_allocation_limit(cold.limit_bytes);
+}
+
+namespace {
+using namespace tajs;
+
+// Keep the replacement source on disk through reopen. Re-reading that file
+// instead of the saved project bulk would bring back green after Undo.
+void reviewed_swatch(editor::EditorProject& project, std::filesystem::path const& source, assets::AssetId& texture) {
+    auto&                     session = project.session();
+    bool const                replacement = static_cast<bool>(texture);
+    std::vector<std::uint8_t> pixels(512 * 512 * 4);
+    for (unsigned i = 0; i < pixels.size(); i += 4) {
+        pixels[i + (replacement ? 1 : 0)] = pixels[i + 3] = 255;
+    }
+    auto const png = platform::encode_texture_png({512, 512, std::move(pixels)});
+    ASSERT_TRUE(std::ofstream(source, std::ios::binary).write(reinterpret_cast<char const*>(png.data()), png.size()));
+
+    editor::AssetImport reader;
+    auto const          generation = project.generation();
+    ASSERT_TRUE(reader.begin(session, generation, {.source = source, .existing = texture}));
+    while (!reader.ready()) {
+        std::this_thread::yield();
+    }
+    std::atomic_size_t progress{};
+    auto               stage = session.stage_import();
+    auto               review = editor::write_import(stage, generation, reader, {}, nullptr, false, progress);
+    ASSERT_TRUE(review.needs_choice && review.draft && review.draft->proposal);
+    auto draft = std::make_shared<editor::ImportDraft>(std::move(*review.draft));
+    ASSERT_FALSE(draft->proposal->review.blocked()) << draft->proposal->review.summary;
+    ASSERT_EQ(draft->refreshing, replacement);
+    draft->approved = true;
+    auto const accepted = editor::write_import(stage, generation, reader, {}, draft, false, progress);
+    ASSERT_TRUE(accepted.selected);
+    if (!replacement) {
+        texture = accepted.selected;
+    }
+    ASSERT_EQ(accepted.selected, texture);
+    session.accept_import(std::move(stage));
+    // The editor queues the reviewed group's targeted save. The dirty
+    // material is a reader of the image and must stay outside that group.
+    ASSERT_EQ(accepted.save, (std::vector{scene::DocumentKey{scene::DocumentKind::Asset, texture}}));
+    auto saved = project.begin_save(session.freeze_save(), accepted.save).get();
+    session.accept_save(std::move(*saved.snapshot), saved.receipt);
+    EXPECT_FALSE(session.dirty({scene::DocumentKind::Asset, texture}));
+}
+
+void check_reimport(graphics::Device& device, bool delayed) {
+    SCOPED_TRACE(delayed ? "held" : "control");
+    test::TestDirectory   temp;
+    auto const            root = std::filesystem::absolute(temp.path());
+    auto const            path = root / "Paint.tproject";
+    auto const            source = root / "Paint.png";
+    auto const            box = assets::engine_primitive_id(assets::PrimitiveKind::Box);
+    auto const&           mesh = *assets::engine_asset(box)->get<assets::StaticMeshAsset>();
+    auto const            slot = mesh.slots.at(mesh.primitives.front().slot).identifier();
+    scene::SceneDocument  draft;
+    auto const            entity = scene::place_mesh(draft, box, "Box", {0, 0, 3});
+    assets::AssetDatabase initial;
+    assets::MaterialAsset other;
+    other.surface.roughness = .375F;
+    auto const sentinel = initial.create("Sentinel", other);
+    auto const level = initial.create("Main", assets::SceneAsset{draft});
+    scene::create_native_project(path, "Paint", initial, level);
+    assets::AssetId texture{}, material{};
+    auto const      inspect = [&](scene::ProjectAuthoringSession const& session, std::string_view step, bool green) {
+        SCOPED_TRACE(std::string(step));
+        auto const* scene = session.find_scene(level);
+        ASSERT_TRUE(scene && scene->document);
+        auto const* geometry = scene::geometry_component(*scene->document, entity);
+        ASSERT_TRUE(geometry && geometry->materials.size() == 1U);
+        EXPECT_FALSE(session.dirty({scene::DocumentKind::Asset, sentinel}));
+        EXPECT_EQ(geometry->materials.front().slot, slot);
+        EXPECT_EQ(geometry->materials.front().material, material);
+        auto const& db = *session.database();
+        auto const* paint = db.find(material);
+        auto const* image = db.find(texture);
+        auto const* untouched = db.find(sentinel);
+        ASSERT_TRUE(paint && image && untouched);
+        auto const* surface = paint->get<assets::MaterialAsset>();
+        auto const* tex = image->get<assets::Texture2DAsset>();
+        auto const* marker = untouched->get<assets::MaterialAsset>();
+        ASSERT_TRUE(surface && surface->surface.unlit && tex && tex->image && marker);
+        EXPECT_EQ(surface->textures[0], assets::AssetTextureBinding{texture});
+        EXPECT_EQ(surface->surface.base_color.x, .25F);
+        EXPECT_EQ(surface->surface.base_color.y, .5F);
+        EXPECT_EQ(surface->surface.base_color.z, 1.F);
+        EXPECT_EQ(untouched->name, "Sentinel");
+        EXPECT_EQ(marker->surface.roughness, .375F);
+        auto const decoded = platform::decode_texture_image(tex->image->bytes());
+        ASSERT_EQ(decoded.width, 512U);
+        ASSERT_EQ(decoded.height, 512U);
+        ASSERT_EQ(decoded.pixels.size(), 512U * 512 * 4);
+        for (std::size_t i = 0; i < decoded.pixels.size(); i += 4) {
+            if (decoded.pixels[i] != (green ? 0 : 255) || decoded.pixels[i + 1] != (green ? 255 : 0) || decoded.pixels[i + 2] ||
+                decoded.pixels[i + 3] != 255) {
+                FAIL() << "Wrong source pixel " << i / 4;
+            }
+        }
+        std::cout << std::format("{} image={} revisions(image,paint,sentinel)={},{},{} dirty={} actions={}\n", step, green ? 'B' : 'A',
+                                 image->revision, paint->revision, untouched->revision, session.dirty(), session.unsaved_actions());
+    };
+    {
+        editor::EditorProject project;
+        ASSERT_EQ(project.open(path).level, level);
+        auto& session = project.session();
+        ASSERT_NO_FATAL_FAILURE(reviewed_swatch(project, source, texture));
+        assets::MaterialAsset paint;
+        paint.surface.base_color = {1, 1, 1};
+        paint.surface.unlit = true;
+        paint.textures[0].texture = texture;
+        auto catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+        material = catalog->create("Paint", paint);
+        scene::set_material_slot(draft, entity, slot, material);
+        auto settings = session.settings();
+        settings.values.shadows_enabled = settings.values.ao_enabled = false;
+        settings.values.mip_streaming_enabled = true;
+        session.commit({.scene = level, .document = draft, .database = std::move(catalog), .settings = settings});
+        session.save_all();
+        ASSERT_FALSE(session.dirty());
+        std::cout << std::format("{} saved scene={} entity={} paint={} texture={} sentinel={}\n", delayed ? "held" : "control",
+                                 assets::asset_id_string(level), entity, assets::asset_id_string(material),
+                                 assets::asset_id_string(texture), assets::asset_id_string(sentinel));
+        paint.surface.base_color = {.25F, .5F, 1.F};
+        catalog = std::make_shared<assets::AssetDatabase>(*session.database());
+        catalog->replace(material, paint);
+        session.commit({.database = std::move(catalog), .label = "Tint"});
+        constexpr auto undo = scene::HistoryDirection::Undo;
+        auto const     tint = session.preview_restore(undo).action;
+        ASSERT_TRUE(session.dirty({scene::DocumentKind::Asset, material}));
+        ASSERT_NO_FATAL_FAILURE(inspect(session, "launch", false));
+
+        auto const                     resources = std::make_shared<renderer::RenderResources>(device);
+        auto const                     shaders = test::shader_assets();
+        auto const                     options = renderer::frame_options(settings.values);
+        editor::SceneViewport          edit, play;
+        editor::SceneDocumentViewState author, observer(author.document);
+        author.framed = observer.framed = true;
+        author.camera.projection_kind = scene::CameraProjection::Orthographic;
+        author.camera.orthographic_width_m = author.camera.orthographic_height_m = .125F;
+        observer.camera = author.camera;
+        auto const refresh = [&] {
+            edit.refresh(*session.find_scene(level)->document, *session.database(), author, options, shaders, resources);
+        };
+        refresh();
+        auto const* launch = session.find_scene(level);
+        play.refresh(*launch->document, *session.database(), observer, options, shaders, resources);
+        play.start_play(runtime::PlayPreview(level, launch->document, session.database(), renderer::render_extraction(settings.values),
+                                             runtime::SessionMode::PlayWithoutPlayer),
+                        observer.camera);
+        constexpr SIZE extent{65, 65};
+        play.poll_play(extent, 1.F);
+        play.play()->drain();
+        ASSERT_TRUE(play.poll_play(extent, 1.F));
+        auto const memory = [&] { return device.gpu_memory_snapshot().streaming; };
+        auto const sample = [&](editor::SceneViewport& view, std::string_view step, bool green) {
+            SCOPED_TRACE(std::string(step));
+            ASSERT_NO_FATAL_FAILURE(draw_view_once(device, extent, view, &view == &play ? observer : author));
+            auto&       gpu = *view.render_view()->renderer;
+            auto const& mips = gpu.material_mips();
+            ASSERT_TRUE(test::visibility_buffer.matches(gpu.frame_plan()));
+            ASSERT_EQ(gpu.frame_plan().primary.fallback, renderer::FrameFallback::None);
+            ASSERT_EQ(mips.streamed, 1U);
+            constexpr unsigned center = 65 * 65 / 2;
+            ASSERT_EQ(gpu.capture_surface_ids().pixels.at(center), entity);
+            auto const image = gpu.capture_linear();
+            ASSERT_GE(image.pixels.size(), 4U * center + 3);
+            auto const* rgb = image.pixels.data() + 4 * center;
+            auto const  rev = gpu.world_revision();
+            std::cout << std::format("{} frame={} world={}/{}/{} rgb={},{},{} mip={} pending={} upload={} streaming={} retiring={}\n", step,
+                                     view.render_view()->submission, rev.world, rev.generation, rev.revision, rgb[0], rgb[1], rgb[2],
+                                     mips.resident_mip, mips.pending, mips.uploaded_bytes, memory().allocated_bytes,
+                                     memory().pending_retirement_bytes);
+            // Solid endpoint texels times the unsaved linear tint. Allow one
+            // 8-bit step for intermediate surface storage and readback.
+            EXPECT_NEAR(rgb[0], green ? 0.F : .25F, .004F);
+            EXPECT_NEAR(rgb[1], green ? .5F : 0.F, .004F);
+            EXPECT_NEAR(rgb[2], 0.F, .004F);
+        };
+        ASSERT_NO_FATAL_FAILURE(sample(play, "Play launch", false));
+        ASSERT_NO_FATAL_FAILURE(sample(play, "Play detailed", false));
+        auto const& running = *play.render_view()->renderer;
+        auto const  live = running.world_revision();
+        ASSERT_EQ(running.material_mips().resident_mip, 0U);
+        ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit launch", false));
+        auto const baseline = memory().allocated_bytes;
+        ASSERT_NO_FATAL_FAILURE(reviewed_swatch(project, source, texture));
+        auto const import = session.preview_restore(undo);
+        ASSERT_NE(import.action, tint);
+        ASSERT_TRUE(session.dirty({scene::DocumentKind::Asset, material}));
+        std::cout << std::format("history tint={} import={} {}\n", tint, import.action, import.label);
+        ASSERT_NO_FATAL_FAILURE(inspect(session, "accepted", true));
+        auto distant = observer.camera;
+        distant.orthographic_width_m = distant.orthographic_height_m = 8.F;
+        edit.set_camera(author, distant);
+        refresh();
+        ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit coarse B", true));
+        auto& gpu = *edit.render_view()->renderer;
+        ASSERT_EQ(gpu.material_mips().resident_mip, 3U);
+        ASSERT_NO_FATAL_FAILURE(sample(play, "Play during B", false));
+        edit.set_camera(author, observer.camera);
+        auto const coarse = gpu.material_mips().uploaded_bytes;
+        auto const copies = device.upload_staging_stats();
+        auto const promotion = [&] {
+            auto const& mips = gpu.material_mips();
+            auto const  transfers = device.upload_staging_stats();
+            require(mips.pending == 1 && mips.uploaded_bytes > coarse && mips.requested_mip == 0 && memory().allocated_bytes > baseline,
+                    "B must own a submitted detail range while Play retains A.");
+            std::cout << std::format("detail bytes={} pending={} copied_tail={} reused_tail={} copies={} fallback={} streaming={}\n",
+                                     mips.uploaded_bytes - coarse, mips.pending_bytes, mips.copied_bytes, mips.reused_bytes,
+                                     transfers.copy_submissions - copies.copy_submissions, transfers.copy_fallbacks - copies.copy_fallbacks,
+                                     memory().allocated_bytes);
+        };
+        auto const restore = [&] {
+            auto const change = session.restore(undo);
+            ASSERT_EQ(change.documents, (std::vector{scene::DocumentKey{scene::DocumentKind::Asset, texture}}));
+            ASSERT_EQ(session.preview_restore(undo).action, tint);
+            ASSERT_EQ(session.preview_restore(scene::HistoryDirection::Redo).action, import.action);
+            ASSERT_TRUE(session.dirty({scene::DocumentKind::Asset, material}));
+            ASSERT_TRUE(session.dirty({scene::DocumentKind::Asset, texture}));
+            refresh();
+            ASSERT_NO_FATAL_FAILURE(inspect(session, "Undo", false));
+        };
+        if (delayed) {
+            device.wait_idle();
+            std::uint64_t upload = 0;
+            // Gate the direct queue fence that makes B usable, even when
+            // the copy engine has already finished transferring the prefix.
+            test::run_with_gpu_held(device, [&] {
+                auto work = edit.plan(device, extent, false);
+                require(work.render, "Edit must request detail.");
+                auto       request = edit.request(extent, work, edit.display_camera(author), {}, {});
+                auto const before = device.last_submission();
+                request.prepare(extent, work, {});
+                upload = device.last_submission();
+                promotion();
+                require(work.render && upload == before + 1 && !device.submission_complete(upload),
+                        "B needs a submitted and incomplete promotion.");
+                static_cast<void>(device.begin());
+                request.record(work);
+                device.submit(false);
+                request.target->submission = device.last_submission();
+                std::cout << std::format("held upload={} frame={}\n", upload, request.target->submission);
+                restore();
+                auto const next = edit.plan(device, extent, false);
+                require(!device.submission_complete(upload) && !next.render && next.waiting_for_submission,
+                        "Undo must finish while B is held and defer viewport replacement.");
+                std::cout << "Undo complete, promotion pending, viewport waiting, releasing gate\n";
+            });
+            ASSERT_FALSE(testing::Test::HasFatalFailure());
+            device.wait_idle();
+            ASSERT_TRUE(device.submission_complete(upload));
+            ASSERT_TRUE(device.submission_complete(edit.render_view()->submission));
+            edit.render_view()->renderer->collect_diagnostics();
+            std::cout << std::format("late completion={} streaming={}\n", upload, memory().allocated_bytes);
+        } else {
+            ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit promoting B", true));
+            promotion();
+            ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit detailed B", true));
+            ASSERT_EQ(gpu.material_mips().resident_mip, 0U);
+            ASSERT_NO_FATAL_FAILURE(sample(play, "Play alongside detailed B", false));
+            ASSERT_NO_FATAL_FAILURE(restore());
+        }
+        ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit first restored", false));
+        ASSERT_NO_FATAL_FAILURE(sample(play, "Play after Undo", false));
+        ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit settled", false));
+        auto const& settled = edit.render_view()->renderer->material_mips();
+        EXPECT_EQ(settled.resident_mip, 0U);
+        EXPECT_EQ(settled.pending, 0U);
+        EXPECT_EQ(running.world_revision(), live);
+        EXPECT_EQ(memory().allocated_bytes, baseline);
+        EXPECT_EQ(memory().pending_retirement_bytes, 0U);
+        play.stop_play();
+        ASSERT_NO_FATAL_FAILURE(sample(edit, "Edit after Stop", false));
+        play.refresh(*session.find_scene(level)->document, *session.database(), observer, options, shaders, resources);
+        ASSERT_NO_FATAL_FAILURE(sample(play, "Rejoined Edit", false));
+        ASSERT_NO_FATAL_FAILURE(inspect(session, "before Save", false));
+        ASSERT_EQ(session.preview_restore(undo).action, tint);
+        ASSERT_TRUE(session.dirty({scene::DocumentKind::Asset, material}));
+        auto saved = project.begin_save(session.freeze_save(), std::nullopt).get();
+        session.accept_save(std::move(*saved.snapshot), saved.receipt);
+        ASSERT_FALSE(session.dirty());
+    }
+    editor::EditorProject reopened;
+    ASSERT_EQ(reopened.open(path).level, level);
+    EXPECT_FALSE(reopened.session().dirty());
+    EXPECT_FALSE(reopened.session().can_undo());
+    ASSERT_NO_FATAL_FAILURE(inspect(reopened.session(), "reopened", false));
+}
+} // namespace
+
+TEST(EditorViewportGpu, ReviewedReimportUndoPreservesPlayAndSavedPaint) {
+    using namespace tajs;
+    graphics::Device device(test::validation(graphics::ValidationMode::Api));
+    auto const       info = graphics::adapter_identity(device.native().GetAdapterLuid());
+    std::cout << std::format("device={} driver={}\n", info.at("device"), info.at("driver"));
+    ASSERT_NO_FATAL_FAILURE(check_reimport(device, false));
+    ASSERT_NO_FATAL_FAILURE(check_reimport(device, true));
 }
 
 TEST(EditorViewportGpu, SteadyFramesOverlapButResizeAndPublicationWait) {

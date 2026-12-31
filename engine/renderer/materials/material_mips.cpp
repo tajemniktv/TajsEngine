@@ -291,7 +291,7 @@ void project_mip_demand(MaterialTextures::Publication const& publication, Materi
             ++stats.requests;
             auto const& view = publication.streams.at(footprint.slot);
             if (view.demand->requested) {
-                requests.push_back({&view, &publication.gpu_bindings.at(footprint.binding), footprint.scale, view.demand->requested});
+                requests.push_back({&view, &publication.bindings->records.at(footprint.binding), footprint.scale, view.demand->requested});
             }
         }
         if (requests.empty()) {

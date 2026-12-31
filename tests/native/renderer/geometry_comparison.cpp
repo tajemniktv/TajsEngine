@@ -3791,6 +3791,127 @@ scene::RenderWorldSnapshot relief_readers() {
     return world;
 }
 
+TEST(RendererGeometryComparisonGpu, CameraPackingPreservesRayInputs) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(65, 49);
+    auto world = relief_readers();
+    auto target = world.sections[0], blocker = world.sections[1];
+    target.casts_shadows = false;
+    blocker.material.double_sided = true;
+    test::set_translation(blocker, {10, 0, -5});
+    blocker.bounds = test::bounds(blocker);
+    world.lights.front().position = {20, 0, -10};
+    world.bounds = {{-18, -4, -6}, {30, 4, 1}};
+    target.material.base_color_texture.image = test::texel({235, 245, 255, 255});
+    blocker.material.base_color_texture.image = test::texel({255, 235, 245, 255});
+    auto left = target;
+    left.id = 3;
+    left.readers = {true, false, false};
+    left.material.roughness = .33F;
+    test::set_translation(left, {-8.6F, 0, -.5F});
+    left.bounds = test::bounds(left);
+    auto right = left;
+    right.id = 4;
+    right.material.base_color_texture = blocker.material.base_color_texture;
+    right.material.roughness = .66F;
+    test::set_translation(right, {8.6F, 0, -.5F});
+    right.bounds = test::bounds(right);
+    FrameOptions frame;
+    frame.technique = Technique::RayTraced;
+    frame.ray_build.asynchronous = false;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.ambient_occlusion = false;
+    frame.capture_guides = true;
+    frame.shadow_receiver = ShadowReceiverRequest{32, 24, 1};
+    constexpr unsigned triangle = 2 * (64 * 128 + 64);
+    auto const&        mesh = *blocker.mesh;
+    auto               z = [&](unsigned corner) { return mesh.vertices.at(mesh.indices.at(triangle * 3 + corner)).position.z; };
+    // At local (1/32,1/64), the cell weights are (1/2,1/4,1/4).
+    double const expected = 1. + .5 * z(0) + .25 * (z(1) + double(z(2)));
+    auto const   draw = [&](bool moved = false) {
+        view.draw(world.camera, frame);
+        ASSERT_TRUE(view.frame_plan().available());
+        ASSERT_EQ(view.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+        auto const              pub = view.geometry_publication();
+        DirectX::XMFLOAT3 const start{10.03125F, .015625F, -6.F}, end{start.x, start.y, -4.95F};
+        auto const              short_ray = view.trace_shadow_segment(start, {start.x, start.y, -5.05F}, pub);
+        auto const              long_ray = view.trace_shadow_segment(start, end, pub);
+        auto const              hit = view.project_source(pub, blocker.surface_key(), start, end);
+        EXPECT_EQ(short_ray.status, ShadowSegmentStatus::Clear);
+        EXPECT_EQ(long_ray.status, moved ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+        EXPECT_EQ(hit.status, moved ? ProjectionStatus::Miss : ProjectionStatus::Unique);
+        if (!moved) {
+            EXPECT_EQ(long_ray.entity, 2U);
+            EXPECT_EQ(long_ray.primitive, 17U);
+            EXPECT_EQ(long_ray.source_triangle, triangle);
+            EXPECT_EQ(hit.source_triangle, triangle);
+            EXPECT_NEAR(hit.position_m.z - start.z, expected, 1.e-5);
+        }
+        auto const receiver = view.shadow_receiver(*frame.shadow_receiver);
+        ASSERT_TRUE(receiver && receiver->receiver);
+        EXPECT_EQ(receiver->receiver->entity, target.id);
+        EXPECT_EQ(receiver->source, ReceiverSource::Ray);
+        EXPECT_EQ(receiver->ray_result, moved ? ReceiverOcclusion::Clear : ReceiverOcclusion::Blocked);
+        EXPECT_EQ(receiver->caster.has_value(), !moved);
+        if (receiver->caster)
+            EXPECT_EQ(receiver->caster->entity, 2U);
+        EXPECT_EQ(receiver->sample.visibility, moved ? 1.F : 0.F);
+        EXPECT_EQ(view.capture_source_hits().at(24 * 65 + 32).entity, target.id);
+    };
+    auto const unchanged = [](SceneUploadStats const& stats, bool shifted) {
+        EXPECT_FALSE(stats.ray_tlas_rebuilt || stats.ray_tlas_refitted || stats.ray_blas_uploaded);
+        EXPECT_EQ(stats.ray_blas_builds + stats.ray_blas_refits, 0U);
+        EXPECT_EQ(stats.ray_tlas_upload_bytes + stats.ray_instance_upload_bytes, 0U);
+        EXPECT_EQ(stats.ray_surface_row_upload_bytes, shifted ? 2 * sizeof(unsigned) : 0U);
+        EXPECT_EQ(stats.material_bindings_generated, 0U);
+    };
+    auto const publish = [&] { return view.set_capture_world(world, {&frame, 1}); };
+    world.sections = {target, blocker, left, right};
+    auto const initial = publish();
+    ASSERT_TRUE(initial.ray_tlas_rebuilt);
+    ASSERT_EQ(initial.material_bindings_generated, 2U);
+    ASSERT_NO_FATAL_FAILURE(draw());
+    auto const earlier = view.geometry_publication();
+    // Hold a real draw through replacement. Only the ray-to-surface map
+    // should retire in the RayTracing pool. The shared rows change too.
+    auto const pending = [&] {
+        return device.gpu_memory_snapshot().subsystem(graphics::MemorySubsystem::RayTracing).pending_retirement_bytes;
+    };
+    device.wait_idle();
+    test::run_with_gpu_held(device, [&] {
+        device.begin();
+        view.record(world.camera, frame);
+        device.submit(false);
+        auto const fence = device.last_submission();
+        auto const before = pending();
+        world.sections = {right, target, left, blocker};
+        unchanged(publish(), true);
+        EXPECT_FALSE(device.submission_complete(fence));
+        EXPECT_GT(pending(), before);
+    });
+    device.wait_idle();
+    EXPECT_EQ(pending(), 0U);
+    EXPECT_THROW(static_cast<void>(view.capture_source_hits()), std::logic_error);
+    EXPECT_EQ(view.trace_shadow_segment({0, 0, -6}, {0, 0, 1}, earlier).status, ShadowSegmentStatus::Stale);
+    ASSERT_NO_FATAL_FAILURE(draw());
+    std::swap(world.sections[0], world.sections[2]);
+    unchanged(publish(), false);
+    ASSERT_NO_FATAL_FAILURE(draw());
+    world.sections = {target, blocker};
+    unchanged(publish(), true);
+    ASSERT_NO_FATAL_FAILURE(draw());
+    test::set_translation(world.sections.back(), {21, 0, -5});
+    world.sections.back().bounds = test::bounds(world.sections.back());
+    EXPECT_TRUE(publish().ray_tlas_refitted);
+    ASSERT_NO_FATAL_FAILURE(draw(true));
+    world.sections.back() = blocker;
+    EXPECT_TRUE(publish().ray_tlas_refitted);
+    ASSERT_NO_FATAL_FAILURE(draw());
+}
+
 TEST(RendererGeometryRecords, IndependentReadersPreserveAuthoredCasterPermission) {
     using namespace renderer;
     auto source = test::section(1);
@@ -3838,8 +3959,9 @@ TEST(RendererGeometryRecords, PlacementSurvivesPageExpansionAndReordering) {
     ASSERT_EQ(expanded.rows().size(), 6U);
     // Rows from a different primitive or foliage owner are not this
     // receiver's source, even when the mesh and entity are shared.
-    EXPECT_EQ(expanded.rows()[0].ray_source, 5U);
-    EXPECT_EQ(expanded.rows()[1].ray_source, 5U);
+    ASSERT_TRUE(std::ranges::equal(expanded.ray_rows(), std::array{2U, 3U, 4U, 5U}));
+    EXPECT_EQ(expanded.rows()[0].ray_source, 3U);
+    EXPECT_EQ(expanded.rows()[1].ray_source, 3U);
     auto ambiguous = world.sections;
     ambiguous.push_back(world.sections.back());
     EXPECT_EQ(expanded.stage(ambiguous).rows()[0].ray_source, ~0U);

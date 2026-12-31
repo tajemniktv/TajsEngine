@@ -14,12 +14,10 @@ namespace tajs::renderer {
 namespace {
 using namespace frame_layout;
 
-constexpr std::size_t material_offset = offsetof(InstanceData, color_opacity);
-constexpr unsigned    material_stride{sizeof(InstanceData) - material_offset};
-static_assert(material_stride == 72U + sizeof(GpuMaterialLayers));
-constexpr unsigned slots[] = {ray_nodes_srv, ray_instances_srv, ray_materials_srv};
-constexpr unsigned strides[] = {graphics::d3d_uint<sizeof(RayBvhNode)>(), graphics::d3d_uint<sizeof(RayGpuInstance)>(), material_stride};
-constexpr wchar_t const* names[] = {L"Ray TLAS", L"Ray mesh instances", L"Ray instance materials"};
+constexpr unsigned       slots[] = {ray_nodes_srv, ray_instances_srv, ray_surface_rows_srv};
+constexpr unsigned       strides[] = {graphics::d3d_uint<sizeof(RayBvhNode)>(), graphics::d3d_uint<sizeof(RayGpuInstance)>(),
+                                      graphics::d3d_uint<sizeof(unsigned)>()};
+constexpr wchar_t const* names[] = {L"Ray TLAS", L"Ray mesh instances", L"Ray surface rows"};
 constexpr unsigned       indexed_header_bias = 3U;
 constexpr unsigned       ray_stream_descriptor_base = material_texture_srv + MaterialTextures::slot_count + geometry_descriptor_count;
 
@@ -64,9 +62,9 @@ std::string_view ray_mesh_fallback_name(RayMeshFallback reason) {
     return "unknown";
 }
 
-std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const> sections) const {
+std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const> sections, std::span<unsigned const> surface_rows) const {
     std::vector<RayMeshLayout> result;
-    if (!prepared_acceleration() || sections.size() != acceleration_->instances().size())
+    if (!prepared_acceleration() || surface_rows.size() != acceleration_->instances().size())
         return result;
     for (auto const* bound : {geometry_.get(), poses_.get()}) {
         if (!bound)
@@ -115,25 +113,28 @@ std::vector<RayMeshLayout> RayScene::mesh_layouts(std::span<SceneInstance const>
             row.gpu_refitted = row.gpu_built && bound->gpu_refitted &&
                                (bound->updated_slots.empty() || std::ranges::binary_search(bound->updated_slots, index));
         }
-        for (unsigned i = 0; i < sections.size(); ++i) {
+        for (unsigned i = 0; i < surface_rows.size(); ++i) {
             auto const& instance = acceleration_->instances()[i];
             if (!acceleration_->has_blas(i) || (instance.deformed != 0U) != pose)
                 continue;
-            auto& row = result[rows.at(instance.blas_root)];
-            row.owners.push_back({sections[i].id, sections[i].primitive, sections[i].mesh_page});
+            auto const& section = sections[surface_rows[i]];
+            auto&       row = result[rows.at(instance.blas_root)];
+            row.owners.push_back({section.id, section.primitive, section.mesh_page});
             if (row.placements++ == 0U) {
-                row.entity = sections[i].id;
-                row.primitive = sections[i].primitive;
+                row.entity = section.id;
+                row.primitive = section.primitive;
             }
         }
     }
     return result;
 }
 
-std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInput const> const    placements,
-                                                       std::span<InstanceData const> const        instances,
+std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInput const> const placements,
+                                                       std::span<unsigned const> surface_rows, std::span<unsigned const> previous_rows,
                                                        std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats,
                                                        bool split, scene::RayBuildSettings settings, bool defer) {
+    if (surface_rows.size() != placements.size())
+        throw std::invalid_argument("Each ray placement needs a surface row.");
     if (acceleration_.use_count() != 1)
         throw std::logic_error("A ray scene publication is already pending.");
     auto geometry = render_resources_.ray_geometry(placements, pending_atlas_,
@@ -150,13 +151,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
     }
     stats.ray_atlas_background = geometry.background;
     Publication publication;
-    publication.materials.reserve(instances.size() * material_stride);
-    for (auto const& instance : instances) {
-        auto const bytes = std::as_bytes(std::span(&instance, 1U)).subspan(material_offset);
-        static_cast<void>(publication.materials.insert(publication.materials.end(), bytes.begin(), bytes.end()));
-    }
-
-    bool const restore = !published_once_;
+    bool const  restore = !published_once_;
     publication.transaction = std::make_unique<RayAcceleration::Transaction>(acceleration_);
     publication.geometry = std::move(geometry.buffers);
     if (split) {
@@ -212,7 +207,7 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
     bool const remap = publication.geometry != geometry_ || publication.poses != poses_;
     bool const cleared = update.instances_changed && acceleration_->tlas_nodes().empty();
     bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || cleared || restore, update.instances_changed || restore || remap,
-                            publication.materials != material_bytes_ || restore};
+                            !ready_ || !std::ranges::equal(surface_rows, previous_rows)};
     auto       gpu_instances = acceleration_->instances();
     if (changed[1] && ((publication.geometry &&
                         (publication.geometry->indexed || publication.geometry->attributes || !publication.geometry->gpu_roots.empty())) ||
@@ -244,7 +239,10 @@ std::optional<RayScene::Publication> RayScene::prepare(std::span<RayInstanceInpu
         gpu_instances = publication.remapped_instances;
     }
     std::span<std::byte const> const bytes[] = {std::as_bytes(acceleration_->tlas_nodes()), std::as_bytes(gpu_instances),
-                                                publication.materials};
+                                                std::as_bytes(surface_rows)};
+    stats.ray_tlas_upload_bytes = changed[0] ? bytes[0].size() : 0U;
+    stats.ray_instance_upload_bytes = changed[1] ? bytes[1].size() : 0U;
+    stats.ray_surface_row_upload_bytes = changed[2] ? bytes[2].size() : 0U;
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         if (changed[index]) {
             publication.counts[index] = static_cast<unsigned>(bytes[index].size() / strides[index]);
@@ -305,7 +303,6 @@ void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr
             structured_view(graphics_.native(), resources_[index].Get(), std::max(*count, 1U), strides[index], srvs_.cpu(slots[index]));
         }
     }
-    material_bytes_ = std::move(publication.materials);
     publication.transaction->commit();
     published_once_ = true;
     ready_ = true;

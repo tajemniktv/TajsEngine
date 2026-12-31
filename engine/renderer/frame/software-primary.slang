@@ -40,7 +40,7 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
         return output;
     }
     const RaySurfaceMaterial material = ray_surface_material(hit, -direction);
-    const SurfaceInstance instance = primary_instances[hit.instance];
+    const SurfaceInstance instance = primary_instances[hit.surface_row];
     const RayGeometryTriangle triangle = ray_triangle(hit);
     const float3 current_local = triangle.a + hit.barycentrics.x * (triangle.b - triangle.a) +
             hit.barycentrics.y * (triangle.c - triangle.a);
@@ -52,7 +52,7 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     const SurfaceTargets guides = surface_guides(hit.position, float3(position.xy, output.depth),
             material.geometric_normal, material.pbr.normal, material.pbr.roughness,
             instance.entity_id, previous_clip, instance.has_previous);
-    output.surface = pack_primary(guides, hit.instance, hit.front_face, float4(hit.uv0, hit.uv1), hit.vertex_color, material.pbr);
+    output.surface = pack_primary(guides, hit.surface_row, hit.front_face, float4(hit.uv0, hit.uv1), hit.vertex_color, material.pbr);
     // Inspection replaces only the payload consumed by PrimaryMaterial.
     // Atlas order can change with BVH layout, so preserve the source index.
     if (inspection_channel == 11u)

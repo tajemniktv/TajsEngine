@@ -715,8 +715,8 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         tlas_method_ = tlas_method;
         return {.blas_changed = had_geometry, .instances_changed = true};
     }
-    // Leaves address physical material rows. A camera cut may resize a suffix
-    // with no BLAS, but moving even one active row invalidates those addresses.
+    // Leaves address compact ray slots. A suffix without triangles may
+    // resize without changing the address of any traversable participant.
     auto const previous = std::span<RayInstanceInput const>(sources_);
     auto const common = std::min(inputs.size(), previous.size());
     bool const resized = inputs.size() != previous.size();

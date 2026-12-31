@@ -213,7 +213,7 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, unsigned rows, un
     constexpr auto storage = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     constexpr auto indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
     constexpr auto sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
-    // DXIL structured strides are 76 and 424 bytes. Round the reservations
+    // DXIL structured strides are 76 and 428 bytes. Round the reservations
     // up to 16 bytes to keep the second root UAV aligned even for one path.
     constexpr unsigned ray_bytes = 80U;
     constexpr unsigned interaction_bytes = 432U;

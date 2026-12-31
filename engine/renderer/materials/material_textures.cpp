@@ -231,8 +231,8 @@ std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding cons
         return 0U;
     }
     validate_sampler(binding);
-    auto const found = bindings.find(binding_key(binding, color_space));
-    if (found == bindings.end()) {
+    auto const found = bindings->indices.find(binding_key(binding, color_space));
+    if (found == bindings->indices.end()) {
         throw std::logic_error("A material references a texture outside the publication.");
     }
     return found->second;
@@ -290,8 +290,15 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     std::vector<Request> requests;
     Publication          publication;
     publication.streaming = streaming;
-    auto const add = [&](assets::SurfaceMaterial const& material, assets::TextureBinding const& binding,
-                         TextureColorSpace const color_space, bool const normal) {
+    // Keep shader indices when the same keys occur in a different draw order.
+    // Static animation rows must still own the prefix in discovery order so
+    // a later animated UV edit can rebuild it without rewriting static rows.
+    auto const*       previous = current_.bindings.get();
+    std::vector<bool> used(previous ? previous->records.size() : 0U);
+    std::size_t       distinct = 0;
+    unsigned          next_static = 1;
+    auto const        add = [&](assets::SurfaceMaterial const& material, assets::TextureBinding const& binding,
+                                TextureColorSpace const color_space, bool const normal) {
         if (binding.image == nullptr) {
             return;
         }
@@ -324,6 +331,23 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                 (binding.compression == assets::TextureCompression::BC5MetallicRoughness && !metallic_roughness))
                 throw std::invalid_argument("Incompatible packed material channels.");
             add(material, binding, space, normal);
+            if (!previous)
+                return;
+            auto const match = previous->indices.find(binding_key(binding, space));
+            if (match == previous->indices.end()) {
+                previous = nullptr;
+                return;
+            }
+            auto const index = match->second;
+            if (!used[index]) {
+                used[index] = true;
+                ++distinct;
+            }
+            if (instance.animation_source_row && index >= next_static) {
+                if (index != next_static)
+                    previous = nullptr;
+                ++next_static;
+            }
         });
     }
 
@@ -485,21 +509,37 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         }
     }
     publication.uploads = static_cast<unsigned>(pending.size());
-    publication.gpu_bindings.emplace_back();
+    // A surviving texture keeps its descriptor above. Footprints, however,
+    // belong to this publication and include the physical instance row.
+    auto const footprint = [&](SceneInstance const& instance, RenderMaterialBindingKey const& key, unsigned index) {
+        if (publication.streams.empty())
+            return;
+        auto const slot = publication.slots.at(key.texture).index;
+        if (publication.streams.contains(slot))
+            publication.footprints.push_back({static_cast<unsigned>(&instance - instances.data()), slot, index, key.transform.scale});
+    };
+    if (previous && distinct == previous->indices.size()) {
+        publication.bindings = current_.bindings;
+        publication.binding_buffer = current_.binding_buffer;
+        if (!publication.streams.empty()) {
+            for (auto const& instance : instances)
+                visit_material_bindings(instance.material, [&](auto const& binding, TextureColorSpace space, bool) {
+                    auto const key = binding_key(binding, space);
+                    footprint(instance, key, previous->indices.at(key));
+                });
+        }
+        return publication;
+    }
+    auto table = std::make_shared<Publication::BindingTable>();
+    table->records.emplace_back();
     auto const bind = [&](SceneInstance const& instance) {
         visit_material_bindings(instance.material, [&](assets::TextureBinding const& binding, TextureColorSpace space, bool) {
             auto const key = binding_key(binding, space);
-            if (publication.gpu_bindings.size() >= std::numeric_limits<unsigned>::max() / sizeof(GpuTextureBinding)) {
+            if (table->records.size() >= std::numeric_limits<unsigned>::max() / sizeof(GpuTextureBinding)) {
                 throw std::length_error("Material texture bindings exceed the GPU buffer size limit.");
             }
-            auto const [position, inserted] =
-                publication.bindings.try_emplace(key, static_cast<std::uint32_t>(publication.gpu_bindings.size()));
-            if (!publication.streams.empty()) {
-                auto const slot = publication.slots.at(key.texture).index;
-                if (publication.streams.contains(slot))
-                    publication.footprints.push_back(
-                        {static_cast<unsigned>(&instance - instances.data()), slot, position->second, binding.transform.scale});
-            }
+            auto const [position, inserted] = table->indices.try_emplace(key, static_cast<std::uint32_t>(table->records.size()));
+            footprint(instance, key, position->second);
             if (!inserted) {
                 return;
             }
@@ -517,10 +557,19 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
                                                (static_cast<unsigned>(key.sampling.mipmaps) << 2U)};
             gpu.uv_row0 = {cosine * key.transform.scale[0], -sine * key.transform.scale[1], key.transform.offset[0]};
             gpu.uv_row1 = {sine * key.transform.scale[0], cosine * key.transform.scale[1], key.transform.offset[1]};
-            publication.gpu_bindings.push_back(gpu);
+            // Streaming views may expose only the tail, even in a separate
+            // allocation. Pinned resources expose the entire cooked product.
+            if (auto const stream = publication.streams.find(gpu.texture); stream != publication.streams.end()) {
+                auto const& level = stream->second.stream->product.mips.front();
+                gpu.set_product_extent(level.width, level.height);
+            } else {
+                auto const desc = publication.entries[gpu.texture]->texture.resource->GetDesc();
+                gpu.set_product_extent(static_cast<unsigned>(desc.Width), desc.Height);
+            }
+            table->records.push_back(gpu);
         });
     };
-    // Static instance buffers store indices into gpu_bindings. Assign their
+    // Static instance buffers store indices into the binding table. Assign their
     // indices first so animated UV keys cannot renumber unrelated materials.
     for (auto const& instance : instances)
         if (instance.animation_source_row)
@@ -528,8 +577,9 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     for (auto const& instance : instances)
         if (!instance.animation_source_row)
             bind(instance);
-    auto const bytes = std::as_bytes(std::span(publication.gpu_bindings));
-    if (std::ranges::equal(bytes, std::as_bytes(std::span(current_.gpu_bindings)))) {
+    publication.bindings = std::move(table);
+    auto const bytes = std::as_bytes(std::span(publication.bindings->records));
+    if (current_.bindings && std::ranges::equal(bytes, std::as_bytes(std::span(current_.bindings->records)))) {
         publication.binding_buffer = current_.binding_buffer;
     } else {
         graphics::StaticBufferUpload const upload{.bytes = bytes,
@@ -576,7 +626,7 @@ void MaterialTextures::retiring_resources(Publication const& publication, std::v
 void MaterialTextures::publish(Publication publication) {
     if (current_.binding_buffer != publication.binding_buffer) {
         frame_layout::structured_view(device_.native(), publication.binding_buffer.Get(),
-                                      static_cast<unsigned>(publication.gpu_bindings.size()), sizeof(GpuTextureBinding),
+                                      static_cast<unsigned>(publication.bindings->records.size()), sizeof(GpuTextureBinding),
                                       heap_.cpu(frame_layout::material_bindings_srv));
     }
     for (unsigned index = 1U; index < publication.entries.size(); ++index) {

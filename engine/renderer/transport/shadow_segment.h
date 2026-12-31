@@ -25,6 +25,7 @@ struct ShadowSegmentView {
     ShadowPublication                                  publication;
     RayAcceleration const*                             acceleration = nullptr;
     std::span<scene::EvaluatedStaticMeshSection const> sections{};
+    std::span<unsigned const>                          ray_rows{};
     std::span<scene::EntityId const>                   excluded_cells{};
     scene::RenderCellSource const*                     cell_source = nullptr;
 

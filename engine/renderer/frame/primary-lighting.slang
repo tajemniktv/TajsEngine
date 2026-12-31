@@ -24,7 +24,7 @@ LightingTargets ShadePrimaryScreenDiffuse(float4 position : SV_Position, float2 
         discard;
     }
     Surface surface = {};
-    surface.source_row = primary.hit.instance;
+    surface.source_row = primary.hit.surface_row;
     surface.position = position;
     surface.world = primary.hit.position;
     const float visibility = primary_visibility(int3(pixel, 0), show_probe_diffuse);

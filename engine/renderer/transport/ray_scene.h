@@ -42,7 +42,6 @@ public:
     struct Publication {
         std::unique_ptr<RayAcceleration::Transaction> transaction;
         std::array<std::optional<unsigned>, 3>        counts;
-        std::vector<std::byte>                        materials;
         std::vector<RayGpuInstance>                   remapped_instances;
         std::shared_ptr<RenderRayGeometry const>      geometry;
         std::shared_ptr<RenderRayGeometry const>      poses;
@@ -53,10 +52,11 @@ public:
     RayScene& operator=(RayScene const&) = delete;
     RayScene(RayScene&&) = default;
     [[nodiscard]] bool gpu_binary_active() const;
-    [[nodiscard]] std::vector<RayMeshLayout> mesh_layouts(std::span<SceneInstance const> sections) const;
-    std::optional<Publication> prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
-                                       std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats, bool split,
-                                       scene::RayBuildSettings settings, bool defer);
+    [[nodiscard]] std::vector<RayMeshLayout> mesh_layouts(std::span<SceneInstance const> sections,
+                                                          std::span<unsigned const>      surface_rows) const;
+    std::optional<Publication> prepare(std::span<RayInstanceInput const> placements, std::span<unsigned const> surface_rows,
+                                       std::span<unsigned const> previous_rows, std::vector<graphics::StaticBufferUpload>& uploads,
+                                       SceneUploadStats& stats, bool split, scene::RayBuildSettings settings, bool defer);
     void cancel_atlas() { pending_atlas_.reset(); }
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
     void publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers);
@@ -79,7 +79,6 @@ private:
     std::filesystem::path                                 shaders_;
     std::shared_ptr<RayAcceleration>                      acceleration_ = std::make_shared<RayAcceleration>();
     std::shared_ptr<RayBuildQueue::AtlasTicket>           pending_atlas_;
-    std::vector<std::byte>                                material_bytes_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> resources_;
     std::shared_ptr<RenderRayGeometry const>              geometry_;
     std::shared_ptr<RenderRayGeometry const>              poses_;

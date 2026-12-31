@@ -714,7 +714,8 @@ void write_scene(std::ostream& out, const SceneReport& report) {
         "                 \"ray_blas_builds\": {}, \"ray_blas_refits\": {}, \"ray_deformed_triangles\": {},\n"
         "                 \"ray_blas_background\": {}, \"ray_blas_pending\": {}, \"ray_atlas_meshes\": {},\n"
         "                 \"ray_atlas_pending\": {}, \"ray_atlas_background\": {},\n"
-        "                 \"ray_gpu_dispatches\": {}, \"ray_gpu_topology_bytes\": {}, \"ray_gpu_scratch_bytes\": {}, \"ray_node_upload_bytes\": {},\n"
+        "                 \"ray_tlas_upload_bytes\": {}, \"ray_instance_upload_bytes\": {}, \"ray_surface_row_upload_bytes\": {},\n"
+        "                 \"material_bindings_generated\": {}, \"ray_gpu_dispatches\": {}, \"ray_gpu_topology_bytes\": {}, \"ray_gpu_scratch_bytes\": {}, \"ray_node_upload_bytes\": {},\n"
         "                 \"ray_gpu_meshes\": {}, \"ray_gpu_refit_meshes\": {}, \"ray_gpu_fallback_meshes\": {},\n"
         "                 \"ray_atlas_single_leaves\": {}, \"ray_atlas_binary_fallbacks\": {},\n"
         "                 \"ray_atlas_node_bytes\": {}, \"ray_atlas_triangle_bytes\": {},\n"
@@ -723,11 +724,12 @@ void write_scene(std::ostream& out, const SceneReport& report) {
         uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt, uploads.ray_blas_uploaded,
         uploads.ray_tlas_refitted, uploads.ray_tlas_quality_rebuilt, uploads.ray_blas_builds, uploads.ray_blas_refits,
         uploads.ray_deformed_triangles, uploads.ray_blas_background, uploads.ray_blas_pending, uploads.ray_atlas_meshes,
-        uploads.ray_atlas_pending, uploads.ray_atlas_background, uploads.ray_gpu_dispatches, uploads.ray_gpu_topology_bytes,
-        uploads.ray_gpu_scratch_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_meshes, uploads.ray_gpu_refit_meshes,
-        uploads.ray_gpu_fallback_meshes, uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks, uploads.ray_atlas_node_bytes,
-        uploads.ray_atlas_triangle_bytes, uploads.ray_blas_triangle_order_bytes, uploads.ray_atlas_triangle_directory_bytes,
-        uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
+        uploads.ray_atlas_pending, uploads.ray_atlas_background, uploads.ray_tlas_upload_bytes, uploads.ray_instance_upload_bytes,
+        uploads.ray_surface_row_upload_bytes, uploads.material_bindings_generated, uploads.ray_gpu_dispatches,
+        uploads.ray_gpu_topology_bytes, uploads.ray_gpu_scratch_bytes, uploads.ray_node_upload_bytes, uploads.ray_gpu_meshes,
+        uploads.ray_gpu_refit_meshes, uploads.ray_gpu_fallback_meshes, uploads.ray_atlas_single_leaves, uploads.ray_atlas_binary_fallbacks,
+        uploads.ray_atlas_node_bytes, uploads.ray_atlas_triangle_bytes, uploads.ray_blas_triangle_order_bytes,
+        uploads.ray_atlas_triangle_directory_bytes, uploads.ray_static_atlas_uploaded, uploads.ray_deformed_atlas_uploaded);
     const auto& staging = report.staging;
     out << std::format(
         "     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"

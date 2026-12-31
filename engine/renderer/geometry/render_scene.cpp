@@ -228,7 +228,8 @@ std::vector<CullingBatch> caster_batches(std::span<CullingBatch const> const bat
 }
 
 bool same_instance_data(InstanceData const& left, InstanceData const& right) {
-    static_assert(sizeof(InstanceData) == 160U + sizeof(GpuMaterialLayers));
+    // GpuSceneInstance in scene-instance.slang is shared by visibility and ray traversal.
+    static_assert(offsetof(InstanceData, color_opacity) == 88U && sizeof(InstanceData) == 160U + sizeof(GpuMaterialLayers));
     return std::ranges::equal(std::as_bytes(std::span(&left, 1U)), std::as_bytes(std::span(&right, 1U)));
 }
 
@@ -887,8 +888,11 @@ ShadowReceiverResult RenderScene::explain_receiver(ShadowPublication publication
             // A GPU any-hit identifies one contributing row, never the closest.
             // A proxy hit cannot certify a blocker in the authored source.
             result.ray_result = ReceiverOcclusion::Incomplete;
-            if (!has_proxy_triangles(instances_.at(sample.caster_row))) {
-                result.caster = participant(sample.caster_row);
+            if (sample.caster_ray_slot >= records_.ray_rows().size())
+                return result;
+            auto const row = records_.ray_rows()[sample.caster_ray_slot];
+            if (!has_proxy_triangles(instances_.at(row))) {
+                result.caster = participant(row);
                 result.ray_result = ReceiverOcclusion::Blocked;
             }
         }
@@ -904,7 +908,7 @@ SourceProjection SourceProjectionView::project(GeometryPublication expected, sce
     auto const finite = [](XMFLOAT3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
     if (!finite(start) || !finite(end) || !finite(ray.direction) || (ray.direction.x == 0 && ray.direction.y == 0 && ray.direction.z == 0))
         return {Status::Invalid};
-    if (!publication.scene_revision || !acceleration || acceleration->instances().size() != sections.size())
+    if (!publication.scene_revision || !acceleration || acceleration->instances().size() != ray_rows.size())
         return {Status::Unavailable};
     if (expected != publication)
         return {Status::Stale};
@@ -912,8 +916,8 @@ SourceProjection SourceProjectionView::project(GeometryPublication expected, sce
     auto const matches = [&](SceneInstance const& row) { return row.readers.rays && logical_surface(row.surface_key()) == surface; };
     // A partial representation cannot rule out a second intersection.
     bool found = false;
-    for (std::size_t i = 0; i < sections.size(); ++i) {
-        auto const& row = sections[i];
+    for (std::size_t i = 0; i < ray_rows.size(); ++i) {
+        auto const& row = sections[ray_rows[i]];
         if (!matches(row))
             continue;
         if (!row.mesh || !acceleration->has_blas(i) || has_proxy_triangles(row) || row.material.displacement_steps > 0)
@@ -924,7 +928,7 @@ SourceProjection SourceProjectionView::project(GeometryPublication expected, sce
         return {Status::Unavailable};
     SourceProjection result{Status::Miss};
     bool const       stopped = acceleration->trace_any(ray, [&](RayHit const& hit) {
-        auto const& row = sections[hit.instance];
+        auto const& row = sections[ray_rows[hit.instance]];
         if (!matches(row))
             return false;
         auto const source_triangle = triangle_correspondence(row, acceleration->triangle(hit).source_triangle).source_triangle;
@@ -959,7 +963,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     if (expected && *expected != publication) {
         return {.status = Status::Stale, .publication = publication};
     }
-    if (!acceleration || acceleration->instances().size() != sections.size()) {
+    if (!acceleration || acceleration->instances().size() != ray_rows.size()) {
         return {.status = Status::Unavailable, .publication = publication};
     }
     auto const participates = [](SceneInstance const& section) {
@@ -969,7 +973,7 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     // Only accepted source triangles establish binary occlusion. Rejecting a
     // proxy or uncertain alpha hit must not hide another, proven blocker.
     bool const blocked = acceleration->trace_any(ray, [&](RayHit const& hit) {
-        auto const& section = sections[hit.instance];
+        auto const& section = sections[ray_rows[hit.instance]];
         // The shadow segment runs from receiver to light. Single-sided
         // casters therefore use the reverse of camera-ray winding.
         if (!participates(section) || !section.mesh || (sidedness(section) == 0U && hit.front_face)) {
@@ -1020,8 +1024,8 @@ ShadowSegmentResult ShadowSegmentView::trace(XMFLOAT3 receiver_m, XMFLOAT3 emitt
     auto const relevant = [&](SceneInstance const& section) {
         return participates(section) && ray.may_intersect(section.bounds.min, section.bounds.max);
     };
-    for (std::size_t row = 0; row < sections.size(); ++row) {
-        auto const& section = sections[row];
+    for (std::size_t row = 0; row < ray_rows.size(); ++row) {
+        auto const& section = sections[ray_rows[row]];
         bool const  proxy = has_proxy_triangles(section);
         if ((proxy || !section.mesh || !acceleration->has_blas(row)) && relevant(section)) {
             return {.status = Status::Incomplete,
@@ -1199,14 +1203,14 @@ void RenderScene::upload_meshes(std::span<SceneInstance const* const> sources, R
     }
 }
 
-bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<unsigned const> ray_rows,
                                      RenderMeshMap const& meshes, bool defer_rays, SceneUploadStats& stats) {
     stats.ray_blas_pending = 0;
     std::unordered_set<assets::MeshAsset const*> seen;
-    for (std::size_t i = 0; i < sections.size(); ++i) {
+    for (auto const i : ray_rows) {
         auto const& instance = sections[i];
         auto const* source = instance.mesh.get();
-        if (!membership[i].readers.rays || !seen.insert(source).second)
+        if (!seen.insert(source).second)
             continue;
         auto const& mesh = meshes.at(source);
         if (source->deformation_active || source->topology != assets::MeshTopology::Triangles) {
@@ -1236,19 +1240,13 @@ bool RenderScene::prepare_ray_meshes(std::span<SceneInstance const> sections, st
     return stats.ray_blas_pending == 0;
 }
 
-std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+std::vector<RayInstanceInput> RenderScene::ray_placements(std::span<SceneInstance const> sections, std::span<unsigned const> ray_rows,
                                                           RenderMeshMap const& meshes, SceneUploadStats& stats) {
     std::vector<RayInstanceInput> placements;
-    placements.reserve(sections.size());
-    for (std::size_t i = 0; i < sections.size(); ++i) {
+    placements.reserve(ray_rows.size());
+    for (auto const i : ray_rows) {
         auto const& instance = sections[i];
-        if (!membership[i].readers.rays) {
-            // Reserve the material/instance slot but never insert a duplicate
-            // page in the TLAS or build a BLAS for the raster hierarchy.
-            placements.emplace_back();
-            continue;
-        }
-        auto& mesh = *meshes.at(instance.mesh.get());
+        auto&       mesh = *meshes.at(instance.mesh.get());
         mesh.detail_page |= instance.mesh_page != 0;
         auto&       build = mesh.ray_build(ray_build_.build);
         auto const& source = *instance.mesh;
@@ -1291,15 +1289,15 @@ static bool can_defer_atlas(std::span<SceneInstance const> sections, bool split)
 }
 
 bool RenderScene::complete_ray_builds(bool wait, SceneUploadStats& stats) {
-    if (!ray_build_pending_ || !prepare_ray_meshes(instances_, records_.rows(), meshes_, !wait, stats)) {
+    if (!ray_build_pending_ || !prepare_ray_meshes(instances_, records_.ray_rows(), meshes_, !wait, stats)) {
         return false;
     }
     // Read the current instance rows at delivery, never those of the frame
     // that queued the builds. Only immutable source data crosses threads.
-    auto                                      placements = ray_placements(instances_, records_.rows(), meshes_, stats);
+    auto                                      placements = ray_placements(instances_, records_.ray_rows(), meshes_, stats);
     std::vector<graphics::StaticBufferUpload> uploads;
-    auto publication = rays_.prepare(placements, instance_data_, uploads, stats, split_ray_geometry_, effective_ray_build(),
-                                     !wait && can_defer_atlas(instances_, split_ray_geometry_));
+    auto publication = rays_.prepare(placements, records_.ray_rows(), records_.ray_rows(), uploads, stats, split_ray_geometry_,
+                                     effective_ray_build(), !wait && can_defer_atlas(instances_, split_ray_geometry_));
     if (!publication) {
         return false;
     }
@@ -1410,7 +1408,7 @@ std::optional<ScenePublication> RenderScene::replace_pages(std::span<MeshChoice 
     if (previous.size() != current.size() || particles_ || ray_build_pending_)
         return std::nullopt;
 
-    // Camera pages have empty ray placements and no emitter entries. A
+    // Camera pages have no ray placements or emitter entries. A
     // one-for-one change leaves the pinned source and its material slot live.
     bool const retained_consumers = path_data_ || mesh_light_count_ || rays_.prepared_acceleration();
 
@@ -1952,8 +1950,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (changes.membership ||
         !same_sections([](auto const& a, auto const& b) { return a.surface_key() == b.surface_key() && a.membership() == b.membership(); }))
         staged_records.emplace(records_.stage(sections));
-    auto const membership = (staged_records ? *staged_records : records_).rows();
-    bool const caster_flags_changed = !same_sections([](auto const& a, auto const& b) { return a.map_caster() == b.map_caster(); });
+    auto const& records = staged_records ? *staged_records : records_;
+    auto const  membership = records.rows();
+    auto const  ray_rows = records.ray_rows();
+    bool const  caster_flags_changed = !same_sections([](auto const& a, auto const& b) { return a.map_caster() == b.map_caster(); });
     // Residency and projected error policy can change without replacing vertex/index storage.
     bool const selection_changed = !same_sections(
         [](auto const& a, auto const& b) { return a.mesh_clusters == b.mesh_clusters && position_coverage(a) == position_coverage(b); });
@@ -1999,23 +1999,20 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         pending_textures.emplace(material_textures_.prepare(sections, stream_cpu_mib));
     auto const& textures = reuse ? material_textures_.current() : *pending_textures;
     stats.texture_uploads = reuse ? 0U : textures.uploads;
+    if (textures.bindings != material_textures_.current().bindings)
+        stats.material_bindings_generated = static_cast<unsigned>(textures.bindings->indices.size());
     std::vector<InstanceData>        new_data;
     std::vector<GpuAdvancedMaterial> new_advanced;
     // Stage edits separately until all fallible publication work succeeds.
-    // Ray preparation reads a contiguous instance table. Material patches
-    // have no such consumer and can stay compact for either path.
-    bool const compact_data = stable_rows && !ray_queries;
     bool const compact_advanced = stable_rows && advanced_material_buffer_;
     if (stable_rows) {
-        if (!compact_data)
-            new_data = instance_data_;
         if (!compact_advanced)
             new_advanced = advanced_materials_;
-        new_data.resize(compact_data ? refreshed.size() : sections.size());
+        new_data.resize(refreshed.size());
         new_advanced.resize(compact_advanced ? refreshed.size() : sections.size());
         for (std::size_t n = 0; n < refreshed.size(); ++n) {
             auto const i = refreshed[n];
-            new_data[compact_data ? n : i] = gpu_instance(sections[i], textures, i);
+            new_data[n] = gpu_instance(sections[i], textures, i);
             new_advanced[compact_advanced ? n : i] = gpu_advanced_material(sections[i], textures);
         }
     } else if (generated) {
@@ -2057,7 +2054,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
                a.material.medium_outside_density == b.material.medium_outside_density;
     });
     bool const materials_changed = medium_changed || advanced_changed ||
-                                   !staged_equal(instance_data_, new_data, compact_data, same_gpu_material) ||
+                                   !staged_equal(instance_data_, new_data, stable_rows, same_gpu_material) ||
                                    (!reuse && material_textures_.changed(textures));
     // An identical resident surface table can lose or regain off-screen
     // coverage. No row diff can bound the influence of a missing caster.
@@ -2089,9 +2086,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         generated != particles_ || (resized && (generated || !fits(instance_buffer_.Get(), sizeof(InstanceData))));
     std::vector<RayInstanceInput> placements;
     bool const                    background = defer_rays && ray_build_.asynchronous;
-    bool                          pending = ray_queries && !prepare_ray_meshes(sections, membership, new_meshes, background, stats);
+    bool                          pending = ray_queries && !prepare_ray_meshes(sections, ray_rows, new_meshes, background, stats);
     if (ray_queries && !pending) {
-        placements = ray_placements(sections, membership, new_meshes, stats);
+        placements = ray_placements(sections, ray_rows, new_meshes, stats);
     }
 
     using InstanceUpdate = FrustumCulling::UpdateRange;
@@ -2101,7 +2098,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         auto const count = stable_rows ? refreshed.size() : sections.size();
         for (std::size_t i = 0; i < count; ++i) {
             auto const  row = stable_rows ? refreshed[i] : i;
-            auto const& staged = new_data[compact_data ? i : row];
+            auto const& staged = new_data[i];
             if (row < instance_data_.size() && same_instance_data(instance_data_[row], staged))
                 continue;
             dirty_data.push_back(staged);
@@ -2171,8 +2168,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const                           ray_buffer_start = uploads.size();
     std::optional<RayScene::Publication> ray_publication;
     if (ray_queries && !pending) {
-        ray_publication = rays_.prepare(placements, new_data, uploads, stats, split_ray_geometry_, effective_ray_build(),
-                                        background && can_defer_atlas(sections, split_ray_geometry_));
+        ray_publication = rays_.prepare(placements, ray_rows, records_.ray_rows(), uploads, stats, split_ray_geometry_,
+                                        effective_ray_build(), background && can_defer_atlas(sections, split_ray_geometry_));
         pending = !ray_publication;
     } else {
         rays_.cancel_atlas();
@@ -2180,7 +2177,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             // An indexed atlas can own the final reference to draw streams.
             // Stage an empty publication so the ordinary rollback and fence
             // paths also cover the last reader leaving the World.
-            ray_publication = rays_.prepare({}, {}, uploads, stats, split_ray_geometry_, effective_ray_build(), false);
+            ray_publication = rays_.prepare({}, {}, records_.ray_rows(), uploads, stats, split_ray_geometry_, effective_ray_build(), false);
         }
     }
     auto                                       buffers = graphics::upload_static_buffers(graphics_, uploads);
@@ -2355,7 +2352,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     if (replace_instances || resized) {
         structured_view(graphics_.native(), instance_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
-                        graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(visibility_instances_srv));
+                        graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(scene_instances_srv));
     }
     if (replace_advanced) {
         advanced_material_buffer_ = advanced_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers[advanced_buffer_index]);
@@ -2481,7 +2478,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         for (std::size_t n = 0; n < refreshed.size(); ++n)
             resident[refreshed[n]] = staged[n];
     };
-    commit_rows(instance_data_, new_data, compact_data);
+    commit_rows(instance_data_, new_data, stable_rows);
     commit_rows(advanced_materials_, new_advanced, compact_advanced);
     if (patch_history)
         pending_surface_rows_ = std::move(changed_history);
@@ -2601,10 +2598,13 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
             proxy = first + 1;
             if (instance.mesh_page && !instance.readers.caster) {
                 proxy |= 1U << 27U;
-                auto const row = records_.rows()[i].ray_source;
-                if (row < instances_.size() && exact_shadow_source(instances_[row]) &&
-                    std::memcmp(&instance.transform, &instances_[row].transform, sizeof(instance.transform)) == 0)
-                    source = row;
+                auto const slot = records_.rows()[i].ray_source;
+                if (slot < records_.ray_rows().size()) {
+                    auto const& candidate = instances_[records_.ray_rows()[slot]];
+                    if (exact_shadow_source(candidate) &&
+                        std::memcmp(&instance.transform, &candidate.transform, sizeof(instance.transform)) == 0)
+                        source = slot;
+                }
             }
         }
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,

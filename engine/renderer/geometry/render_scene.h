@@ -80,7 +80,7 @@ public:
         return effective;
     }
     [[nodiscard]] bool gpu_binary_active() const { return rays_.gpu_binary_active(); }
-    [[nodiscard]] std::vector<RayMeshLayout> ray_mesh_layouts() const { return rays_.mesh_layouts(instances_); }
+    [[nodiscard]] std::vector<RayMeshLayout> ray_mesh_layouts() const { return rays_.mesh_layouts(instances_, records_.ray_rows()); }
     [[nodiscard]] bool ray_build_pending() const { return ray_build_pending_; }
     bool complete_ray_builds(bool wait, SceneUploadStats& stats);
     [[nodiscard]] scene::RayGeometryMode ray_geometry_mode() const { return ray_geometry_mode_; }
@@ -186,10 +186,10 @@ public:
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     // Borrowed until the next publication attempt.
     [[nodiscard]] SourceProjectionView source_projection_view(GeometryPublication publication) const {
-        return {publication, rays_.prepared_acceleration(), instances_};
+        return {publication, rays_.prepared_acceleration(), instances_, records_.ray_rows()};
     }
     [[nodiscard]] ShadowSegmentView shadow_segment_view(ShadowPublication publication) const {
-        return {publication, rays_.prepared_acceleration(), instances_, excluded_cells_, cell_source_.get()};
+        return {publication, rays_.prepared_acceleration(), instances_, records_.ray_rows(), excluded_cells_, cell_source_.get()};
     }
     [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
     [[nodiscard]] bool has_refractive_layers() const { return transport_.refractive_layers != 0; }
@@ -263,9 +263,9 @@ private:
                                                 RenderMeshMap const& meshes, ID3D12Resource* generated, std::vector<CullingBatch>& batches,
                                                 std::vector<CullingBatch>& shadows, bool animated, SceneUploadStats& stats);
     void upload_meshes(std::span<SceneInstance const* const> sources, RenderMeshMap& meshes);
-    bool prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership, RenderMeshMap const& meshes,
+    bool prepare_ray_meshes(std::span<SceneInstance const> sections, std::span<unsigned const> ray_rows, RenderMeshMap const& meshes,
                             bool defer_rays, SceneUploadStats& stats);
-    std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, std::span<GeometryRow const> membership,
+    std::vector<RayInstanceInput> ray_placements(std::span<SceneInstance const> sections, std::span<unsigned const> ray_rows,
                                                  RenderMeshMap const& meshes, SceneUploadStats& stats);
     Microsoft::WRL::ComPtr<ID3D12Resource>                                                 instance_buffer_;
     NonTriangleTopologies                                                                  nontriangles_;

@@ -49,9 +49,16 @@ struct GpuTextureBinding {
     std::uint32_t     filtering = 0; // Nearest mag/min bits 0/1, mip mode in bits 2..3.
     DirectX::XMFLOAT3 uv_row0{1, 0, 0};
     DirectX::XMFLOAT3 uv_row1{0, 1, 0};
+    std::uint32_t     product_extent = 0; // Cooked level zero, independent of the bound suffix.
+
+    void set_product_extent(unsigned width, unsigned height) {
+        static_assert(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION <= UINT16_MAX);
+        product_extent = width | (height << 16U);
+    }
 };
 
-static_assert(sizeof(GpuTextureBinding) == 40U);
+static_assert(sizeof(GpuTextureBinding) == 44U);
+static_assert(offsetof(GpuTextureBinding, product_extent) == 40U);
 static_assert(offsetof(GpuTextureBinding, filtering) == 12U);
 static_assert(offsetof(GpuTextureBinding, uv_row0) == 16U);
 static_assert(offsetof(GpuTextureBinding, uv_row1) == 28U);
@@ -80,12 +87,15 @@ public:
             MaterialMipPin pin = MaterialMipPin::None;
         };
         using Slots = std::unordered_map<RenderTextureKey, Slot, RenderTextureKeyHash>;
-        std::vector<std::shared_ptr<RenderTexture const>>                                         entries;
-        Slots                                                                                     slots;
-        std::unordered_map<RenderMaterialBindingKey, std::uint32_t, RenderMaterialBindingKeyHash> bindings;
-        std::vector<GpuTextureBinding>                                                            gpu_bindings;
-        Microsoft::WRL::ComPtr<ID3D12Resource>                                                    binding_buffer;
-        unsigned                                                                                  uploads = 0;
+        std::vector<std::shared_ptr<RenderTexture const>> entries;
+        Slots                                             slots;
+        struct BindingTable {
+            std::unordered_map<RenderMaterialBindingKey, std::uint32_t, RenderMaterialBindingKeyHash> indices;
+            std::vector<GpuTextureBinding>                                                            records;
+        };
+        std::shared_ptr<BindingTable const>    bindings;
+        Microsoft::WRL::ComPtr<ID3D12Resource> binding_buffer;
+        unsigned                               uploads = 0;
 
         [[nodiscard]] std::uint32_t binding(assets::TextureBinding const& binding, assets::TextureColorSpace color_space) const;
     };

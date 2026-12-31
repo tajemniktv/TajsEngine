@@ -4,6 +4,7 @@
 #include "tests/support/posed_chart.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
+#include "editor/document_views.h"
 #include "editor/scene_tools.h"
 #include "editor/transform_gizmo.h"
 
@@ -283,6 +284,41 @@ TEST(EditorViewportPicking, CollisionOverlayClipsAndBoundsLargeMeshes) {
 
 TEST(EditorViewportPicking, Coverage) { coverage(); }
 
+TEST(EditorViewportPicking, EarlierPickSurvivesRepackingButNotDeletion) {
+    scene::SceneDocument       document;
+    auto const                 target = document.insert({.name = "target", .id = 1});
+    auto const                 other = document.insert({.name = "other", .id = 3});
+    scene::RenderWorldSnapshot world;
+    world.sections = {section(target, 0), section(other, 1)};
+    world.sections.front().primitive = 17;
+    // The editor picks synchronously. Hold its input here to test which
+    // identity survives reconciliation after the physical row is reused.
+    auto          held = std::make_shared<scene::RenderWorldSnapshot const>(world);
+    std::weak_ptr lifetime = held;
+    std::ranges::reverse(world.sections);
+    auto const resolve = [&](scene::EntityId expected) {
+        ASSERT_FALSE(lifetime.expired());
+        ASSERT_NE(world.sections.front().id, target);
+        std::optional<unsigned> primitive;
+        auto const              picked = pick(*held, &primitive);
+        EXPECT_EQ(picked, target);
+        EXPECT_EQ(primitive, 17U);
+        editor::SceneDocumentState state;
+        state.select(picked);
+        state.reconcile(document);
+        EXPECT_EQ(state.primary(), expected);
+    };
+    EXPECT_EQ(pick(world), target);
+    resolve(target);
+    ASSERT_TRUE(document.erase(target));
+    auto const replacement = document.insert({.name = "replacement", .id = 5});
+    world.sections = {section(replacement, 0)};
+    EXPECT_EQ(pick(world), replacement);
+    resolve(0U);
+    held.reset();
+    EXPECT_TRUE(lifetime.expired());
+}
+
 TEST(EditorViewportPicking, PosedGltfCutoutSelectionAndPlacement) {
     namespace chart = test::chart;
     test::TestDirectory temp;
@@ -503,6 +539,17 @@ TEST(EditorViewportGpu, MaskPickingMatchesRasterAndSoftwareRays) {
     // u=31.5/64 and 32.5/64 straddle the nearest boundary. Both linear alphas exceed .4.
     binding.image = two_texel_mask();
     check(assets::TextureFilter::Nearest, 10, 20);
+    // Shift both ray slots away from their surface rows. Looking up the
+    // foreground mask by slot would instead read the opaque backing.
+    auto shifted = world;
+    auto camera_only = world.sections.front();
+    camera_only.id = 30;
+    camera_only.readers = {.camera = true, .caster = false, .rays = false};
+    test::set_translation(camera_only, {0, 0, 2.F});
+    camera_only.bounds = test::bounds(camera_only);
+    shifted.sections.insert(shifted.sections.begin(), camera_only);
+    shifted.bounds.max.z = 2.01F;
+    check_mask_picking(device, shifted, 10, 20);
     check(assets::TextureFilter::Linear, 20, 20);
 
     // Shift the left pixel onto the exact nearest boundary. Its alpha equals the cutoff.

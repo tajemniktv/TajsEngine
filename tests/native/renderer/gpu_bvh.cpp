@@ -742,7 +742,7 @@ TEST(RendererGpuBvhCpu, CameraPageSlotsPreserveRayLeaves) {
     ASSERT_TRUE(acceleration->set_instances(placements, reversed).tlas_refitted);
     check_hit(8.F, 2U, 0U);
 
-    // Removing an interior hole shifts a live material row even though the
+    // Removing an interior hole shifts a live ray slot even though the
     // discarded last slot is empty and the set of meshes is identical.
     placements.erase(placements.begin() + 1);
     ASSERT_TRUE(acceleration->set_instances(placements, reversed).tlas_rebuilt);
@@ -764,17 +764,19 @@ TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
     std::vector                               placements{placement(1U, 0.F), placement(2U, 20.F)};
     std::vector<graphics::StaticBufferUpload> uploads;
     SceneUploadStats                          stats{};
+    std::array<unsigned, 3>                   surface_rows{0, 1, 2};
+    std::vector<unsigned>                     previous;
     auto const                                stage = [&] {
         uploads.clear();
         stats = {};
-        std::vector<InstanceData> materials(placements.size());
-        return rays.prepare(placements, materials, uploads, stats, false, {}, false);
+        return rays.prepare(placements, std::span(surface_rows).first(placements.size()), previous, uploads, stats, false, {}, false);
     };
     auto const publish = [&] {
         auto publication = stage();
         ASSERT_TRUE(publication);
         auto buffers = graphics::upload_static_buffers(device, uploads);
         rays.publish(std::move(*publication), buffers);
+        previous.assign(surface_rows.begin(), surface_rows.begin() + placements.size());
     };
     publish();
     RayQuery const ray{{.25F, .25F, -1.F}, {0.F, 0.F, 1.F}, 0.F, 3.F};
@@ -794,6 +796,18 @@ TEST(RendererGpuBvhGpu, RejectedRayPublicationRestoresQueries) {
         EXPECT_EQ(std::memcmp(saved_nodes.data(), nodes.data(), nodes.size_bytes()), 0);
         EXPECT_TRUE(old->trace_any(ray));
     };
+    verify();
+    surface_rows = {1, 2, 3};
+    {
+        auto rejected = stage();
+        ASSERT_TRUE(rejected);
+        ASSERT_EQ(uploads.size(), 1U);
+        EXPECT_EQ(stats.ray_surface_row_upload_bytes, 2U * sizeof(unsigned));
+        EXPECT_THROW(rays.publish(std::move(*rejected), {}), std::invalid_argument);
+    }
+    verify();
+    publish();
+    EXPECT_EQ(stats.ray_surface_row_upload_bytes, 2U * sizeof(unsigned));
     verify();
     placements[0] = placement(1U, 1.F);
     placements[1].casts_shadows = false;

@@ -30,6 +30,7 @@ struct SourceProjectionView {
     GeometryPublication                                publication;
     RayAcceleration const*                             acceleration;
     std::span<scene::EvaluatedStaticMeshSection const> sections;
+    std::span<unsigned const>                          ray_rows{};
 
     [[nodiscard]] SourceProjection project(GeometryPublication expected, scene::EvaluatedSurfaceKey surface, DirectX::XMFLOAT3 start,
                                            DirectX::XMFLOAT3 end) const;

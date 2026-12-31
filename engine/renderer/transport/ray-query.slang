@@ -4,6 +4,7 @@ import frame.frame_data;
 
 import materials.material_sampling;
 import materials.material_layers;
+import geometry.scene_instance;
 import diagnostics.ray_counters;
 
 public struct RayBvhNode
@@ -39,16 +40,6 @@ public struct RayGpuInstance
     public uint geometry_layout; // GPU upload of RayGpuInstance.deformed. Zero uses interleaved triangles.
 };
 
-public struct RayGpuMaterial
-{
-    public float4 color_opacity;
-    public float4 material_factors;
-    public float4 emission_cutoff;
-    public uint4 textures;
-    public uint2 emissive_sided;
-    public GpuMaterialLayers layers;
-};
-
 StructuredBuffer<RayBvhNode> tlas_nodes : register(t2);
 
 RayBvhNode load_tlas_node(uint index)
@@ -60,7 +51,9 @@ RayBvhNode load_tlas_node(uint index)
 StructuredBuffer<RayGeometryTriangle> ray_triangles : register(t3);
 StructuredBuffer<RayBvhNode> blas_nodes : register(t117);
 public StructuredBuffer<RayGpuInstance> ray_instances : register(t118);
-public StructuredBuffer<RayGpuMaterial> ray_materials : register(t119);
+// TLAS leaves address compact ray slots. Resolve the matching publication
+// row only for shared surface data and identity.
+StructuredBuffer<uint> ray_surface_rows : register(t119);
 
 // Keep the first 48 bytes of each split triangle contiguous for opaque traversal.
 // The remaining 148 bytes are only needed for alpha coverage or surface evaluation.
@@ -218,7 +211,8 @@ public struct RayHit
     public float4 vertex_color;
     public float2 barycentrics;
     public float distance;
-    public uint instance;
+    public uint surface_row;
+    public uint ray_slot;
     public uint triangle;
     public uint source_triangle;
     public bool front_face;
@@ -226,7 +220,7 @@ public struct RayHit
 
 public RayGeometryTriangle ray_triangle(RayHit hit)
 {
-    return ray_triangle(hit.triangle, ray_instances[hit.instance].geometry_layout);
+    return ray_triangle(hit.triangle, ray_instances[hit.ray_slot].geometry_layout);
 }
 
 public struct RaySegment
@@ -279,11 +273,11 @@ uint ray_coverage_seed(float3 origin, float3 direction, uint sample_seed)
 
 // Mix the instance before the triangle. XORing both hashed indices into
 // the same seed cancels equal indices and aliases swapped pairs of layers.
-uint instance_coverage_seed(RaySegment world, uint instance_slot, RayGpuMaterial material)
+uint instance_coverage_seed(RaySegment world, uint instance_slot, GpuSurfaceMaterial material)
 {
     if (!material_is_blended(material.layers))
         return world.coverage_seed;
-    const uint placement = advanced_materials[instance_slot].coverage_seed;
+    const uint placement = advanced_materials[ray_surface_rows[instance_slot]].coverage_seed;
     return coverage_hash(world.coverage_seed ^ coverage_hash(placement + 0x9e3779b9u));
 }
 
@@ -382,7 +376,7 @@ float2 ray_interpolate_uv(float2 a, float2 b, float2 c, float2 barycentrics)
     return a + barycentrics.x *(b - a) + barycentrics.y *(c - a);
 }
 
-bool ray_material_is_constant_metal(RayGpuMaterial material)
+bool ray_material_is_constant_metal(GpuSurfaceMaterial material)
 {
     return (uint(material.layers.diffuse_transmission.w) & 512u) != 0u;
 }
@@ -437,7 +431,7 @@ public bool ray_triangle_geometry(RaySegment ray, RayTriangleVertices vertices, 
     return true;
 }
 
-bool ray_intersects_triangle(RaySegment ray, uint index, uint geometry_layout, RayGpuMaterial material,
+bool ray_intersects_triangle(RaySegment ray, uint index, uint geometry_layout, GpuSurfaceMaterial material,
         float maximum,
         bool reverse_sidedness, bool optical_boundaries,
         out float distance, out float2 barycentrics, out bool front_face,
@@ -485,7 +479,7 @@ bool ray_intersects_triangle(RaySegment ray, uint index, uint geometry_layout, R
     return true;
 }
 
-bool ray_visit_leaf(RaySegment ray, RayBvhNode node, uint instance_slot, uint geometry_layout, RayGpuMaterial material,
+bool ray_visit_leaf(RaySegment ray, RayBvhNode node, uint instance_slot, uint geometry_layout, GpuSurfaceMaterial material,
         bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit, inout RayCandidate candidate,
         bool project = false)
 {
@@ -671,7 +665,7 @@ public RayBvhNode ray_compressed_child(uint base, uint slot, uint geometry_layou
 // The caller has already accepted the internal root's bounds. A zero child
 // count selects threaded preorder. Wide layouts use a sibling mask per level.
 bool ray_walk_alternate(RaySegment ray, uint root_index, RayBvhNode root, uint instance_slot, uint geometry_layout,
-        RayGpuMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
+        GpuSurfaceMaterial material, bool shadow_query, bool optical_boundaries, float2 visible_range, bool any_hit,
         inout RayCandidate candidate, bool project = false)
 {
 #if defined(TAJS_COMPRESSED8_PATH)
@@ -796,7 +790,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
         float2 visible_range, bool ignore_occluders,
         inout RayCandidate candidate, bool project = false)
 {
-    const RayGpuMaterial material = ray_materials[instance_slot];
+    const GpuSurfaceMaterial material = scene_instances[ray_surface_rows[instance_slot]].material;
     const RayGpuInstance instance = ray_instances[instance_slot];
     // Ordinary nonblocking surfaces do not change a light connection's medium.
     // Skip them in the BVH rather than spending the finite boundary-crossing
@@ -891,7 +885,7 @@ public bool ray_project_source(uint source, float3 origin, float3 direction, flo
     ambiguous = candidate.projection_hits > 1u;
     if (candidate.projection_hits != 1u)
         return false;
-    if (!candidate.front_face && ray_materials[source].emissive_sided.y == 0u)
+    if (!candidate.front_face && scene_instances[ray_surface_rows[source]].material.emissive_sided.y == 0u)
         return false;
     const RayGpuInstance instance = ray_instances[source];
     const RayTriangleVertices v = ray_vertices(candidate.triangle, instance.geometry_layout);
@@ -951,8 +945,8 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
             // Keep the triangle loop specialized for ordered hits. Once a
             // deterministic opaque placement blocks the straight connection,
             // skip the rest of the scene. Blended coverage needs segment order.
-            if (shadow_query && !ray_material_has_connection_boundary(ray_materials[candidate.instance].layers) &&
-                    !material_is_blended(ray_materials[candidate.instance].layers))
+            if (shadow_query && !ray_material_has_connection_boundary(scene_instances[ray_surface_rows[candidate.instance]].material.layers) &&
+                    !material_is_blended(scene_instances[ray_surface_rows[candidate.instance]].material.layers))
                 return true;
             hit = true;
         }
@@ -975,7 +969,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
 
     const RaySegment world = ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed));
     RaySegment local = world;
-    RayGpuMaterial material =
+    GpuSurfaceMaterial material =
     {};
     uint tlas_stack[ray_stack_size];
     uint blas_stack[ray_stack_size];
@@ -1049,7 +1043,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                 {
                     continue;
                 }
-                material = ray_materials[instance_slot];
+                material = scene_instances[ray_surface_rows[instance_slot]].material;
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
                         mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
                         instance_coverage_seed(world, instance_slot, material));
@@ -1149,16 +1143,17 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
         return false;
     }
 
-    if (shadow_query && !ray_material_has_connection_boundary(ray_materials[candidate.instance].layers))
+    hit.ray_slot = candidate.instance;
+    hit.surface_row = ray_surface_rows[candidate.instance];
+    if (shadow_query && !ray_material_has_connection_boundary(scene_instances[hit.surface_row].material.layers))
     {
-        hit.instance = candidate.instance;
         return true;
     }
     const RayGpuInstance instance = ray_instances[candidate.instance];
     const RayGeometryTriangle triangle = ray_triangle(candidate.triangle, instance.geometry_layout);
     float3 local_normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
     hit.front_face = candidate.front_face;
-    if (optical_boundaries && ray_materials[candidate.instance].emissive_sided.y == 2u &&
+    if (optical_boundaries && scene_instances[hit.surface_row].material.emissive_sided.y == 2u &&
             dot(local_normal, ray_unpack_normal(triangle.normal_a, local_normal)) < 0.0)
     {
         // Procedural side triangles and caps can have different winding. Use the authored outward normal.
@@ -1177,7 +1172,6 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
     hit.vertex_color = ray_vertex_color(triangle, candidate.barycentrics);
     hit.barycentrics = candidate.barycentrics;
     hit.distance = candidate.distance;
-    hit.instance = candidate.instance;
     hit.triangle = candidate.triangle;
     hit.source_triangle = triangle.source_triangle;
     return true;

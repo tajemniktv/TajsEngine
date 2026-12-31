@@ -1637,11 +1637,22 @@ replacements and threshold edits preserve live ray placements and emitter
 slots when the source stays pinned. Changes to row count or consumer roles
 require a new publication. Failure restores the previous rows and tree nodes.
 
-[RenderScene::ray_placements](../engine/renderer/geometry/render_scene.cpp)
-reserves empty entries for raster-only rows because [TLAS leaves](../engine/renderer/transport/ray_acceleration.cpp)
-address physical rows. A raster-only suffix can resize without moving a
-ray entry. Inserting a row before a live entry can defeat reuse even if
-the ray geometry stayed fixed. This limits [independent packing](DESIGN.md#surface-identity-across-readers).
+For each publication, GeometryRecords lists the surface rows that participate
+in rays, preserving their relative order for tie breaking.
+[TLAS leaves](../engine/renderer/transport/ray_acceleration.cpp) address
+slots in that list. CPU queries and [GPU traversal](../engine/renderer/transport/ray-query.slang)
+use the same mapping. A hit uses its ray slot for geometry and its surface
+row for the shared instance material, advanced properties and emitter lookup.
+Receiver projection links also address ray slots.
+
+Moving camera-only rows past a ray participant replaces the four-byte
+index per participant. The [ray publication](../engine/renderer/transport/ray_scene.cpp)
+retires the old buffer with the other replaced resources. With the same
+ray inputs and backing, the tree and ray instances survive. Reordering
+ray participants can still change topology. The shared surface buffers
+and per-row texture footprints follow the new publication. Visibility
+readback requires a matching completed frame. Editor picking uses the
+input World snapshot synchronously.
 Source residency costs memory even when all camera pages are rejected.
 
 Independent cuts can cause false self-shadowing when a coarse receiver
@@ -2480,11 +2491,16 @@ a valid constant UV field.
 
 The [material sampler](../engine/renderer/materials/material-sampling.slang)
 computes isotropic mip levels from the longer transformed texel gradient,
-including for default trilinear filtering. It gets dimensions at level zero
-of the bound view. For a [resident suffix](#material-bindings-and-mip-demand),
-this can change the minification decision or the selected product mip
-even when the desired levels are still present. See the [odd-width
-control](DESIGN.md#addressing-and-reconstruction) for the intended behavior.
+including for default trilinear filtering. Each binding carries the cooked
+level-zero width and height in one 32-bit field. The sampler uses these
+dimensions for filter selection and mip demand. For a [resident suffix](#material-bindings-and-mip-demand),
+the sampler compares the longest dimension of the product with that of
+the bound view. Each halving drops the highest set bit by one position.
+The difference gives the first resident product level, including for
+[odd widths](DESIGN.md#addressing-and-reconstruction) and separate suffix
+allocations. Promotion and eviction can replace the texture descriptor
+while retaining the binding table. The sampler clamps in product space
+and addresses taps in the bound view.
 
 Hardware gradient estimates can differ for oblique footprints. GPU diagnostics
 and capture reports identify the effective primary sampling policy. A traced

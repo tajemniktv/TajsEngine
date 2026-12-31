@@ -403,6 +403,7 @@ struct SceneUploadStats {
     unsigned    meshes_in_use = 0;
     unsigned    mesh_uploads = 0;
     unsigned    texture_uploads = 0;
+    unsigned    material_bindings_generated = 0;
     std::size_t instance_bytes = 0;
     std::size_t culling_patch_bytes = 0;
     std::size_t gpu_deformed_bounds = 0;
@@ -424,6 +425,9 @@ struct SceneUploadStats {
     std::size_t ray_gpu_topology_bytes = 0;
     std::size_t ray_gpu_scratch_bytes = 0;
     std::size_t ray_node_upload_bytes = 0;
+    std::size_t ray_tlas_upload_bytes = 0;
+    std::size_t ray_instance_upload_bytes = 0;
+    std::size_t ray_surface_row_upload_bytes = 0;
     // Bound atlases may also contain meshes shared with another view.
     unsigned            ray_atlas_meshes = 0;
     unsigned            ray_atlas_single_leaves = 0;

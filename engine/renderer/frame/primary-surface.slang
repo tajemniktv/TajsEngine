@@ -2,6 +2,7 @@ module primary_surface;
 
 import frame.frame_data;
 import materials.material_layers;
+import geometry.scene_instance;
 import materials.material_sampling;
 import materials.pbr;
 import materials.surface_eval;
@@ -32,7 +33,7 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
         return false;
     }
     const uint row = reference.x - 1u;
-    const RayGpuMaterial source = ray_materials[row];
+    const GpuSurfaceMaterial source = scene_instances[row].material;
     const float4 uv = primary_coordinates.Load(int3(pixel, 0));
     const float4 normal = primary_shading_normal.Load(int3(pixel, 0));
     const float4 geometry = primary_geometric_normal.Load(int3(pixel, 0));
@@ -56,7 +57,7 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     output.hit.uv1 = uv.zw;
     output.hit.vertex_color = vertex_modulation;
     output.hit.distance = length(world - camera_position.xyz);
-    output.hit.instance = row;
+    output.hit.surface_row = row;
     output.hit.front_face = (reference.y & 1u) != 0u;
     output.material.geometric_normal = dot(geometric, view) >= 0.0 ? geometric : -geometric;
     const float3 shading = pbr_visible_normal(normal.xyz, output.material.geometric_normal, view);

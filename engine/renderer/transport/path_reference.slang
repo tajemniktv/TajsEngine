@@ -298,7 +298,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         const float diffuse_fraction = optical_surface ?
                 dielectric_share * (1.0 - specular_share) * material.pbr.diffuse_transmission : 0.0;
         const bool transmits = optical_fraction > 0.0 || diffuse_fraction > 0.0;
-        const bool tracked_boundary = exiting && medium_count > 0u && media[medium_count - 1u].instance == hit.instance;
+        const bool tracked_boundary = exiting && medium_count > 0u && media[medium_count - 1u].instance == hit.surface_row;
         if (closed && material.pbr.dispersion > 0.0 && color_channel < 0 && (tracked_boundary || transmits))
         {
             color_channel = min(int(path_random(random_state) * 3.0), 2);
@@ -317,7 +317,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             }
             // Preserve legacy glTF camera-inside inference. Explicit PBRT
             // camera media instead come from the authored camera component.
-            PathMedium initial_medium = path_material_medium(material.pbr, hit.instance, interface_ior);
+            PathMedium initial_medium = path_material_medium(material.pbr, hit.surface_row, interface_ior);
             initial_medium.entered_optically = diffuse_fraction == 0.0;
             media[medium_count++] = initial_medium;
             inside = true;
@@ -405,7 +405,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                 break;
             }
             path_set_current_medium(media, medium_count, background,
-                    path_boundary_medium(material.pbr, hit.instance, hit.front_face, incident_medium));
+                    path_boundary_medium(material.pbr, hit.surface_row, hit.front_face, incident_medium));
             origin = hit.position + direction * bias;
             if (primary_leg)
             {
@@ -436,8 +436,8 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         if (medium_transport)
         {
             opposite_medium = inside ? (medium_count > 1u ? media[medium_count - 2u] : background) :
-                    (closed && transmits ? path_material_medium(material.pbr, hit.instance, interface_ior) : incident_medium);
-            opposite_medium = path_boundary_medium(material.pbr, hit.instance, hit.front_face, opposite_medium);
+                    (closed && transmits ? path_material_medium(material.pbr, hit.surface_row, interface_ior) : incident_medium);
+            opposite_medium = path_boundary_medium(material.pbr, hit.surface_row, hit.front_face, opposite_medium);
         }
         if (explicit_optics)
         {
@@ -789,7 +789,7 @@ void PathGenerate(uint3 lane : SV_DispatchThreadID)
 {
     static_assert(sizeof(PathWork) <= 80, "Check the path storage allocation");
     // Reserve room for DXIL widening bool fields to 32 bits.
-    static_assert(sizeof(PathInteraction) <= 448, "Check the surface storage allocation");
+    static_assert(sizeof(PathInteraction) <= 432, "Check the surface storage allocation");
     if (all(lane.xy < path_extent))
         trace_reference<false, false, 0>(path_origin + lane.xy, lane.y * path_extent.x + lane.x);
 }
