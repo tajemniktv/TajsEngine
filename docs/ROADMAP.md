@@ -70,22 +70,27 @@ identity and material side under reflection even though projected winding
 reversed. The odd-width texture recovered its filtered values after eviction
 and camera repacking. Those results cover the measured inputs and readers.
 
-**[M1.2 — Geometry and coordinates](https://github.com/tajemniktv/TajsEngine/issues/316)**
-follows the same posed hit through a hierarchy with shear, nonuniform
-scale and reflection. Use a reopened glTF chart with a mirrored UV seam,
-skin, morph and cutout. Derive World positions, tangent frames and finite
-hit intervals independently. Compare source corners, raster visibility,
-software rays and editor placement. Check where geometry should intersect
-even though coverage rejects a hit, and where comparing local distances
-would select the wrong placement.
+[M1.2 — Geometry and coordinates](https://github.com/tajemniktv/TajsEngine/issues/316#issuecomment-8259957607)
+followed the reopened, posed chart through shear, nonuniform scale and
+reflection. Raster visibility and software rays retained the expected
+tangent frame across the mirrored seam. The cutout separated geometric
+intersection from visibility. Finite queries and picking distinguished
+the closest placement in World metres from the closest local hit.
 
-Reuse [independent controls](DESIGN.md#reference-hierarchy) for topology
-and coordinate conversion. Resolve the first unexplained difference with
-the responsible owner before changing a downstream representation.
+**[M1.3 — Texture representation](https://github.com/tajemniktv/TajsEngine/issues/317)**
+asks where a texture loses information and what that changes on a moving
+surface. Compare each step with the source and its immediate input. Separate
+normal reconstruction from block coding, test coverage at the cutoff and
+measure the scene-linear response at matched footprints. Check which
+compressed mip ranges can be published and what recovery costs. Distinguish
+catalog estimates from observed allocations and transfers.
+
+Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
+geometry and shading. Review the first unexplained difference with the
+responsible owner before changing a representation or selecting a default.
 
 | Provisional investigation | Decision |
 | --- | --- |
-| M1.3 Texture representation | How much error comes from cooking, encoding, reconstruction and changing residency? |
 | M1.4 Material evaluation | Do parameter interpretation and scattering match the declared mathematical and physical models? |
 | M1.5 Consumer agreement | Which surfaces can raster visibility, rays, shadows and picking consume together? |
 | M1.6 Integrated review | Which representations can be trusted, simplified, replaced or removed, and what remains unsupported? |

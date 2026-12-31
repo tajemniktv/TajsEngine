@@ -3,6 +3,7 @@
 #include "engine/assets/texture_product.h"
 #include "engine/project/native_project.h"
 #include "tests/support/environment.h"
+#include "tests/support/block_palette.h"
 
 #include <algorithm>
 #include <array>
@@ -213,22 +214,6 @@ TEST(AssetsL1Texture, ContentAndChannelChangesCannotReuseStalePayloads) {
     EXPECT_EQ(read(original, None).at(0), 32);
 }
 
-// Decode a BC5_UNORM component as an ideal rational BC4 palette. Hardware
-// interpolation rounding belongs to the offscreen sampling checks.
-double bc5_signed_component(TextureProduct const& product, unsigned mip, unsigned x, unsigned y, unsigned channel) {
-    auto const&   layout = product.mips.at(mip);
-    auto const    base = layout.offset + (y / 4) * layout.row_bytes + (x / 4) * 16 + channel * 8;
-    double const  a = product.bytes.at(base), b = product.bytes.at(base + 1);
-    std::uint64_t selectors = 0;
-    for (unsigned i = 0; i < 6; ++i)
-        selectors |= std::uint64_t(product.bytes.at(base + 2 + i)) << (8 * i);
-    auto const   index = (selectors >> (3 * ((y % 4) * 4 + x % 4))) & 7U;
-    double const steps = a > b ? 7 : 5;
-    double const weight = (double(index) - 1) / steps;
-    double const code = index == 0 ? a : index == 1 ? b : (a <= b && index >= 6) ? (index == 6 ? 0 : 255) : a * (1 - weight) + b * weight;
-    return code / 127.5 - 1;
-}
-
 TEST(AssetsL1Texture, LinearCapAndBc5PreservePerLevelHalfCodes) {
     // R averages 64.5 and 80 in adjacent pairs, then 72.5 after
     // rounding, whereas one reduction from the source gives 72.25.
@@ -256,7 +241,7 @@ TEST(AssetsL1Texture, LinearCapAndBc5PreservePerLevelHalfCodes) {
                     EXPECT_EQ(raw.bytes.at(mip.offset + 4 * x + c), expected[c]);
                 // Only two codes per plane, both representable as BC5 endpoints.
                 for (unsigned c = 0; c < 2; ++c)
-                    EXPECT_NEAR((bc5_signed_component(blocks, level, x, 0, c) + 1) * 127.5, expected[c], 1.e-10);
+                    EXPECT_NEAR(test::block_channel(blocks, level, x, 0, c) * 255, expected[c], 1.e-10);
             }
         }
     }
@@ -309,8 +294,8 @@ TEST(AssetsL1Texture, NormalFilteringSeparatesReconstructionFromBlockEncoding) {
                         // RG8 control uses the identical uncompressed R,G bytes
                         // at this mip. No project format or sampler is changed.
                         auto const rg = reconstruct(xyz[0], xyz[1]);
-                        auto const bc =
-                            reconstruct(bc5_signed_component(blocks, level, x, y, 0), bc5_signed_component(blocks, level, x, y, 1));
+                        auto const bc = reconstruct(2 * test::block_channel(blocks, level, x, y, 0) - 1,
+                                                    2 * test::block_channel(blocks, level, x, y, 1) - 1);
                         EXPECT_LT(angular_error(bc, rg), .01);
                         double const loss = angular_error(rg, xyz);
                         if (scale < 0)

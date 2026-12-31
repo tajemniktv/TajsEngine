@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "tests/support/block_palette.h"
 #include "tests/support/imported_panel.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
@@ -11,6 +12,7 @@
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/materials/material_mips.h"
 #include "engine/graphics/diagnostics/adapter_identity.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/renderer/materials/texture_product_upload.h"
 #include "engine/assets/asset_database.h"
 #include "engine/assets/texture_product.h"
@@ -21,6 +23,8 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <numeric>
 #include <iostream>
 #include <numbers>
 #include <stdexcept>
@@ -195,6 +199,13 @@ Color lerp(Color a, Color b, double weight) {
     return a;
 }
 
+Color bilinear(int size, Vec2 uv, auto const& at) {
+    auto const x = static_cast<double>(uv[0]) * size - .5;
+    auto const y = static_cast<double>(uv[1]) * size - .5;
+    auto const ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
+    return lerp(lerp(at(ix, iy), at(ix + 1, iy), x - ix), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), x - ix), y - iy);
+}
+
 Color level_sample(unsigned level, Vec2 uv, unsigned sampler, bool nearest) {
     auto const size = 8 >> level;
     auto const at = [&](int x, int y) {
@@ -203,10 +214,7 @@ Color level_sample(unsigned level, Vec2 uv, unsigned sampler, bool nearest) {
     if (nearest) {
         return at(static_cast<int>(std::floor(uv[0] * size)), static_cast<int>(std::floor(uv[1] * size)));
     }
-    auto const x = static_cast<double>(uv[0]) * size - .5;
-    auto const y = static_cast<double>(uv[1]) * size - .5;
-    auto const ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
-    return lerp(lerp(at(ix, iy), at(ix + 1, iy), x - ix), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), x - ix), y - iy);
+    return bilinear(size, uv, at);
 }
 
 Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
@@ -236,7 +244,7 @@ Color expected(Probe const& probe, renderer::GpuTextureBinding const& binding) {
 }
 
 std::vector<std::uint8_t> sample_texture(graphics::Device& device, std::filesystem::path const& assets, Fixture const& data,
-                                         graphics::SampledTextureUpload texture) {
+                                         graphics::SampledTextureUpload texture, std::string_view measurement = {}) {
     auto const               shader = "TextureSampling.dxil";
     graphics::DescriptorHeap views(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, texture_count + 1U,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, L"Sampler regression views");
@@ -312,8 +320,35 @@ std::vector<std::uint8_t> sample_texture(graphics::Device& device, std::filesyst
     list.SetComputeRootDescriptorTable(3U, views.gpu(texture_count));
     list.SetComputeRoot32BitConstant(4U, static_cast<unsigned>(data.probes.size()), 0U);
     list.SetPipelineState(pipeline.Get());
-    list.Dispatch((static_cast<unsigned>(data.probes.size()) + 63U) / 64U, 1U, 1U);
-    device.submit(true);
+    auto const dispatch = [&] { list.Dispatch((static_cast<unsigned>(data.probes.size()) + 63U) / 64U, 1U, 1U); };
+    if (!measurement.empty() && device.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps &&
+        !device.diagnostics_status().gpu_validation) {
+        constexpr unsigned      batches = 12;
+        graphics::GpuTimestamps timer(device, batches);
+        timer.stamp(list, 0);
+        for (unsigned batch = 1; batch <= batches; ++batch) {
+            for (unsigned i = 0; i < 32; ++i) {
+                dispatch();
+                graphics::Device::order_uav(list, output.Get(), D3D12_BARRIER_SYNC_ALL_SHADING);
+            }
+            timer.stamp(list, batch);
+        }
+        timer.resolve(list);
+        device.submit(true);
+        auto const times = timer.read_result();
+        std::cout << measurement << " GPU us/dispatch after three warmups";
+        for (unsigned i = 3; i < batches; ++i) {
+            if (times.intervals.at(i) == diagnostics::Status::Valid) {
+                std::cout << ' ' << times.milliseconds.at(i) * 1000 / 32;
+            } else {
+                std::cout << " missing";
+            }
+        }
+        std::cout << '\n';
+    } else {
+        dispatch();
+        device.submit(true);
+    }
     auto pixels = device.read_texture_2d(*output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (pixels.size() != data.probes.size() * 16U) {
         throw std::runtime_error("Texture sampler readback size mismatch.");
@@ -739,6 +774,112 @@ TEST(RendererTextureSamplingGpu, OddWidthMipEvictionAndPromotion) {
     EXPECT_EQ(masked.material_bindings_generated + masked.texture_uploads, 0U);
     ASSERT_NO_FATAL_FAILURE(read("combined transparent", 0, 0));
     ASSERT_NO_FATAL_FAILURE(check_shadow(false));
+}
+
+TEST(RendererTextureSamplingGpu, CompressedSuffixRecovery) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    // The pinned tail currently stops before the first incompatible level.
+    // 264 can start at 132, but the next width (66) cannot be allocated.
+    struct Case {
+        unsigned width, height, base;
+    };
+    for (auto [width, height, base] : {Case{128, 32, 1}, Case{132, 32, 0}, Case{256, 64, 2}, Case{260, 64, 0}, Case{264, 64, 1}}) {
+        SCOPED_TRACE(width);
+        auto  world = test::world();
+        auto& camera = world.camera;
+        camera.position = {0, 0, -6};
+        camera.projection_kind = scene::CameraProjection::Orthographic;
+        camera.orthographic_width_m = camera.orthographic_height_m = 2;
+        auto& box = world.sections.emplace_back(test::section(1));
+        auto  mesh = std::make_shared<assets::MeshAsset>(*box.mesh);
+        for (auto& v : mesh->vertices) {
+            v.uv = {.5F / width, .5F / height};
+        }
+        box.mesh = mesh;
+        world.bounds = box.bounds = test::bounds(box);
+        box.material.roughness = 1;
+        auto& binding = box.material.metallic_roughness_texture;
+        binding.address_u = binding.address_v = assets::TextureAddress::Clamp;
+        binding.compression = assets::TextureCompression::BC5MetallicRoughness;
+        // First texel of each level reads 224, 128, 80 under clamped box
+        // reduction. Each block contains at most two values on each axis.
+        core::RgbaImage image{width, height, {}};
+        for (unsigned i = 0; i < width * height; ++i) {
+            image.pixels.append_range(std::array<std::uint8_t, 4>{0, static_cast<std::uint8_t>(i % 4 ? 32 : 224), 48, 255});
+        }
+        binding.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
+        unsigned levels = 0, full = 0, tail = 0;
+        for (unsigned w = width, h = height;; w = std::max(1U, w / 2), h = std::max(1U, h / 2)) {
+            unsigned const bytes = 16 * ((w + 3) / 4) * ((h + 3) / 4);
+            full += bytes;
+            if (levels++ >= base) {
+                tail += bytes;
+            }
+            if (w == 1 && h == 1) {
+                break;
+            }
+        }
+        Renderer view(device, test::shader_assets());
+        view.resize(64, 64);
+        FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
+        frame.material_mip_upload_kib = 64;
+        view.set_interactive_world(world, frame);
+        auto const& m = view.material_mips();
+        auto const  initial = m.uploaded_bytes;
+        EXPECT_EQ(initial, tail);
+        auto const inspect = [&](char const* step, unsigned bound, unsigned desired, bool pending) {
+            auto const textures = view.footprints().textures;
+            ASSERT_EQ(textures.size(), 1U);
+            auto const& t = textures.front();
+            auto const  memory = device.gpu_memory_snapshot();
+            std::cout << std::format(
+                "BC5 {}x{} {} full={} tail={} requested={} admitted={} bound={} pending={} resident_B={} pending_B={} uploaded={} copied={} reused={} materials={} optional={} retiring={}\n",
+                width, height, step, full, tail, m.requested_mip, m.admitted_mip, t.stream ? t.stream->resident : 0, m.pending,
+                m.resident_bytes, m.pending_bytes, m.uploaded_bytes, m.copied_bytes, m.reused_bytes,
+                memory.subsystem(graphics::MemorySubsystem::Materials).allocated_bytes, memory.streaming.allocated_bytes,
+                memory.streaming.pending_retirement_bytes);
+            EXPECT_EQ(t.format, DXGI_FORMAT_BC5_UNORM);
+            EXPECT_EQ(t.levels, levels - bound);
+            EXPECT_EQ(t.width >> t.first_mip, width >> bound);
+            EXPECT_EQ(t.height >> t.first_mip, height >> bound);
+            EXPECT_EQ(t.payload_bytes, bound ? tail : full);
+            EXPECT_EQ(m.pending, unsigned(pending));
+            EXPECT_EQ(m.pending_bytes, pending ? full : 0U);
+            EXPECT_EQ(m.resident_bytes, tail + (!bound && base ? full : 0U));
+            if (base) {
+                ASSERT_TRUE(t.stream);
+                EXPECT_EQ(t.stream->requested, desired);
+                EXPECT_EQ(t.stream->admitted, desired);
+                EXPECT_EQ(t.stream->resident, bound);
+            } else {
+                EXPECT_FALSE(t.stream);
+                EXPECT_EQ(t.pin, MaterialMipPin::CompleteTail);
+            }
+        };
+        auto const draw = [&](char const* step, unsigned bound) {
+            view.draw(camera, frame);
+            ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+            ASSERT_NO_FATAL_FAILURE(inspect(step, bound, 0, bound != 0));
+            auto const         value = view.capture_linear(Output::Normals).pixels.at(4 * (32 * 64 + 32) + 3) * 255;
+            constexpr unsigned green[]{224, 128, 80};
+            std::cout << std::format("BC5 {} {} expected={} roughness={}\n", width, step, green[bound], value);
+            EXPECT_NEAR(value, green[bound], 2);
+        };
+        ASSERT_NO_FATAL_FAILURE(draw("cold", base));
+        device.wait_idle();
+        ASSERT_NO_FATAL_FAILURE(draw("full", 0));
+        auto away = camera;
+        away.position.x = 10;
+        view.prepare(away, frame);
+        ASSERT_NO_FATAL_FAILURE(inspect("away", base, base, false));
+        ASSERT_NO_FATAL_FAILURE(draw("return", base));
+        device.wait_idle();
+        ASSERT_NO_FATAL_FAILURE(draw("restored", 0));
+        EXPECT_EQ(m.uploaded_bytes - initial, 2 * (full - tail));
+        EXPECT_EQ(m.copied_bytes + m.reused_bytes, base ? 2 * tail : 0);
+        EXPECT_EQ(m.pending_bytes, 0U);
+    }
 }
 
 TEST(RendererTextureSamplingGpu, DirectHeapIndexing) {
@@ -1404,5 +1545,420 @@ TEST(RendererTextureSamplingGpu, L1IndependentBC5Selectors) {
         EXPECT_NEAR(actual[1], green[selector], selector < 2 || selector >= 6 ? 1e-6 : .6 / 128 + 1e-6) << i;
         EXPECT_EQ(actual[2], 0);
         EXPECT_EQ(actual[3], 1);
+    }
+}
+
+namespace {
+using test::tm1::Vec;
+using test::tm1::unit;
+struct Distribution {
+    std::vector<double> values;
+    void report(std::string_view label) {
+        std::ranges::sort(values);
+        auto const n = values.size();
+        std::cout << std::format("{} n={} mean/p95/p99/max {:.6g} {:.6g} {:.6g} {:.6g}\n", label, n,
+                                 std::accumulate(values.begin(), values.end(), 0.) / n, values[(95 * n - 1) / 100],
+                                 values[(99 * n - 1) / 100], values.back());
+    }
+};
+
+double angle(Vec a, Vec b) {
+    return 360 / std::numbers::pi * std::asin(std::min(1., .5 * std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])));
+}
+
+Vec direction(Color const& t, bool xy = false) {
+    double x = 2 * t[0] - 1, y = 2 * t[1] - 1;
+    return unit({x, y, xy ? std::sqrt(std::max(0., 1 - x * x - y * y)) : 2 * t[2] - 1});
+}
+
+// Each vector holds level zero, level one, then the same displaced
+// trilinear footprint. Compare like footprints in every representation.
+constexpr unsigned patch = 64, count = patch * patch, centers = count + count / 4;
+using Samples = std::vector<Color>;
+void filter_patch(Samples& values) {
+    for (unsigned i = 0; i < count; ++i) {
+        Vec2 uv{(i % patch + .75F) / patch, (i / patch + 1.F) / patch};
+        auto level = [&](int size, unsigned offset) {
+            return bilinear(size, uv, [&](int x, int y) { return values.at(offset + address(x, size, 1) + size * address(y, size, 1)); });
+        };
+        values.push_back(lerp(level(patch, 0), level(patch / 2, count), .5));
+    }
+}
+
+void reduce_patch(Samples& values) {
+    for (unsigned i = 0; i < count / 4; ++i) {
+        auto const j = 2 * (i % (patch / 2) + patch * (i / (patch / 2)));
+        values.push_back(lerp(lerp(values[j], values[j + 1], .5), lerp(values[j + patch], values[j + patch + 1], .5), .5));
+    }
+    filter_patch(values);
+}
+
+// Compare the same interior pixels along a one-texel camera move.
+// The centroid tracks displacement even when several pixels tie for peak.
+void compare_highlight(graphics::Device& device, std::string_view name, core::RgbaImage const& image) {
+    using namespace renderer;
+    auto  world = test::world();
+    auto& camera = world.camera;
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = camera.orthographic_height_m = 1;
+    auto& m = world.sections.emplace_back(test::section(1)).material;
+    m.metallic = 0;
+    m.specular_factor = 1;
+    m.index_of_refraction = 1.5F;
+    m.normal_texture.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
+    auto& light = world.lights.front();
+    light.entity = 2;
+    light.properties.shadows = false;
+    light.properties.intensity = 1;
+    light.properties.color = {1, 1, 1};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    select_frame_output(frame, Output::DirectSpecular);
+    Renderer view(device, test::shader_assets());
+    view.resize(patch, patch);
+    for (float roughness : {.25F, .5F}) {
+        for (bool oblique : {false, true}) {
+            m.roughness = roughness;
+            light.properties.direction = oblique ? DirectX::XMFLOAT3{-.6F, 0, -.8F} : DirectX::XMFLOAT3{0, 0, -1};
+            constexpr unsigned                        frames = 5, side = patch - 4, interior = side * side, pairs = interior * (frames - 1);
+            std::vector<float>                        reference;
+            std::vector<double>                       previous(count);
+            double                                    error = 0, energy = 0, temporal = 0, shift = 0, motion = 0;
+            std::array<std::array<double, 2>, frames> positions{};
+            for (bool compressed : {false, true}) {
+                m.normal_texture.compression = compressed ? assets::TextureCompression::BC5 : assets::TextureCompression::None;
+                test::publish(view, world, false);
+                for (unsigned step = 0; step < frames; ++step) {
+                    camera.position = {.25F * step / patch, 0, -6};
+                    view.draw(camera, frame);
+                    ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+                    auto const textures = view.footprints().textures;
+                    ASSERT_EQ(textures.size(), 1U);
+                    ASSERT_EQ(textures.front().format, compressed ? DXGI_FORMAT_BC5_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
+                    auto const ids = view.capture_surface_ids();
+                    auto const pixels = view.capture_linear(Output::DirectSpecular);
+                    double     sum = 0, sx = 0, sy = 0;
+                    for (unsigned y = 2; y < patch - 2; ++y) {
+                        for (unsigned x = 2; x < patch - 2; ++x) {
+                            auto const i = y * patch + x;
+                            ASSERT_EQ(ids.pixels.at(i), 1U);
+                            auto const r = pixels.pixels.at(4 * i);
+                            ASSERT_GE(r, 0);
+                            sum += r;
+                            sx += x * r;
+                            sy += y * r;
+                            if (!compressed) {
+                                reference.push_back(r);
+                                energy += double(r) * r;
+                                if (step) {
+                                    motion += std::pow(r - previous[i], 2);
+                                }
+                                previous[i] = r;
+                            } else {
+                                double const delta = double(r) - reference.at(step * interior + (y - 2) * side + x - 2);
+                                error += delta * delta;
+                                if (step) {
+                                    temporal += std::pow(delta - previous[i], 2);
+                                }
+                                previous[i] = delta;
+                            }
+                        }
+                    }
+                    ASSERT_GT(sum, 0);
+                    if (!compressed) {
+                        positions[step] = {sx / sum, sy / sum};
+                    } else {
+                        shift = std::max(shift, std::hypot(sx / sum - positions[step][0], sy / sum - positions[step][1]));
+                    }
+                }
+            }
+            EXPECT_GT(motion, 0);
+            EXPECT_TRUE(std::isfinite(error));
+            EXPECT_GT(error, 0);
+            std::cout << std::format(
+                "Highlight {} rough={} oblique={} RMS={:.6g} relative={:.6g} motion={:.6g} temporal={:.6g} centroid_px={:.6g}\n", name,
+                roughness, oblique, std::sqrt(error / reference.size()), std::sqrt(error / energy), std::sqrt(motion / pairs),
+                std::sqrt(temporal / pairs), shift);
+        }
+    }
+}
+
+void measure_patch(graphics::Device& device, std::string_view name, core::RgbaImage const& image, assets::TextureCompression codec,
+                   Samples source = {}) {
+    using enum assets::TextureCompression;
+    bool const     normal = codec == BC5, mask = codec == BC3;
+    unsigned const first = mask ? 3 : normal ? 0 : 1, channels = mask ? 1 : 2;
+    auto const     space = mask ? assets::TextureColorSpace::SRgb : assets::TextureColorSpace::Linear;
+    auto const     raw = assets::build_texture_product(image, {space, None}, {.enabled = false});
+    auto const     bc = assets::build_texture_product(image, {space, codec}, {.enabled = false});
+    ASSERT_EQ(raw.bytes.size(), 21844U);
+    ASSERT_EQ(bc.bytes.size(), 5488U);
+    ASSERT_TRUE(std::ranges::equal(image.pixels, std::span(raw.bytes).first(4 * count)));
+    std::cout << "Signal " << name << " RGBA8=" << raw.bytes.size() << " BC=" << bc.bytes.size() << '\n';
+    Fixture data;
+    data.bindings.push_back({.sampler = 4U});
+    // A cap exercises the area reducer used before block encoding. The
+    // uncompressed power-of-two chain can use a different reduction path.
+    auto const mip = assets::build_texture_product(image, {space, None, false, patch / 2}, {.enabled = false});
+    auto const recoded = assets::build_texture_product({patch / 2, patch / 2, mip.bytes}, {space, codec, false}, {.enabled = false});
+    ASSERT_TRUE(std::ranges::equal(recoded.bytes, std::span(bc.bytes).subspan(bc.mips.at(1).offset, count / 4)));
+    Samples decoded, precode, ideal;
+    for (unsigned i = 0; i < centers; ++i) {
+        auto const     size = i < count ? patch : patch / 2;
+        unsigned const x = i % size, y = i / size % size;
+        data.probes.push_back({1, 0, {(x + .5F) / size, (y + .5F) / size}, {1.F / size, 0}, {0, 1.F / size}});
+        Color a{}, b{};
+        for (unsigned c = 0; c < 4; ++c) {
+            a[c] = raw.bytes.at(4 * i + c) / 255.;
+        }
+        for (unsigned c = 0; c < channels; ++c) {
+            b[first + c] = test::block_channel(bc, i >= count, x, y, c);
+        }
+        auto uncompressed = a;
+        if (i >= count) {
+            for (unsigned c = 0; c < 4; ++c) {
+                uncompressed[c] = mip.bytes.at(4 * (i - count) + c) / 255.;
+            }
+        }
+        precode.push_back(uncompressed);
+        decoded.push_back(a);
+        ideal.push_back(b);
+    }
+    Samples reduced(decoded.begin(), decoded.begin() + count);
+    reduce_patch(reduced);
+    if (source.empty()) {
+        source = reduced;
+    } else {
+        reduce_patch(source);
+    }
+    filter_patch(precode);
+    filter_patch(ideal);
+    for (unsigned op : {0U, 2U}) {
+        if (!normal && op) {
+            break;
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            float const step = std::sqrt(2.F) / patch;
+            data.probes.push_back({1, op, {(i % patch + .75F) / patch, (i / patch + 1.F) / patch}, {step, 0}, {0, step}});
+        }
+    }
+    // Equal-output timing control. Aligned bars retain two exactly
+    // representable endpoints per channel through both sampled levels.
+    if (codec == BC5MetallicRoughness) {
+        auto bars = image;
+        for (unsigned i = 0; i < count; ++i) {
+            bars.pixels[4 * i + 1] = i & 4 ? 224 : 32;
+            bars.pixels[4 * i + 2] = (i / patch) & 4 ? 176 : 48;
+        }
+        auto const run = [&](auto format) {
+            auto const product = assets::build_texture_product(bars, {space, format}, {.enabled = false});
+            return sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(product, L"Aligned bars"),
+                                  format == None ? "bars RGBA" : "bars BC");
+        };
+        auto const plain = run(None), encoded = run(codec);
+        using Pixel = std::array<float, 4>;
+        for (unsigned i = 0; i < data.probes.size(); ++i) {
+            auto const gb = test::read_pixel<Pixel>(plain, i), rg = test::read_pixel<Pixel>(encoded, i);
+            ASSERT_NEAR(gb[1], rg[0], 2. / 255);
+            ASSERT_NEAR(gb[2], rg[1], 2. / 255);
+        }
+    }
+
+    Samples gpu[2];
+    for (unsigned k = 0; k < 2; ++k) {
+        data.bindings[1].flags = k && normal ? 2 : 0;
+        auto const bytes =
+            sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(k ? bc : raw, L"Lossy patch"),
+                           std::format("{} {}", name, k ? "BC" : "RGBA"));
+        Distribution center_error, filter_error;
+        for (unsigned i = 0; i < centers + count; ++i) {
+            auto const pixel = test::read_pixel<std::array<float, 4>>(bytes, i);
+            Color      value{};
+            for (unsigned c = 0; c < channels + (normal && !k); ++c) {
+                auto const channel = first + c;
+                value[channel] = pixel[k && !mask ? c : channel];
+                if (i < centers) {
+                    auto const error = std::abs(value[channel] - (k ? ideal : decoded)[i][channel]);
+                    ASSERT_LE(error, k ? 1. / 128 + 1e-6 : 1e-6) << i;
+                    center_error.values.push_back(error);
+                    ASSERT_LE(std::abs(precode[i][channel] - reduced[i][channel]), .5 / 255 + 1e-6);
+                    ASSERT_LE(std::abs(decoded[i][channel] - reduced[i][channel]), .5 / 255 + 1e-6);
+                } else {
+                    auto const error = std::abs(value[channel] - gpu[k][i][channel]);
+                    ASSERT_LE(error, 2. / 255) << i;
+                    filter_error.values.push_back(error);
+                }
+            }
+            if (i < centers) {
+                gpu[k].push_back(value);
+                if (i + 1 == centers) {
+                    filter_patch(gpu[k]);
+                }
+            } else {
+                gpu[k][i] = value;
+                if (normal) {
+                    auto const n = test::read_pixel<std::array<float, 4>>(bytes, i + count);
+                    auto const expected = direction(value, k != 0);
+                    for (unsigned c = 0; c < 3; ++c) {
+                        ASSERT_NEAR(n[c], expected[c], .0005) << i;
+                    }
+                }
+            }
+        }
+        center_error.report("GPU center");
+        filter_error.report("GPU filter");
+    }
+    if (normal) {
+        ASSERT_NO_FATAL_FAILURE(compare_highlight(device, name, image));
+    }
+    for (auto start : {0U, count, centers}) {
+        std::cout << name << ' ' << (start == 0 ? "base" : start == count ? "mip1" : "LOD0.5") << '\n';
+        auto const end = start + (start == count ? count / 4 : count);
+        if (normal) {
+            Distribution quantization, rounding, conversion, coding, reconstruction, total, reduction, branch, original_xy;
+            for (unsigned i = start; i < end; ++i) {
+                auto const original = direction(source[i]), raw_n = direction(gpu[0][i]), xy = direction(gpu[0][i], true),
+                           encoded = direction(ideal[i], true), result = direction(gpu[1][i], true);
+                quantization.values.push_back(angle(original, direction(reduced[i])));
+                rounding.values.push_back(angle(direction(reduced[i]), raw_n));
+                conversion.values.push_back(angle(raw_n, xy));
+                auto const pre = direction(precode[i], true);
+                original_xy.values.push_back(angle(original, direction(source[i], true)));
+                branch.values.push_back(angle(xy, pre));
+                coding.values.push_back(angle(pre, encoded));
+                reconstruction.values.push_back(angle(encoded, result));
+                total.values.push_back(angle(original, result));
+                if (start == count) {
+                    for (unsigned x : {0U, 1U}) {
+                        for (unsigned y : {0U, 1U}) {
+                            reduction.values.push_back(
+                                angle(original, direction(source[2 * ((i - count) % 32) + (2 * ((i - count) / 32) + y) * patch + x])));
+                        }
+                    }
+                }
+            }
+            if (start == count) {
+                reduction.report("box vs children");
+            }
+            quantization.report("source to byte");
+            rounding.report("byte to RGBA tap");
+            original_xy.report("original XYZ to XY");
+            conversion.report("RGBA to XY");
+            branch.report("XY tap to precode");
+            coding.report("XY to palette");
+            reconstruction.report("palette to GPU");
+            if (name == "normal" && start == 0) {
+                unsigned offset = 0;
+                for (auto band : {"smooth", "alternating", "grazing", "non-unit"}) {
+                    Distribution errors;
+                    errors.values.assign(total.values.begin() + offset, total.values.begin() + offset + count / 4);
+                    errors.report(band);
+                    offset += count / 4;
+                }
+            }
+            total.report("source to GPU");
+        } else {
+            for (unsigned c = first; c < first + channels; ++c) {
+                Distribution rounding, coding, total, palette_error, hardware;
+                unsigned     gain = 0, loss = 0, covered = 0;
+                for (unsigned i = start; i < end; ++i) {
+                    double a = source[i][c], b = gpu[0][i][c], d = gpu[1][i][c];
+                    rounding.values.push_back(std::abs(a - b));
+                    coding.values.push_back(std::abs(b - d));
+                    total.values.push_back(std::abs(a - d));
+                    palette_error.values.push_back(std::abs(precode[i][c] - ideal[i][c]));
+                    hardware.values.push_back(std::abs(ideal[i][c] - d));
+                    covered += b >= .5;
+                    gain += b < .5 && d >= .5;
+                    loss += b >= .5 && d < .5;
+                }
+                std::cout << "channel " << c << " raw covered=" << covered << " gains=" << gain << " losses=" << loss << '\n';
+                rounding.report("source to RGBA");
+                palette_error.report("precode to palette");
+                hardware.report("palette to GPU");
+                coding.report("RGBA to BC");
+                total.report("source to BC");
+            }
+        }
+    }
+}
+} // namespace
+
+TEST(RendererTextureSamplingGpu, LossyMaterialSignals) {
+    using enum assets::TextureCompression;
+    graphics::Device device(test::validation());
+    // Horizontal bands isolate a smooth ramp, alternating directions,
+    // a grazing angle and deliberately non-unit vectors. The packed
+    // channels agree above the midline and vary independently below it.
+    Samples         source;
+    core::RgbaImage normals{patch, patch, {}}, packed{patch, patch, {}};
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned     x = i % patch, y = i / patch;
+        double const u = (x - 31.5) / 32, v = (y % 16 - 7.5) / 8;
+        double const a = y < 16 ? .6 * u : y < 32 ? (x % 2 ? 1 : -1) * (.6 + .2 * u) : y < 48 ? .978 + .015 * u : .75 * u;
+        double const b = y < 32 ? .42 * v : y < 48 ? .09 * v : .5 * v;
+        double const scale = y >= 48 ? .55 : 1;
+        source.push_back({.5 + .5 * scale * a, .5 + .5 * scale * b, .5 + .5 * scale * std::sqrt(1 - a * a - b * b), 1});
+        for (double value : source.back()) {
+            normals.pixels.push_back(static_cast<std::uint8_t>(std::lround(255 * value)));
+        }
+        auto const rough = static_cast<std::uint8_t>((x > y ? 128 : 0) + (x * 7 + y * 13) % 128);
+        auto const metal = static_cast<std::uint8_t>(y < 32 ? rough : (x % 7 < 3 ? 210 : 0) + (x * 13 + y * 7) % 46);
+        auto const alpha = static_cast<std::uint8_t>(x % 9 == 0 ? 255 : y % 7 == 0 ? 0 : 120 + (x + 3 * y) % 16);
+        packed.pixels.append_range(std::array<std::uint8_t, 4>{0, rough, metal, alpha});
+    }
+    ASSERT_NO_FATAL_FAILURE(measure_patch(device, "normal", normals, BC5, source));
+    ASSERT_NO_FATAL_FAILURE(measure_patch(device, "GB", packed, BC5MetallicRoughness));
+    ASSERT_NO_FATAL_FAILURE(measure_patch(device, "alpha", packed, BC3));
+}
+
+TEST(RendererTextureSamplingGpu, LabNormalSignals) {
+    auto const root = test::fixtures().parent_path().parent_path() / "projects/Lab/Content/Source/HiddenAlley/textures";
+    struct Map {
+        char const*   file;
+        unsigned      size;
+        std::uint64_t signature;
+    };
+    // FNV-1a over independently decoded 16-bit RGB words, in row order
+    // across the central 64x64 crop. Alpha does not encode direction.
+    constexpr Map maps[] = {{"Facade019A_1K-PNG_NormalGL.png", 1024, 0x16d3c6d243f2f418ULL},
+                            {"hidden_alley_facade_01_nor_gl.png", 4096, 0x6c93acabc0b83989ULL}};
+    for (auto const& map : maps) {
+        if (!std::filesystem::exists(root / map.file)) {
+            GTEST_SKIP() << map.file;
+        }
+    }
+    graphics::Device device(test::validation());
+    for (auto const& map : maps) {
+        std::ifstream             stream(root / map.file, std::ios::binary);
+        std::vector<std::uint8_t> bytes(std::filesystem::file_size(root / map.file));
+        ASSERT_TRUE(stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
+        auto const precise = platform::decode_texture_unorm(bytes);
+        auto const decoded = platform::decode_texture_image(bytes);
+        ASSERT_EQ(precise.width, map.size);
+        ASSERT_EQ(precise.height, map.size);
+        ASSERT_EQ(decoded.width, map.size);
+        ASSERT_EQ(decoded.height, map.size);
+        std::uint64_t   signature = 14695981039346656037ULL;
+        core::RgbaImage image{patch, patch, {}};
+        Samples         source;
+        for (unsigned i = 0; i < count; ++i) {
+            auto const start = (map.size - patch) / 2;
+            auto const offset = 4 * ((start + i / patch) * map.size + start + i % patch);
+            Color      value{};
+            for (unsigned c = 0; c < 4; ++c) {
+                value[c] = precise.pixels[offset + c];
+                if (c != 3) {
+                    signature = (signature ^ static_cast<unsigned>(std::lround(value[c] * 65535))) * 1099511628211ULL;
+                }
+                image.pixels.push_back(decoded.pixels[offset + c]);
+            }
+            source.push_back(value);
+        }
+        ASSERT_EQ(signature, map.signature);
+        ASSERT_NO_FATAL_FAILURE(measure_patch(device, map.file, image, assets::TextureCompression::BC5, source));
     }
 }
