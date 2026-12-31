@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "tests/support/imported_panel.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 #include "tests/support/tm1_specular.h"
@@ -379,7 +380,155 @@ void check_mip(float green, float dx, unsigned base) {
                              level - static_cast<long>(base), mip_code(nearest_product(dx, base)));
     EXPECT_TRUE(matches_mip(code, dx, base)) << "dx=" << dx << " base=" << base << " code=" << code;
 }
+// Integrate a piecewise constant source on an integer subpixel grid. Each
+// destination pixel spans source.width x source.height little rectangles.
+// This counts repeated samples instead of using the cooker's overlap weights.
+core::RgbaImage area_reference(core::RgbaImage const& source) {
+    core::RgbaImage next{std::max(source.width / 2, 1U), std::max(source.height / 2, 1U), {}};
+    unsigned const  count = source.width * source.height;
+    for (unsigned y = 0; y < next.height; ++y) {
+        for (unsigned x = 0; x < next.width; ++x) {
+            std::array<unsigned, 4> sum{};
+            for (unsigned i = 0; i < count; ++i) {
+                unsigned const sx = (x * source.width + i % source.width) / next.width;
+                unsigned const sy = (y * source.height + i / source.width) / next.height;
+                for (unsigned c = 0; c < 4; ++c)
+                    sum[c] += source.pixels.at(4 * (sy * source.width + sx) + c);
+            }
+            for (auto total : sum)
+                next.pixels.push_back(static_cast<std::uint8_t>((total + count / 2) / count));
+        }
+    }
+    return next;
+}
 } // namespace
+
+TEST(RendererTextureSamplingGpu, ImportedPanelTrilinear) {
+    auto       expected_level = test::panel_image(test::Panel::Odd, 1);
+    auto const product = assets::build_texture_product(expected_level, {}, {.enabled = false});
+    ASSERT_EQ(product.mips.size(), 8U);
+    ASSERT_EQ(product.bytes.size(), 21980U);
+    for (auto const& level : product.mips) {
+        ASSERT_EQ(level.width, expected_level.width);
+        ASSERT_EQ(level.height, expected_level.height);
+        ASSERT_LE(level.offset + expected_level.pixels.size(), product.bytes.size());
+        ASSERT_TRUE(std::ranges::equal(std::span(product.bytes).subspan(level.offset, expected_level.pixels.size()), expected_level.pixels))
+            << level.width;
+        expected_level = area_reference(expected_level);
+    }
+    graphics::Device device(test::validation());
+    Fixture          data;
+    data.bindings.push_back({.sampler = 4U});
+    data.bindings.back().set_product_extent(129, 32);
+    // Independent taps at uv*extent - 0.5, clamped per neighbor. At (0,0)
+    // green mixes 216 and 119, then 119 and 73. Neither nearest nor a
+    // constant level can give both answers. Outside UVs distinguish wrap.
+    struct Tap {
+        Vec2  uv;
+        float lod;
+        Color full, suffix;
+    };
+    constexpr Tap taps[]{
+        // Magnification halfway between four texels at the first corner.
+        {{1.F / 129, 1.F / 32}, -1.F, {30, 120, 34.5, 255}, {30, 119, 35, 255}},
+        {{0, 0}, .5F, {25, 167.5, 33.5, 255}, {30, 119, 35, 255}},
+        {{0, 0}, 1.5F, {40, 96, 37.5, 255}, {40, 96, 37.5, 255}},
+        {{.5F, .375F}, .5F, {185.5, 144, 89.75, 255}, {185.5, 72, 90, 255}},
+        {{-.01F, .129F}, .5F, {68.914, 167.5, 50.39, 255}, {70.664, 119, 50.64, 255}},
+        {{1.01F, .8F}, .5F, {160.55, 167.5, 157.75, 255}, {158.8, 119, 158, 255}},
+        {{.007F, .93F}, .5F, {187.5405, 128.812, 178.55, 255}, {187.88, 119, 178.8, 255}},
+    };
+    for (auto const& tap : taps)
+        data.probes.push_back({1, 0, tap.uv, {std::exp2(tap.lod) / 129, 0}, {}});
+    auto       suffix = product;
+    auto const skip = product.mips[1].offset;
+    suffix.mips.erase(suffix.mips.begin());
+    suffix.bytes.erase(suffix.bytes.begin(), suffix.bytes.begin() + skip);
+    for (auto& mip : suffix.mips)
+        mip.offset -= skip;
+    for (bool coarse : {false, true, false}) {
+        auto const pixels =
+            sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(coarse ? suffix : product, L"Panel ORM"));
+        for (unsigned i = 0; i < std::size(taps); ++i) {
+            auto const  actual = test::read_pixel<std::array<float, 4>>(pixels, i);
+            auto const& expected = coarse ? taps[i].suffix : taps[i].full;
+            std::cout << std::format("tap={} base={} rgb={} {} {} expected={} {} {}\n", i, int(coarse), actual[0] * 255, actual[1] * 255,
+                                     actual[2] * 255, expected[0], expected[1], expected[2]);
+            for (unsigned c = 0; c < 4; ++c)
+                EXPECT_NEAR(actual[c] * 255, expected[c], 2) << i << "/" << c;
+        }
+    }
+    data.probes.clear();
+    for (float u : {.359375F, .375F, .390625F})
+        data.probes.push_back({1, 8, {u, .5F}, {}, {}});
+    data.bindings.back().set_product_extent(16, 8);
+    auto const mask = assets::build_texture_product(test::panel_image(test::Panel::Original, 0),
+                                                    {.color_space = assets::TextureColorSpace::SRgb}, {.enabled = false});
+    auto const alpha = sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(mask, L"Panel mask"));
+    for (unsigned i = 0; i < 3; ++i) {
+        auto value = test::read_pixel<std::array<float, 4>>(alpha, i);
+        EXPECT_EQ(value[0], .75F - .25F * i);
+    }
+}
+
+TEST(RendererTextureSamplingGpu, ImportedPanelChannels) {
+    graphics::Device device(test::validation());
+    Fixture          data;
+    data.bindings.push_back({.sampler = 4U});
+    auto const sample = [&](assets::TextureProduct const& product) {
+        return sample_texture(device, test::shader_assets(), data, renderer::texture_product_upload(product, L"Panel channels"));
+    };
+    // Top/bottom and left/right have independent G/B. Only R changes
+    // between this and the original. Check the actual occlusion evaluator.
+    for (float v : {.1875F, .8125F})
+        for (float u : {.09375F, .90625F})
+            for (unsigned op : {0U, 9U})
+                data.probes.push_back({1, op, {u, v}, {.01F, 0}, {0, .01F}});
+    auto const orm = assets::build_texture_product(test::panel_image(test::Panel::Occlusion, 1), {}, {.enabled = false});
+    auto const packed = sample(orm);
+    using Sample = std::array<float, 4>;
+    constexpr unsigned red[]{40, 131, 105, 196};
+    for (unsigned i = 0; i < 4; i++) {
+        auto const raw = test::read_pixel<Sample>(packed, 2 * i);
+        auto const ao = test::read_pixel<Sample>(packed, 2 * i + 1);
+        EXPECT_NEAR(raw[0] * 255, red[i], .001);
+        EXPECT_NEAR(raw[1] * 255, i < 2 ? 52 : 202, .001);
+        EXPECT_NEAR(raw[2] * 255, i % 2 ? 35 : 183, .001);
+        EXPECT_NEAR(ao[0] * 255, red[i], .001);
+    }
+    // Constant 4x4 blocks are a lossless XY control. The encoded Z
+    // component differs from the one reconstructed on the unit sphere.
+    auto const normal = test::panel_image(test::Panel::Normal, 2);
+    auto const plain = assets::build_texture_product(normal, {}, {.enabled = false});
+    auto const bc = assets::build_texture_product(normal, {.compression = assets::TextureCompression::BC5}, {.enabled = false});
+    ASSERT_GE(plain.bytes.size(), normal.pixels.size());
+    ASSERT_TRUE(std::ranges::equal(std::span(plain.bytes).first(normal.pixels.size()), normal.pixels));
+    for (auto& probe : data.probes)
+        if (probe.operation == 9)
+            probe.operation = 6;
+    auto const rgb = sample(plain);
+    data.bindings.back().flags = 2;
+    auto const xy = sample(bc);
+    double     loss = 0, reconstruction = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        auto const   src = test::read_pixel<Sample>(rgb, 2 * i);
+        auto const   codes = test::read_pixel<Sample>(xy, 2 * i);
+        auto const   decoded = test::read_pixel<Sample>(xy, 2 * i + 1);
+        auto const   original = test::read_pixel<Sample>(rgb, 2 * i + 1);
+        double const x = (i % 2 ? -59. : 61.) / 255, y = i < 2 ? .6 : -.6;
+        for (unsigned c = 0; c < 2; ++c)
+            loss = std::max(loss, 255. * std::abs(src[c] - codes[c]));
+        EXPECT_NEAR(decoded[0], x, 1e-5);
+        EXPECT_NEAR(decoded[1], y, 1e-5);
+        EXPECT_NEAR(decoded[2], std::sqrt(1 - x * x - y * y), 1e-5);
+        EXPECT_NEAR(original[2], 195. / 255, 1e-5);
+        reconstruction = std::max(reconstruction, double(std::abs(decoded[2] - original[2])));
+    }
+    std::cout << std::format("normal rgba={} bc5={} xy_codes={} raw_z_delta={}\n", plain.bytes.size(), bc.bytes.size(), loss,
+                             reconstruction);
+    EXPECT_LT(loss, .001);
+    EXPECT_GT(reconstruction, .001);
+}
 
 TEST(RendererTextureSamplingGpu, OddWidthProductMipSelection) {
     graphics::Device device(test::validation());

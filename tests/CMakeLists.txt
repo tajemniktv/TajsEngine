@@ -65,6 +65,7 @@ add_library(tajs_native_tests OBJECT
     native/editor/content_browser.cpp
     native/editor/document_views.cpp
     native/editor/editor_action_queue.cpp
+    native/editor/imported_panel.cpp
     native/editor/navigation_job.cpp
     native/editor/settings.cpp
     native/editor/viewport_picking.cpp

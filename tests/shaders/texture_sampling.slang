@@ -5,7 +5,7 @@ import materials.bump_map;
 struct SamplingProbe
 {
     uint binding;
-    uint operation; // 0 gradients, 1 base level, 2 normal, 3 mirrored, 4 half strength, 5 traced normal, 6 decoded length, 7 bump, 8 coverage alpha
+    uint operation; // 0 gradients, 1 base level, 2 normal, 3 mirrored, 4 half strength, 5 traced normal, 6 decoded length, 7 bump, 8 coverage alpha, 9 occlusion
     float2 uv;
     float2 dx;
     float2 dy;
@@ -47,6 +47,11 @@ void TextureSampling(uint3 thread : SV_DispatchThreadID)
         }
         const LayerCoordinates coords = material_coordinates(float4(probe.uv, 0, 0), probe.operation == 5u,
             float4(probe.dx, 0, 0), float4(probe.dy, 0, 0), true);
+        if (probe.operation == 9u)
+        {
+            result[uint2(thread.x, 0)] = material_occlusion(1.0, probe.binding, coords);
+            return;
+        }
         const float sign = probe.operation == 3u ? -1.0 : 1.0;
         const float scale = probe.operation == 4u ? 0.5 : 1.0;
         result[uint2(thread.x, 0)] = float4(material_normal_map(float3(0, 0, 1), float4(1, 0, 0, sign),

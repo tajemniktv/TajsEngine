@@ -56,33 +56,50 @@ readers and memory pressure remains open.
 **M0 is complete for this scope.** The [quieter rerun](https://github.com/tajemniktv/TajsEngine/issues/310#issuecomment-8258059106)
 passed the isolated primary modes check and all 294 selected regressions.
 The earlier texture allocation failure did not recur. Its cause remains
-unconfirmed.
+open in the [resource-pressure investigation](https://github.com/tajemniktv/TajsEngine/issues/315).
 
 ## Now
 
 ### M1 — Trustworthy foundations
 
-**Does an imported surface keep its meaning from source to shading?**
-Follow the [M1 investigation](https://github.com/tajemniktv/TajsEngine/issues/314)
-starting with the two perforated panels in
+**Which surface representations can their readers trust, and within what limits?**
+[M1.1 — Imported reference surface](https://github.com/tajemniktv/TajsEngine/issues/314)
+starts with the two perforated panels in
 [Textured.gltf](../tests/fixtures/rendering/Sources/Textured.gltf).
 Read the source indices, positions, tangent frame, UVs and image bytes
 independently of the importer. Check winding and UV orientation after
 coordinate conversion. Predict coverage on both sides of the mask cutoff
 and verify the winning surface on each placement before comparing color.
-Resolve the first mismatch before changing a later representation.
+Use single-change variants where symmetric coverage, a nearly neutral
+normal channel or a constant mask can hide mistakes. Include a reflected
+placement. Resolve the first mismatch before changing a later representation.
 
 The original 16×8 images fit the resident tail. Once the source checks
 pass, keep the geometry and mask fixed and use a 129×32 variant of the
 packed occlusion, roughness and metallic texture. Follow it through
 storage, cooking, streaming and shading. Check demand, the bound mip
 range and the sampled result separately during camera repacking.
+Separate transfer and mip generation from block compression, then test
+the authored trilinear filter at boundaries and through loss and return
+of a contributing mip. Check material parameters before shading.
 
-Check normal direction, filtering, finite hits and scattering against
-[independent controls](DESIGN.md#reference-hierarchy).
-Finish when each supported step has a stated tolerance or exact invariant,
-known bad inputs fail at the expected step and clearing derived data leaves
-the asset recoverable. When replacing a path, move its callers and retire it.
+The panel result covers only the tested inputs. Use it to refine the
+remaining M1 questions. Reuse [independent controls](DESIGN.md#reference-hierarchy)
+and existing results wherever their assumptions hold.
+
+| Provisional investigation | Decision |
+| --- | --- |
+| M1.2 Geometry and coordinates | Which transforms, tangent frames and topologies preserve orientation and finite intersections? |
+| M1.3 Texture representation | How much error comes from cooking, encoding, reconstruction and changing residency? |
+| M1.4 Material evaluation | Do parameter interpretation and scattering match the declared mathematical and physical models? |
+| M1.5 Consumer agreement | Which surfaces can raster visibility, rays, shadows and picking consume together? |
+| M1.6 Integrated review | Which representations can be trusted, simplified, replaced or removed, and what remains unsupported? |
+
+**Finish M1** after the integrated review establishes the supported
+scope across these areas. Each supported step needs a tolerance or exact
+invariant. Known bad inputs must fail at the expected step and clearing
+derived data must leave the asset recoverable. When replacing a path,
+move its callers and retire it. M1.1 alone cannot advance M2.
 
 ## Next
 
