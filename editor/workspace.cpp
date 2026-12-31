@@ -2900,7 +2900,10 @@ void Workspace::show_view_picker() {
             static constexpr std::array corrections{L"Replace rejected normals with the geometric normal.",
                                                     L"Limit the length of filtered BC5 XY to 254/255 before reconstructing Z.",
                                                     L"Keep the tilt direction and rotate rejected normals toward the geometric normal.",
-                                                    L"Limit BC5 XY first, then tilt any rejected normals."};
+                                                    L"Limit BC5 XY first, then tilt any rejected normals.",
+                                                    L"Keep outward normals at every view. Reflection can go dark at grazing angles. "
+                                                    L"Secondary hits stay unchanged."};
+            static_assert(corrections.size() == view_catalog::hemisphere_labels.size());
             for (unsigned i = 0; i < view_catalog::hemisphere_labels.size(); ++i) {
                 choice(item.id + ".hemisphere." + renderer::hemisphere_names[i], view_catalog::hemisphere_labels[i],
                        L"Hemisphere correction", corrections[i], i == 0 || surface,

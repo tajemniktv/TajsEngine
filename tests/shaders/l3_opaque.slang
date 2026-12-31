@@ -1,4 +1,5 @@
 import materials.pbr;
+import transport.path_scattering;
 
 RWStructuredBuffer<float4> results : register(u0);
 
@@ -38,7 +39,7 @@ void L3Opaque(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void L3MappedHorizon(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= 192u)
+    if (id.x >= 256u)
         return;
 
     const float3 geometric = float3(0, 0, 1);
@@ -53,7 +54,7 @@ void L3MappedHorizon(uint3 id : SV_DispatchThreadID)
         float3(.96, 0, .28), tilted, tilted, float3(.96, 0, -.28)
     };
     const uint chart = (id.x / 4u) % 8u;
-    const uint mode = (id.x / 32u) % 3u;
+    const uint mode = (id.x / 32u) % 4u;
     const float3 observer = (id.x & 2u) == 0u ? geometric : lights[chart];
     const float3 v = (id.x & 1u) == 0u ? geometric : lights[chart];
     const float3 l = (id.x & 1u) == 0u ? lights[chart] : geometric;
@@ -66,12 +67,55 @@ void L3MappedHorizon(uint3 id : SV_DispatchThreadID)
 
     PbrSurface material = {};
     material.normal = mode == 0u ? mapped[chart] :
-        pbr_visible_normal(mapped[chart], geometric, observer, mode == 1u ? 0u : 2u);
+        pbr_shading_normal(mapped[chart], geometric, observer, mode == 1u ? 0u : mode == 2u ? 2u : pbr_view_independent);
     material.coat_normal = geometric;
     material.base_color = float3(1);
     material.metallic = 1;
     material.ior = 1.5;
-    material.roughness = id.x < 96u ? .25 : .5;
+    material.roughness = id.x < 128u ? .25 : .5;
     const float projected = pbr_evaluate_lobes(material, geometric, v, l).metallic_reflection.x;
     results[id.x] = float4(material.normal, projected);
+}
+
+// Exercise the same white metal through continuation and direct lighting.
+// Each trial consumes one VNDF proposal. Retain rejected trials in the mean.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void L3MappedSampling(uint3 id : SV_DispatchThreadID)
+{
+    const uint count = 32768u;
+    const uint row = id.x / count;
+    if (row >= 48u)
+        return;
+
+    const float3 g = float3(0, 0, 1);
+    const float3 views[8] = {
+        g, g, normalize(float3(-.8, 0, .61)), normalize(float3(-.8, 0, .59)),
+        float3(-.96, 0, .28), float3(.96, 0, .28), g, g
+    };
+    const uint chart = row % 8u;
+    const float3 v = views[chart];
+    const float3 n = chart == 0u ? g : chart == 6u ? normalize(float3(1, 0, .01)) :
+        chart == 7u ? float3(1, 0, 0) : float3(.6, 0, .8);
+    const uint policies[3] = {0u, 2u, pbr_view_independent};
+    PbrSurface m = {};
+    m.normal = pbr_shading_normal(n, g, v, policies[(row / 8u) % 3u]);
+    m.tangent = float3(m.normal.z, 0, -m.normal.x);
+    m.coat_normal = g;
+    m.ior = 1.5;
+    m.base_color = float3(1);
+    m.metallic = 1;
+    m.roughness = row < 24u ? .25 : .5;
+
+    const uint j = id.x % count;
+    const float2 xi = float2(float(j) + .5, float(reversebits(j) >> 17u) + .5) / float(count);
+    const PathBoundary boundary = {};
+    const SurfaceLobes enabled = {true, true, true};
+    float3 l, weight;
+    float pdf;
+    bool refracts;
+    const bool valid = path_scatter_surface(m, boundary, g, v, .5, xi, .5, l, weight, refracts, pdf, enabled);
+    results[id.x * 2u] = float4(l, valid ? (refracts ? -1.0 : 1.0) : 0.0);
+    results[id.x * 2u + 1u] = float4(weight.x, pdf, path_evaluate_direct(m, boundary, g, v, valid ? l : g).x,
+        valid ? path_reflection_pdf(m, boundary, v, l) : 0.0);
 }

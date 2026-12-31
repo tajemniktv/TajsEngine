@@ -509,8 +509,15 @@ public float3 pbr_emission(PbrSurface surface, float3 emission, float3 view)
     return emission * pbr_coat_transmittance(surface.coat, dot(surface.coat_normal, view));
 }
 
-public float3 pbr_visible_normal(float3 normal, float3 geometric, float3 view, uint correction = 0u)
+public static const uint pbr_view_independent = 4u;
+
+public float3 pbr_shading_normal(float3 normal, float3 geometric, float3 view, uint correction = 0u)
 {
+    // Keep the frame fixed for the oriented side. Reflection already
+    // requires both directions above the shading horizon.
+    if (correction == pbr_view_independent)
+        return dot(normal, geometric) > 0.0 ? normal : geometric;
+
     const bool visible = dot(normal, view) > 0.0 && dot(normal, geometric) > 0.0;
     if (visible || (correction & 2u) == 0u)
         return visible ? normal : geometric;

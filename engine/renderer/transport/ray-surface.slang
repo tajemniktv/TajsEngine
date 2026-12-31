@@ -169,8 +169,8 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view, bool omi
     {
         upper = ray_surface_map(hit, surface_normal, advanced.masked2_maps.w, advanced.masked2_factors.y, true, correction);
     }
-    const float3 normal = pbr_visible_normal(painted_normal(paint, base_normal, lower, upper), material.geometric_normal, view, correction);
-    const float3 coat_normal = pbr_visible_normal(ray_surface_map(hit, surface_normal, source.layers.maps1.x,
+    const float3 normal = pbr_shading_normal(painted_normal(paint, base_normal, lower, upper), material.geometric_normal, view, correction);
+    const float3 coat_normal = pbr_shading_normal(ray_surface_map(hit, surface_normal, source.layers.maps1.x,
             source.layers.coat.w, false, correction), material.geometric_normal, view, correction);
     const uint tangent_binding = material_uses_hair(source.layers) ? 0u : source.textures.z;
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,

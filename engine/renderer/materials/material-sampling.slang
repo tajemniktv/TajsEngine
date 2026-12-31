@@ -232,7 +232,7 @@ public float sample_alpha(uint binding, float2 uv)
 public uint hemisphere_correction()
 {
 #ifdef TAJS_NORMAL_COMPARISON
-    return (indirect_work.w >> 3u) & 3u;
+    return (indirect_work.w >> 3u) & 7u;
 #else
     return 0u;
 #endif

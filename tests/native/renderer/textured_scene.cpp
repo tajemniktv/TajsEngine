@@ -616,7 +616,7 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
                     world.camera.yaw = float(yaw);
                     world.camera.position.x = -3.5F * std::tan(float(yaw));
                     Vec const view{-std::sin(yaw), 0, -std::cos(yaw)};
-                    for (auto mode : {Current, LimitXY, Tilt, Both, Current}) {
+                    for (auto mode : {Current, LimitXY, Tilt, Both, ViewIndependent, Current}) {
                         SCOPED_TRACE(
                             std::format("{} layer={} BC5={} yaw={} mode={}", provider.label, int(layer), codec == BC5, yaw, int(mode)));
                         // Solve the boundary in angles, independently of the
@@ -627,7 +627,7 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
                             return {tangent[0] * std::cos(angle), tangent[1] * std::cos(angle), -std::sin(angle)};
                         };
                         double const horizon = std::max(0., std::atan(tangent[0] * std::tan(yaw)));
-                        bool const   rejected = elevation <= horizon;
+                        bool const   rejected = elevation <= (mode == ViewIndependent ? 0. : horizon);
                         Vec const    tilted = unit({direction(horizon)[0], direction(horizon)[1], direction(horizon)[2] - 1. / 255});
                         Vec const    expected = !rejected ? direction(elevation) : mode == Tilt || mode == Both ? tilted : face;
                         frame.normal_comparison = {.hemisphere = mode};
@@ -636,8 +636,7 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
                         ASSERT_TRUE(done && done->plan.available() && provider.matches(done->plan));
                         ASSERT_EQ(done->plan.effective.normal_comparison, frame.normal_comparison);
                         EXPECT_EQ(done->stage_shader(Stage::Surface).contains("-normal-filter"), mode != Current);
-                        EXPECT_EQ(done->stage_shader(Stage::Lighting).contains("-normal-filter"),
-                                  mode != Current && !frame.software_primary());
+                        EXPECT_EQ(done->stage_shader(Stage::Lighting).contains("-normal-filter"), mode != Current);
                         if (mode != Current) {
                             EXPECT_TRUE(done->plan.lighting_history_invalidated);
                         }
@@ -650,7 +649,19 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
                         }
                         double const prediction = specular(expected, view, face, .5);
                         EXPECT_NEAR(value, prediction, .005 * prediction + 1e-6);
-                        if (layer == Layer::Base && codec == BC5) {
+                        if (layer == Layer::Base && (mode == ViewIndependent || mode == Tilt || mode == Current)) {
+                            auto lighting = frame;
+                            select_frame_output(lighting, Output::Lighting);
+                            viewer.draw(world.camera, lighting);
+                            ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+                            ASSERT_EQ(viewer.frame_plan().effective.normal_comparison, frame.normal_comparison);
+                            auto const combined = viewer.capture_linear(Output::Lighting).pixels.at(center);
+                            EXPECT_NEAR(combined, prediction, .005 * prediction + 1e-6);
+                            std::cout << std::format("Primary {} BC5={} yaw={} mode={} nz={} specular={} lighting={}\n", provider.label,
+                                                     codec == BC5, yaw, hemisphere_names.at(unsigned(mode)), -guide.pixels.at(center + 2),
+                                                     value, combined);
+                        }
+                        if (layer == Layer::Base && codec == BC5 && (mode == LimitXY || mode == Both)) {
                             std::cout << std::format("Horizon {} yaw={} mode={} nz={} light={} expected={}\n", provider.label, yaw,
                                                      hemisphere_names.at(unsigned(mode)), -guide.pixels.at(center + 2), value, prediction);
                         }
@@ -660,7 +671,7 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
         }
     }
     // A mapped normal can face this light, but the geometric surface
-    // cannot. Neither adjustment may turn it into a reflected path.
+    // cannot. No adjustment may turn it into a reflected path.
     world.camera.position.x = world.camera.yaw = 0;
     light.properties.direction = {.8F, 0, .6F};
     material.normal_texture = material.coat_normal_texture;
@@ -668,7 +679,7 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
     for (auto const& provider : test::primary_cases) {
         provider.apply(frame);
         test::publish(viewer, world, frame.software_primary());
-        for (auto mode : {Current, LimitXY, Tilt, Both}) {
+        for (auto mode : {Current, LimitXY, Tilt, Both, ViewIndependent}) {
             frame.normal_comparison.hemisphere = mode;
             viewer.draw(world.camera, frame);
             ASSERT_TRUE(provider.matches(viewer.frame_plan()));

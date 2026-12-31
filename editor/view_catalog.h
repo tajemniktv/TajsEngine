@@ -10,7 +10,8 @@ using renderer::Output;
 
 inline constexpr std::array normal_filters{L"Current", L"Mean normal", L"Variance roughness", L"Four shaded samples"};
 static_assert(normal_filters.size() == renderer::normal_filter_names.size());
-inline constexpr std::array hemisphere_labels{L"Geometric fallback", L"Limit BC5 XY", L"Tilt rejected normals", L"Limit and tilt"};
+inline constexpr std::array hemisphere_labels{L"Geometric fallback", L"Limit BC5 XY", L"Tilt rejected normals", L"Limit and tilt",
+                                              L"View-independent"};
 static_assert(hemisphere_labels.size() == renderer::hemisphere_names.size());
 
 enum class Group { Scene, Lighting, Geometry, Materials };

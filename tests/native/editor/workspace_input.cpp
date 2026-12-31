@@ -1333,8 +1333,9 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
             choose(std::string(".normal.") + renderer::normal_filter_names[static_cast<unsigned>(mode)],
                    {mode, renderer::HemisphereCorrection::LimitXY});
         }
-        for (auto correction : {renderer::HemisphereCorrection::Current, renderer::HemisphereCorrection::LimitXY,
-                                renderer::HemisphereCorrection::Tilt, renderer::HemisphereCorrection::Both}) {
+        for (auto correction :
+             {renderer::HemisphereCorrection::Current, renderer::HemisphereCorrection::LimitXY, renderer::HemisphereCorrection::Tilt,
+              renderer::HemisphereCorrection::Both, renderer::HemisphereCorrection::ViewIndependent}) {
             auto const entry = std::string(".hemisphere.") + renderer::hemisphere_names[static_cast<unsigned>(correction)];
             frame.primary_visibility = scene::PrimaryVisibility::Raster;
             choose(entry, {renderer::NormalFilter::Shaded, correction});

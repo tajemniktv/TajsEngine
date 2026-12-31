@@ -220,7 +220,7 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bo
     return mapped_normal(input, normal, binding, scale, use_supplied_tangent, raster_derivatives(input));
 }
 
-float3 visible_material_normal(Surface input, bool front_face, SurfaceDerivatives derivatives, float3 normal)
+float3 oriented_material_normal(Surface input, bool front_face, SurfaceDerivatives derivatives, float3 normal)
 {
     if (material_uses_hair(surface_layers(input)))
         return normal;
@@ -230,7 +230,7 @@ float3 visible_material_normal(Surface input, bool front_face, SurfaceDerivative
     // On the exterior, apply the same hemisphere test as ray surfaces.
     if (input.emissive_sided.y == 2u && dot(geometric, view) <= 0.0)
         return normal;
-    return pbr_visible_normal(normal, geometric, view, hemisphere_correction());
+    return pbr_shading_normal(normal, geometric, view, hemisphere_correction());
 }
 
 float3 layered_normal(Surface input, float3 vertex_normal, GpuAdvancedMaterial advanced, SurfacePaint paint, SurfaceDerivatives derivatives, uint quadrant)
@@ -276,7 +276,7 @@ float4 normal_footprint(Surface input, bool front_face, float3 vertex, GpuAdvanc
         if (mode == 2u && len < 1.0 - 1e-6)
             variance = (1.0 - len) / max(len, 1e-6);
     }
-    return float4(visible_material_normal(input, front_face, derivatives, sum), variance);
+    return float4(oriented_material_normal(input, front_face, derivatives, sum), variance);
 }
 
 float filtered_roughness(float roughness, float variance)

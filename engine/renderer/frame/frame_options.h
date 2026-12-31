@@ -163,9 +163,10 @@ using scene::AnalyticLightSelection;
 enum class NormalFilter { Current, Mean, Variance, Shaded };
 inline constexpr std::array normal_filter_names{"current", "mean", "variance", "shaded"};
 
-// These two bits also select the shader operations in execution order.
-enum class HemisphereCorrection { Current, LimitXY, Tilt, Both };
-inline constexpr std::array hemisphere_names{"current", "limit_xy", "tilt", "both"};
+// Packed in indirect_work.w. Bits 0 and 1 choose the decode limit and
+// tilt. Bit 2 selects the independent frame instead of either correction.
+enum class HemisphereCorrection { Current, LimitXY, Tilt, Both, ViewIndependent };
+inline constexpr std::array hemisphere_names{"current", "limit_xy", "tilt", "both", "view_independent"};
 
 struct NormalComparison {
     NormalFilter         filter = NormalFilter::Current;

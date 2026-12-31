@@ -2581,9 +2581,9 @@ view allocation with diffuse incident lighting, an approximation for
 directional sources. The path sampler draws Charlie half-vectors and
 accounts for rejected directions.
 
-For an exterior non-hair surface, the base and coat shading normals must
-face both the view and the geometric normal. By default, the geometric
-normal replaces a direction that fails either test. Rasterized closed primitives keep
+By default, the base and coat shading normals on an exterior non-hair
+surface face both the view and the geometric normal. The geometric normal
+replaces a direction that fails either test. Rasterized closed primitives keep
 their authored outward frame on interior views. This hemisphere check
 can change abruptly at grazing angles. It does not reconstruct the
 distribution of directions lost when averaging a normal map.
@@ -2599,11 +2599,20 @@ separates two steps on raster visibility triangles and software primary hits.
   point on the arc satisfying both closed hemispheres, adds 1/255 of the
   geometric normal and normalizes again. A missing tangent direction or
   nonpositive geometric view cosine retains the geometric fallback.
+- The [view-independent comparison](https://github.com/tajemniktv/TajsEngine/issues/320)
+  keeps an outward mapped normal for the oriented side. Only tangent and
+  inward directions use the geometric normal. For an exterior hit, direct
+  GGX reflection requires both directions above the geometric and shading
+  horizons. A view below the mapped horizon can lose the entire lobe.
+  Exchanging the directions on a fixed frame tests the bare response.
+  It cannot establish energy balance under a different projected cosine.
 
 The software primary pass packs the result into its existing guides.
-Lighting rechecks the packed directions. Secondary intersections still
-use the ordinary rule. These opt-in approximations do not move a hit,
-change a geometric horizon or establish a physically correct distribution.
+Lighting rechecks the packed directions with the selected horizon rule.
+Indirect passes may approximate the response using one guide. Secondary
+intersections and Path Reference use the ordinary rule. These opt-in
+approximations do not move a hit, change a geometric horizon or
+establish a physically correct distribution.
 
 Primary and secondary composable hits share the direct response and
 approximate absorption through a slab. Both scale mesh-space

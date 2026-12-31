@@ -33,8 +33,8 @@ void L3Limits(uint3 id : SV_DispatchThreadID)
         // At the exact horizon the geometric normal takes over.
         float tilt = (float(j) - 32768.0) / 32768.0;
         float3 mapped = float3(sqrt(1.0 - tilt * tilt), 0, tilt);
-        float3 visible = pbr_visible_normal(mapped, n, float3(1, 0, 0));
-        float3 back = pbr_visible_normal(mapped, n, float3(-1, 0, 0));
+        float3 visible = pbr_shading_normal(mapped, n, float3(1, 0, 0));
+        float3 back = pbr_shading_normal(mapped, n, float3(-1, 0, 0));
         results[id.x] = float4(base, coat, visible.z, back.z);
         return;
     }

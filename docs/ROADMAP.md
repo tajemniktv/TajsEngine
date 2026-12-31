@@ -103,8 +103,12 @@ asks whether parameter interpretation and scattering match the declared
 mathematical and physical models. In the [mapped horizon comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8266861535),
 a fixed frame preserved reciprocity. When Current or Tilt selected the
 frame again after exchanging view and light, reflection could vanish in
-one direction. Review this boundary before choosing a rule. Sampling,
-energy and the effect of actual material inputs remain open.
+one direction. The [view-independent comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267170411)
+restored symmetric reflection in the tested cases. Sampling matched
+integration for a white GGX metal, but a visible facet could go dark
+and the tangent fallback still caused a jump. Review projected energy
+and masking before choosing a rule. Layered materials and other input
+producers remain open.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

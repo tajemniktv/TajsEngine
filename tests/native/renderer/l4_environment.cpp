@@ -748,11 +748,21 @@ TEST_F(RendererL4EnvironmentGpu, NormalFilterEnvironment) {
         map.compression = assets::TextureCompression::None;
         test::publish(viewer, world, frame.software_primary());
         auto const authored = sample(HemisphereCorrection::Current);
+        // Keep the XYZ guide as the eye crosses its horizon. This
+        // environment-only metal has no diffuse or coat contribution.
+        world.camera.yaw = .04F;
+        auto const dark = sample(HemisphereCorrection::ViewIndependent);
+        EXPECT_NEAR(dark.second, 1. / 255, .001);
+        EXPECT_NEAR(dark.first, 0., 1e-6);
+        EXPECT_GT(sample(HemisphereCorrection::Current).first, .001);
+        world.camera.yaw = 0;
+        EXPECT_NEAR(sample(HemisphereCorrection::ViewIndependent).first, authored.first, 1e-6);
         map.compression = assets::TextureCompression::BC5;
         test::publish(viewer, world, frame.software_primary());
         auto const fallback = sample(HemisphereCorrection::Current);
         auto const tilt = sample(HemisphereCorrection::Tilt);
         auto const limited = sample(HemisphereCorrection::Both);
+        EXPECT_NEAR(sample(HemisphereCorrection::ViewIndependent).first, fallback.first, 1e-6);
         EXPECT_NEAR(fallback.second, 1., .001);
         EXPECT_NEAR(tilt.second, 1. / 255, .001);
         EXPECT_NEAR(limited.second, std::sqrt(1. - std::pow(254. / 255, 2)), .001);

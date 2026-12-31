@@ -538,13 +538,13 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     auto const shadow_ps = material_shader("ShadowCoverage.dxil");
     auto const local_shadow_vs = assets / "LocalShadowVertex.dxil";
     auto const view_vs = assets / "ViewVertex.dxil";
-    auto const layout_shader = [&](std::string_view entry, unsigned index) {
-        return material_shader(std::format("{}{}.dxil", entry, layout_suffixes[index]));
+    auto const layout_shader = [&](std::string_view entry, unsigned index, std::string_view suffix = "") {
+        return material_shader(std::format("{}{}{}.dxil", entry, layout_suffixes[index], suffix));
     };
     auto const layout_pipelines = [&](Description recipe, LayoutSet<Pipeline>& pipelines, std::string_view entry, char const* name,
-                                      unsigned first = 0) {
+                                      unsigned first = 0, std::string_view suffix = "") {
         for (auto i = first; i < pipelines.size(); ++i) {
-            recipe.pixel = layout_shader(entry, i);
+            recipe.pixel = layout_shader(entry, i, suffix);
             create_pipeline(recipe, pipelines[i], name);
         }
     };
@@ -807,11 +807,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     primary.InputLayout = {};
     primary.DepthStencilState.DepthEnable = FALSE;
     primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    layout_pipelines(primary, primary_lighting_inline_, "ShadePrimary", "Create compressed primary lighting resolve", 1U);
-    lighting_set(primary, primary_lighting_, "ShadePrimaryScreenDiffuse.dxil", nullptr, "ShadePrimary.dxil");
     auto resolve = primary;
     for (auto* kernels : {&regular_, &comparison_}) {
         bool const compare = kernels == &comparison_;
+        layout_pipelines(primary, kernels->primary_lighting_inline, "ShadePrimary", "Create compressed primary lighting resolve", 1U,
+                         compare ? "-normal-filter" : "");
+        lighting_set(primary, kernels->primary_lighting, "ShadePrimaryScreenDiffuse.dxil", nullptr, "ShadePrimary.dxil", false, compare);
         lighting_set(primary, kernels->lighting, "ShadeVisibilityScreenDiffuse.dxil", compare ? nullptr : &receiver_visibility_lighting_,
                      "ShadeVisibility.dxil", false, compare);
         lighting_set(primary, kernels->projected, "ShadeVisibilityScreenDiffuse.dxil", nullptr, "ShadeVisibility.dxil", true, compare);
@@ -1007,8 +1008,8 @@ FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& pla
 
 FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan const& plan, unsigned mask) {
     if (mask == 0 && plan.inline_local_shadows() && walk_index(plan.effective) != 0U)
-        return primary_lighting_inline_[walk_index(plan.effective)];
-    return primary_lighting_.select(plan.inline_local_shadows())[mask];
+        return primary_materials(plan).primary_lighting_inline[walk_index(plan.effective)];
+    return primary_materials(plan).primary_lighting.select(plan.inline_local_shadows())[mask];
 }
 
 std::string FramePipelines::lighting_shader(FramePlan const& plan) {

@@ -153,7 +153,7 @@ private:
     }
     LayoutSet<LayerKernels> layers_;
     LayerKernels            raster_layers_;
-    LayoutSet<Pipeline>     primary_lighting_inline_, primary_visibility_, ray_visibility_, ray_ao_, ray_reflections_;
+    LayoutSet<Pipeline>     primary_visibility_, ray_visibility_, ray_ao_, ray_reflections_;
     LayoutSet<Pipeline>     projected_ray_visibility_;
     [[nodiscard]] auto& occlusion_pipeline(this auto& self, FrameOptions const& frame, bool counters) {
         if (counters && frame.ray_ambient_occlusion)
@@ -235,8 +235,9 @@ private:
         std::array<T, 8> general, no_local_rays;
         [[nodiscard]] auto& select(this auto& self, bool trace) { return trace ? self.general : self.no_local_rays; }
     };
-    LightingKernels<Pipeline> primary_lighting_;
     struct PrimaryMaterials {
+        LightingKernels<Pipeline> primary_lighting;
+        LayoutSet<Pipeline>       primary_lighting_inline;
         LightingKernels<Pipeline> lighting, projected;
         Pipeline                  compact, projected_compact, resolve, software_primary;
         std::array<Pipeline, 16>  guides;

@@ -560,6 +560,7 @@ to check highlight width, brightness and flicker.
 | Limit BC5 XY | Cap the filtered XY radius before reconstructing Z. |
 | Tilt rejected normals | Rotate rejected directions toward the geometric normal. |
 | Limit and tilt | Limit BC5 first, then tilt any rejected direction. |
+| View-independent | Keep outward mapped normals even when facing away from the view. Tangent and inward directions use the geometric normal. |
 
 Raster visibility supports both sections. Software primary rays support
 hemisphere correction with their ordinary resident-base lookup. Select
@@ -568,7 +569,10 @@ hemisphere correction with their ordinary resident-base lookup. Select
 The choices belong to the viewport. They leave project settings and texture
 products intact. Use **Direct specular** to isolate analytic highlights,
 then **Final lighting** to see how environment lighting and reconstruction
-change the result. Path Reference uses its own sampling while active.
+change the result. With **View-independent**, move the camera across the
+mapped horizon. Direct reflection can go dark while the surface stays
+visible. Indirect approximations may still contribute. Secondary hits
+and Path Reference keep the ordinary rule.
 See [normal filtering](ARCHITECTURE.md#materials-and-curves) for limits.
 
 ### Compare renderers

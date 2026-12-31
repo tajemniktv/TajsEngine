@@ -30,22 +30,33 @@ constexpr std::array<Example, 8> examples{{{1, 0, .25, 1, {1, 1, 1}},
                                            {1.5, 0, .045 * .045, 1, {1, 1, 1}},
                                            {1.5, 0, .045 * .045, 1, {1, 1, 1}}}};
 
+// Unit Fresnel GGX with height-correlated Smith masking. The visible
+// normal density loses V.H under the reflection Jacobian, leaving
+// D G1(V) / (4 N.V) per steradian for an accepted proposal.
+struct GgxControl {
+    double brdf, density;
+};
+
+GgxControl ggx_control(double alpha, double nv, double nl, double vh) {
+    using std::numbers::pi;
+    double nh = (nv + nl) / (2 * vh);
+    auto   tan2 = [](double cosine) { return 1 / (cosine * cosine) - 1; };
+    auto   lambda = [&](double cosine) { return (std::sqrt(1 + alpha * alpha * tan2(cosine)) - 1) / 2; };
+    double d = 1 / (pi * std::pow(alpha * nh * nh * (1 + tan2(nh) / (alpha * alpha)), 2));
+    double g = 1 / (1 + lambda(nv) + lambda(nl));
+    return {d * g / (4 * nv * nl), d / (4 * nv * (1 + lambda(nv)))};
+}
+
 std::array<double, 4> opaque(Example const& m, Direction v, Direction l, unsigned c, std::array<double, 3> const& color = albedo) {
     using std::numbers::pi;
     if (m.unlit || v.z <= 0 || l.z <= 0)
         return {};
     // Half angle from the separation of the two unit directions.
-    double vh = std::sqrt((1 + v.x * l.x + v.y * l.y + v.z * l.z) / 2);
-    double nh = (v.z + l.z) / (2 * vh);
-    auto   tan2 = [](double cosine) { return 1 / (cosine * cosine) - 1; };
-    auto   lambda = [&](double cosine) { return (std::sqrt(1 + m.alpha * m.alpha * tan2(cosine)) - 1) / 2; };
-    // GGX in slope space and height-correlated Smith masking.
-    double d = 1 / (pi * std::pow(m.alpha * nh * nh * (1 + tan2(nh) / (m.alpha * m.alpha)), 2));
-    double g = 1 / (1 + lambda(v.z) + lambda(l.z));
-    double response = d * g / (4 * v.z * l.z);
-    double f0 = std::pow((m.ior - 1) / (m.ior + 1), 2);
-    auto   schlick = [](double cosine, double base) { return base + (1 - base) * std::pow(1 - cosine, 5); };
-    auto   dielectric = [&](double cosine, double tint) { return m.ior == 1 ? 0. : m.strength * schlick(cosine, f0 * tint); };
+    double       vh = std::sqrt((1 + v.x * l.x + v.y * l.y + v.z * l.z) / 2);
+    double const response = ggx_control(m.alpha, v.z, l.z, vh).brdf;
+    double       f0 = std::pow((m.ior - 1) / (m.ior + 1), 2);
+    auto         schlick = [](double cosine, double base) { return base + (1 - base) * std::pow(1 - cosine, 5); };
+    auto         dielectric = [&](double cosine, double tint) { return m.ior == 1 ? 0. : m.strength * schlick(cosine, f0 * tint); };
     // Every fixture has maximum tint one. The engine model applies the
     // brightest interface channel to each diffuse crossing.
     double through = (1 - dielectric(v.z, 1)) * (1 - dielectric(l.z, 1));
@@ -208,15 +219,14 @@ TEST(RendererL3Footprint, DistributionCandidates) {
     }
 }
 
-// All directions lie in the XZ plane. Rotate into the reference frame
-// before using the independent slope-space BRDF above.
+// At least one of the directions lies in the XZ plane.
 double cosine(Direction a, Direction b) { return a.x * b.x + a.z * b.z; }
 
 Direction horizon_frame(Direction mapped, Direction observer, unsigned mode) {
-    if (mode == 0 || (mapped.z > 0 && cosine(mapped, observer) > 0)) {
+    if (mode == 0 || (mapped.z > 0 && (mode == 3 || cosine(mapped, observer) > 0))) {
         return mapped;
     }
-    if (mode == 1) {
+    if (mode == 1 || mode == 3) {
         return {0, 0, 1};
     }
     // Positive X chart. The nearest admissible elevation above the
@@ -227,24 +237,26 @@ Direction horizon_frame(Direction mapped, Direction observer, unsigned mode) {
     return {x / length, 0, z / length};
 }
 
+Direction unit_xz(double x, double z) {
+    double const length = std::hypot(x, z);
+    return {x / length, 0, z / length};
+}
+
+constexpr std::array modes{"fixed", "current", "tilt", "view_independent"};
+constexpr std::array widths{.25, .5};
+
 TEST(RendererL3OpaqueGpu, MappedFrameSelectionAndReflection) {
     constexpr Direction g{0, 0, 1}, tilted{.6, 0, .8};
-    auto const          unit = [](double x, double z) {
-        double const length = std::hypot(x, z);
-        return Direction{x / length, 0, z / length};
-    };
     struct Pair {
         char const* name;
         Direction   mapped, light;
     };
     std::array const pairs{
-        Pair{"flat", g, {-.96, 0, .28}},         Pair{"inside", tilted, unit(-.8, .61)},        Pair{"outside", tilted, unit(-.8, .59)},
-        Pair{"oblique", tilted, {-.96, 0, .28}}, Pair{"negative", {.6, 0, -.8}, {.96, 0, .28}}, Pair{"near", unit(1, .01), tilted},
+        Pair{"flat", g, {-.96, 0, .28}},         Pair{"inside", tilted, unit_xz(-.8, .61)},     Pair{"outside", tilted, unit_xz(-.8, .59)},
+        Pair{"oblique", tilted, {-.96, 0, .28}}, Pair{"negative", {.6, 0, -.8}, {.96, 0, .28}}, Pair{"near", unit_xz(1, .01), tilted},
         Pair{"tangent", {1, 0, 0}, tilted},      Pair{"below", tilted, {.96, 0, -.28}}};
-    constexpr std::array modes{"fixed", "current", "tilt"};
-    constexpr std::array widths{.25, .5};
-    auto const           samples = tajs::test::l3_probe("L3MappedHorizon", widths.size() * modes.size() * pairs.size() * 4);
-    unsigned             offset = 0;
+    auto const samples = tajs::test::l3_probe("L3MappedHorizon", widths.size() * modes.size() * pairs.size() * 4);
+    unsigned   offset = 0;
     for (double r : widths) {
         Example const metal{1.5, 1, r * r, 1, {1, 1, 1}};
         for (unsigned mode = 0; mode < modes.size(); ++mode) {
@@ -287,7 +299,11 @@ TEST(RendererL3OpaqueGpu, MappedFrameSelectionAndReflection) {
                     bool const   reciprocal = !support && std::abs(selected[0] - selected[1]) <= limit;
                     auto const&  forward = samples.at(offset);
                     auto const&  reverse = samples.at(offset + 3);
-                    if (mode == 0 || (forward[0] == reverse[0] && forward[2] == reverse[2])) {
+                    if (mode == 3) {
+                        EXPECT_EQ(forward[0], reverse[0]);
+                        EXPECT_EQ(forward[2], reverse[2]);
+                    }
+                    if (mode == 0 || mode == 3 || (forward[0] == reverse[0] && forward[2] == reverse[2])) {
                         EXPECT_TRUE(reciprocal);
                     }
                     if (mapped.z == 1) {
@@ -303,6 +319,119 @@ TEST(RendererL3OpaqueGpu, MappedFrameSelectionAndReflection) {
                               << '\n';
                 }
                 offset += 4;
+            }
+        }
+    }
+}
+
+struct Furnace {
+    double accepted{}, reflected{}, geometric{};
+};
+
+// The two horizons intersect along Y. Integrate their common wedge
+// directly instead of sampling half vectors or masking boundary cells.
+// L = (cos(t) sin(a), sin(t), cos(t) cos(a)), dOmega = cos(t) dt da.
+// Mirror the positive Y half since N and V both lie in XZ.
+Furnace integrate_reflection(Direction n, Direction v, double alpha, unsigned side) {
+    using std::numbers::pi;
+    Furnace      sum;
+    double const nv = cosine(n, v);
+    if (nv <= 0) {
+        return sum;
+    }
+    double const tilt = std::atan2(n.x, n.z);
+    double const dt = .5 * pi / side;
+    for (unsigned i = 0; i < side; ++i) {
+        // Resolve the steep bare response at the mapped horizon when
+        // measuring it against the geometric cosine instead.
+        double const u = (i + .5) / side;
+        double const a = tilt - .5 * pi + (pi - tilt) * u * u;
+        double const da = 2 * (pi - tilt) * u / side;
+        double const nl = std::cos(a - tilt), vl = v.x * std::sin(a) + v.z * std::cos(a);
+        for (unsigned j = 0; j < side; ++j) {
+            double const radius = std::cos((j + .5) * dt);
+            double const area = 2 * da * dt * radius;
+            auto const   ggx = ggx_control(alpha, nv, radius * nl, std::sqrt((1 + radius * vl) / 2));
+            sum.accepted += ggx.density * area;
+            sum.reflected += ggx.brdf * radius * nl * area;
+            sum.geometric += ggx.brdf * radius * std::cos(a) * area;
+        }
+    }
+    return sum;
+}
+
+TEST(RendererL3OpaqueGpu, MappedReflectionSampling) {
+    constexpr unsigned  count = 32768;
+    constexpr Direction g{0, 0, 1}, tilted{.6, 0, .8};
+    struct View {
+        char const* name;
+        Direction   normal, view;
+    };
+    std::array const views{View{"flat", g, g},
+                           View{"tilted", tilted, g},
+                           View{"inside", tilted, unit_xz(-.8, .61)},
+                           View{"outside", tilted, unit_xz(-.8, .59)},
+                           View{"oblique", tilted, {-.96, 0, .28}},
+                           View{"facing", tilted, {.96, 0, .28}},
+                           View{"near", unit_xz(1, .01), g},
+                           View{"tangent", {1, 0, 0}, g}};
+    auto const       samples = tajs::test::l3_probe("L3MappedSampling", 2 * count * views.size() * (modes.size() - 1) * widths.size());
+    unsigned         offset = 0;
+    for (double r : widths) {
+        for (unsigned mode = 1; mode < modes.size(); ++mode) {
+            for (auto const& [name, mapped, v] : views) {
+                SCOPED_TRACE(name);
+                SCOPED_TRACE(modes[mode]);
+                SCOPED_TRACE(r);
+                auto const   n = horizon_frame(mapped, v, mode);
+                double const nv = cosine(n, v);
+                auto const   coarse = integrate_reflection(n, v, r * r, 256);
+                auto const   ref = integrate_reflection(n, v, r * r, 512);
+                ASSERT_NEAR(coarse.accepted, ref.accepted, .0005);
+                ASSERT_NEAR(coarse.reflected, ref.reflected, .0005);
+                ASSERT_NEAR(coarse.geometric, ref.geometric, .0005);
+                unsigned accepted = 0;
+                double   power = 0;
+                for (unsigned i = 0; i < count; ++i) {
+                    auto const& d = samples.at(offset++);
+                    auto const& w = samples.at(offset++);
+                    if (d[3] == 0) {
+                        ASSERT_EQ(w[0], 0);
+                        ASSERT_EQ(w[1], 0);
+                        if (nv <= 0) {
+                            ASSERT_EQ(w[2], 0);
+                        }
+                        continue;
+                    }
+                    ASSERT_EQ(d[3], 1);
+                    ASSERT_GT(nv, 0);
+                    ASSERT_GT(d[2], 0);
+                    ASSERT_NEAR(std::hypot(d[0], d[1], d[2]), 1., 1e-5);
+                    Direction const l{d[0], d[1], d[2]};
+                    double const    nl = cosine(n, l);
+                    ASSERT_GT(nl, 0);
+                    auto const   ref_sample = ggx_control(r * r, nv, nl, std::sqrt((1 + cosine(v, l)) / 2));
+                    double const projected = ref_sample.brdf * nl;
+                    double const weight = projected / ref_sample.density;
+                    // Both continuation and mesh-light MIS must use the
+                    // unconditioned directional PDF on accepted events.
+                    ASSERT_NEAR(w[0], weight, 1e-5 + .001 * weight) << i;
+                    ASSERT_NEAR(w[1], ref_sample.density, 1e-5 + .001 * ref_sample.density) << i;
+                    ASSERT_NEAR(w[2], projected, 1e-5 + .001 * projected) << i;
+                    ASSERT_NEAR(w[3], ref_sample.density, 1e-5 + .001 * ref_sample.density) << i;
+                    ++accepted;
+                    power += w[0];
+                }
+                // A fixed Hammersley set crosses a discontinuous horizon.
+                // Keep rejected proposals in both denominators.
+                double const mass = double(accepted) / count;
+                power /= count;
+                EXPECT_NEAR(mass, ref.accepted, .003);
+                EXPECT_NEAR(power, ref.reflected, .003);
+                EXPECT_LE(power, 1.003);
+                std::cout << "Mapped " << name << " " << modes[mode] << " r=" << r << " nv=" << nv << " rejected=" << 1 - mass
+                          << " power=" << power << " reference=" << ref.reflected << " geometric=" << ref.geometric
+                          << " mass_delta=" << mass - ref.accepted << '\n';
             }
         }
     }

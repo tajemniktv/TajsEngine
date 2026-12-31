@@ -60,8 +60,11 @@ public bool load_primary(int2 pixel, out PrimarySurface output)
     output.hit.surface_row = row;
     output.hit.front_face = (reference.y & 1u) != 0u;
     output.material.geometric_normal = dot(geometric, view) >= 0.0 ? geometric : -geometric;
-    const float3 shading = pbr_visible_normal(normal.xyz, output.material.geometric_normal, view);
-    const float3 coat = pbr_visible_normal(coat_normal, output.material.geometric_normal, view);
+    // Decode and tilt already ran before packing. Only the choice of
+    // horizon applies again when validating the quantized guides.
+    const uint horizon = hemisphere_correction() & pbr_view_independent;
+    const float3 shading = pbr_shading_normal(normal.xyz, output.material.geometric_normal, view, horizon);
+    const float3 coat = pbr_shading_normal(coat_normal, output.material.geometric_normal, view, horizon);
     const float3 tangent = pbr_tangent_from_angle(normal.xyz, coat_frame.w);
     output.material.pbr = evaluate_layers(source.layers, base, normal.w, metallic, shading, coat, coordinates,
             row, float4(tangent, 1.0), true);
