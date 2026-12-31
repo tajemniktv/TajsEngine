@@ -30,7 +30,7 @@ constexpr std::array<Example, 8> examples{{{1, 0, .25, 1, {1, 1, 1}},
                                            {1.5, 0, .045 * .045, 1, {1, 1, 1}},
                                            {1.5, 0, .045 * .045, 1, {1, 1, 1}}}};
 
-std::array<double, 4> opaque(Example const& m, Direction v, Direction l, unsigned c) {
+std::array<double, 4> opaque(Example const& m, Direction v, Direction l, unsigned c, std::array<double, 3> const& color = albedo) {
     using std::numbers::pi;
     if (m.unlit || v.z <= 0 || l.z <= 0)
         return {};
@@ -49,8 +49,8 @@ std::array<double, 4> opaque(Example const& m, Direction v, Direction l, unsigne
     // Every fixture has maximum tint one. The engine model applies the
     // brightest interface channel to each diffuse crossing.
     double through = (1 - dielectric(v.z, 1)) * (1 - dielectric(l.z, 1));
-    return {albedo[c] * (1 - m.metal) * through / pi, (1 - m.metal) * dielectric(vh, m.tint[c]) * response,
-            m.metal * schlick(vh, albedo[c]) * response, 0};
+    return {color[c] * (1 - m.metal) * through / pi, (1 - m.metal) * dielectric(vh, m.tint[c]) * response,
+            m.metal * schlick(vh, color[c]) * response, 0};
 }
 
 TEST(RendererL3Footprint, ProjectedSpecularMatchesSlopeSpace) {
@@ -204,6 +204,106 @@ TEST(RendererL3Footprint, DistributionCandidates) {
             for (unsigned i = 0; i < squared.size(); ++i)
                 std::cout << " nrmse=" << std::sqrt(squared[i] / energy) << " peak=" << peak[i];
             std::cout << '\n';
+        }
+    }
+}
+
+// All directions lie in the XZ plane. Rotate into the reference frame
+// before using the independent slope-space BRDF above.
+double cosine(Direction a, Direction b) { return a.x * b.x + a.z * b.z; }
+
+Direction horizon_frame(Direction mapped, Direction observer, unsigned mode) {
+    if (mode == 0 || (mapped.z > 0 && cosine(mapped, observer) > 0)) {
+        return mapped;
+    }
+    if (mode == 1) {
+        return {0, 0, 1};
+    }
+    // Positive X chart. The nearest admissible elevation above the
+    // tangent is the larger of zero and the view's horizon angle.
+    double const angle = std::max(0., std::atan2(-observer.x, observer.z));
+    double const x = std::cos(angle), z = std::sin(angle) + 1. / 255;
+    double const length = std::hypot(x, z);
+    return {x / length, 0, z / length};
+}
+
+TEST(RendererL3OpaqueGpu, MappedFrameSelectionAndReflection) {
+    constexpr Direction g{0, 0, 1}, tilted{.6, 0, .8};
+    auto const          unit = [](double x, double z) {
+        double const length = std::hypot(x, z);
+        return Direction{x / length, 0, z / length};
+    };
+    struct Pair {
+        char const* name;
+        Direction   mapped, light;
+    };
+    std::array const pairs{
+        Pair{"flat", g, {-.96, 0, .28}},         Pair{"inside", tilted, unit(-.8, .61)},        Pair{"outside", tilted, unit(-.8, .59)},
+        Pair{"oblique", tilted, {-.96, 0, .28}}, Pair{"negative", {.6, 0, -.8}, {.96, 0, .28}}, Pair{"near", unit(1, .01), tilted},
+        Pair{"tangent", {1, 0, 0}, tilted},      Pair{"below", tilted, {.96, 0, -.28}}};
+    constexpr std::array modes{"fixed", "current", "tilt"};
+    constexpr std::array widths{.25, .5};
+    auto const           samples = tajs::test::l3_probe("L3MappedHorizon", widths.size() * modes.size() * pairs.size() * 4);
+    unsigned             offset = 0;
+    for (double r : widths) {
+        Example const metal{1.5, 1, r * r, 1, {1, 1, 1}};
+        for (unsigned mode = 0; mode < modes.size(); ++mode) {
+            for (auto const& [name, mapped, light] : pairs) {
+                SCOPED_TRACE(name);
+                SCOPED_TRACE(modes[mode]);
+                SCOPED_TRACE(r);
+                std::array const      rays{g, light};
+                unsigned const        orders = light.z > 0 ? 2 : 1;
+                std::array<double, 2> selected{};
+                for (unsigned eye = 0; eye < orders; ++eye) {
+                    auto const   normal = horizon_frame(mapped, rays[eye], mode);
+                    auto const   local = [&](Direction w) { return Direction{normal.z * w.x - normal.x * w.z, 0, cosine(normal, w)}; };
+                    double const expected = light.z > 0 ? opaque(metal, local(g), local(light), 0, {1, 1, 1})[2] : 0.;
+                    std::array<double, 2> bare{};
+                    for (unsigned swap = 0; swap < orders; ++swap) {
+                        auto const& sample = samples.at(offset + 2 * eye + swap);
+                        ASSERT_NEAR(sample[0], normal.x, 1e-5);
+                        ASSERT_NEAR(sample[1], 0., 1e-5);
+                        ASSERT_NEAR(sample[2], normal.z, 1e-5);
+                        Direction const outgoing = rays[1 - swap];
+                        double const    projected = expected * std::max(0., cosine(normal, outgoing));
+                        EXPECT_NEAR(sample[3], projected, projected == 0 ? 0 : 1e-7 + 1e-4 * projected);
+                        if (expected > 0) {
+                            ASSERT_GT(sample[3], 0.);
+                            double const weight = cosine({sample[0], sample[1], sample[2]}, outgoing);
+                            ASSERT_GT(weight, 0.);
+                            bare[swap] = sample[3] / weight;
+                            EXPECT_NEAR(bare[swap], expected, 2e-7 + 1e-4 * expected);
+                        }
+                    }
+                    EXPECT_NEAR(bare[0], bare[1], 2e-7 + 1e-4 * expected);
+                    selected[eye] = bare[eye];
+                }
+                if (orders == 2) {
+                    // Reselecting a view-dependent frame is a separate
+                    // physical question. Never require a particular bias.
+                    double const limit = 2e-7 + 1e-4 * std::max(selected[0], selected[1]);
+                    bool const   support = (selected[0] > 0) != (selected[1] > 0);
+                    bool const   reciprocal = !support && std::abs(selected[0] - selected[1]) <= limit;
+                    auto const&  forward = samples.at(offset);
+                    auto const&  reverse = samples.at(offset + 3);
+                    if (mode == 0 || (forward[0] == reverse[0] && forward[2] == reverse[2])) {
+                        EXPECT_TRUE(reciprocal);
+                    }
+                    if (mapped.z == 1) {
+                        // Unequal projected values must still recover one bare BRDF.
+                        EXPECT_NE(forward[3], reverse[3]);
+                    }
+                    std::cout << "Horizon " << name << " " << modes[mode] << " r=" << r << " framesXZ=" << forward[0] << "," << forward[2]
+                              << "/" << reverse[0] << "," << reverse[2] << " projected=" << forward[3] << "/" << reverse[3]
+                              << " bare=" << selected[0] << "/" << selected[1] << " exchange="
+                              << (reciprocal ? "matched"
+                                  : support  ? "support"
+                                             : "value")
+                              << '\n';
+                }
+                offset += 4;
+            }
         }
     }
 }

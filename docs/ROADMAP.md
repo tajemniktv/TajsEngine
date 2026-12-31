@@ -90,14 +90,21 @@ original XY pairs already reconstruct a tangent. The [hemisphere comparison](htt
 traced an abrupt highlight to geometric replacement. Tilting rejected
 normals reduced some errors but increased others under motion.
 
-**[M1.3c — Normal representation and automatic product selection](https://github.com/tajemniktv/TajsEngine/issues/319)**
-compares signed XYZ and positive-Z XY under matched filtering. BC7 reduced
+[M1.3c — Normal representation and automatic product selection](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8266679179)
+compared signed XYZ and positive-Z XY under matched filtering. BC7 reduced
 the worst base-level direction error on Facade019A but lost a nearly flat
 [Hidden Alley normal](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8265142012).
-The [opt-in comparison](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8265310540)
-uses a sampled angle limit and rejects Z sign changes. Review its highlight
-and storage tradeoffs before changing defaults or deciding what M1.4 can
-assume about material inputs.
+The opt-in 5° comparison rejects Z sign changes. Its sampled angle limit
+cannot bound highlight error. Keep signed XYZ as a control and check the
+actual sampled direction before attributing a difference to scattering.
+
+**[M1.4 — Material evaluation and scattering](https://github.com/tajemniktv/TajsEngine/issues/320)**
+asks whether parameter interpretation and scattering match the declared
+mathematical and physical models. In the [mapped horizon comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8266861535),
+a fixed frame preserved reciprocity. When Current or Tilt selected the
+frame again after exchanging view and light, reflection could vanish in
+one direction. Review this boundary before choosing a rule. Sampling,
+energy and the effect of actual material inputs remain open.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the
@@ -105,7 +112,6 @@ responsible owner before changing a representation or selecting a default.
 
 | Provisional investigation | Decision |
 | --- | --- |
-| M1.4 Material evaluation | Do parameter interpretation and scattering match the declared mathematical and physical models? |
 | M1.5 Consumer agreement | Which surfaces can raster visibility, rays, shadows and picking consume together? |
 | M1.6 Integrated review | Which representations can be trusted, simplified, replaced or removed, and what remains unsupported? |
 
