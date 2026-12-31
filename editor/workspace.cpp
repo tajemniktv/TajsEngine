@@ -1156,9 +1156,14 @@ void Workspace::State::build_viewport(Item& root) {
 
     if (!compact_palette) {
         auto& output_group = group("viewport.output", {.x = left, .y = top_row, .width = output_width, .height = band}, L"Viewport output");
-        auto const output = renderer::outputs[static_cast<unsigned>(frame.output)].name;
-        auto&      output_button = command(output_group, {.x = 3.0F, .y = 3.0F, .width = output_width - 6.0F, .height = band - 6.0F},
-                                           std::wstring(L"Output: ") + output, Action::ViewModeMenu);
+        std::wstring output = renderer::outputs[static_cast<unsigned>(frame.output)].name;
+        if (frame.normal_filter != renderer::NormalFilter::Current && frame.allows_normal_filter(frame.output)) {
+            static constexpr std::array short_names{L"", L"Mean", L"Variance", L"4 samples"};
+            output = std::format(L"{} / {}", frame.output == renderer::Output::Lighting ? L"Lit" : L"Specular",
+                                 short_names.at(static_cast<unsigned>(frame.normal_filter)));
+        }
+        auto& output_button = command(output_group, {.x = 3.0F, .y = 3.0F, .width = output_width - 6.0F, .height = band - 6.0F},
+                                      std::wstring(L"Output: ") + output, Action::ViewModeMenu);
         output_button.value = output;
         tooltips[output_button.id] =
             shortcut_hint(Action::ViewModeMenu, L"Choose viewport output. " + std::wstring(view_catalog::hint(frame.output).legend));
@@ -2207,7 +2212,7 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
                          renderer::FrameOptions frame, EditorPreferences const& preferences, bool const project_open) {
     auto&      s = *state_;
     bool const update_title = s.scene_name != scene_name || s.dirty != dirty;
-    if (frame.output != s.frame.output) {
+    if (frame.output != s.frame.output || frame.normal_filter != s.frame.normal_filter) {
         s.completed_frame.reset();
         s.timing.clear();
         s.gpu_timing.clear();
@@ -2371,6 +2376,7 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                             prior->context.cadence_epoch == completed->context.cadence_epoch &&
                             prior->cpu_clock_domain == completed->cpu_clock_domain && completed->record_begin_ns > prior->record_begin_ns &&
                             prior->plan.effective.output == completed->plan.effective.output && prior->status == completed->status &&
+                            prior->plan.effective.normal_filter == completed->plan.effective.normal_filter &&
                             prior->plan.available() == completed->plan.available();
     if (continuous && completed->record_begin_ns - prior->record_begin_ns < refresh_ns &&
         prior->plan.integrates_paths() == completed->plan.integrates_paths() &&
@@ -2864,6 +2870,26 @@ void Workspace::show_view_picker() {
                 favorites.erase(pos, token.size());
             s.apply_layout(std::move(next));
         };
+        if (value == renderer::Output::Lighting || value == renderer::Output::DirectSpecular) {
+            // A numbered shortcut still selects the ordinary output directly.
+            bool const                  raster = s.frame.allows_normal_filter(value);
+            auto const                  active = raster ? s.frame.normal_filter : renderer::NormalFilter::Current;
+            static constexpr std::array hints{L"Use the material's current normal sampling.",
+                                              L"Normalize four subpixel directions and shade their mean.",
+                                              L"Widen roughness from the spread of four normalized directions.",
+                                              L"Average four lighting responses. Single-normal guides use their mean direction."};
+            for (unsigned i = 0; i < view_catalog::normal_filters.size(); ++i) {
+                auto const mode = static_cast<renderer::NormalFilter>(i);
+                item.children.push_back(
+                    {.id = item.id + ".normal." + renderer::normal_filter_names[i],
+                     .label = std::format(L"{}{}", s.frame.output == value && active == mode ? L"\u2713 " : L"",
+                                          view_catalog::normal_filters[i]),
+                     .choose = [&s, index, mode] { s.send({.action = Action::SetOutput, .index = index, .normal_filter = mode}); },
+                     .enabled = i == 0 || raster,
+                     .tooltip = i == 0 || raster ? hints[i] : L"Requires raster visibility and surface lighting.",
+                     .section = L"Normal filtering"});
+            }
+        }
         if (value == renderer::Output::ShadowVisibility && s.completed_frame && s.completed_frame->workload.lights > 1) {
             auto& menu = items.back();
             menu.choose = {};

@@ -1595,7 +1595,8 @@ void reduce_patch(Samples& values) {
 
 // Compare the same interior pixels along a one-texel camera move.
 // The centroid tracks displacement even when several pixels tie for peak.
-void compare_highlight(graphics::Device& device, std::string_view name, core::RgbaImage const& image) {
+void compare_highlight(graphics::Device& device, std::string_view name, core::RgbaImage const& image, Samples const& source,
+                       Samples const& decoded, Samples const& palette, Samples const& bc_taps) {
     using namespace renderer;
     auto  world = test::world();
     auto& camera = world.camera;
@@ -1682,6 +1683,129 @@ void compare_highlight(graphics::Device& device, std::string_view name, core::Rg
                 "Highlight {} rough={} oblique={} RMS={:.6g} relative={:.6g} motion={:.6g} temporal={:.6g} centroid_px={:.6g}\n", name,
                 roughness, oblique, std::sqrt(error / reference.size()), std::sqrt(error / energy), std::sqrt(motion / pairs),
                 std::sqrt(temporal / pairs), shift);
+        }
+    }
+
+    // At exactly two texels per axis the quadrant centers land on
+    // individual texels. Integrate their radiance before filtering. The
+    // alternate source model takes the length of a vector as information.
+    constexpr unsigned side = patch / 2;
+    view.resize(side, side);
+    camera.position = {0, 0, -6};
+    auto const raw = [](Color c) -> Vec { return {2 * c[0] - 1, 1 - 2 * c[1], 1 - 2 * c[2]}; };
+    for (float roughness : {.25F, .5F}) {
+        m.roughness = roughness;
+        for (bool oblique : {false, true}) {
+            light.properties.direction = oblique ? DirectX::XMFLOAT3{-.6F, 0, -.8F} : DirectX::XMFLOAT3{0, 0, -1};
+            Vec const  incident = oblique ? Vec{-.6, 0, -.8} : Vec{0, 0, -1};
+            auto const response = [&](Vec n) { return test::tm1::specular(n, {0, 0, -1}, incident, roughness); };
+            struct Reference {
+                double original = 0, bytes = 0, bc = 0, visible = 0;
+            };
+            // Isolate positive-Z conversion before the GPU and codec.
+            auto const xy_light = [&](Color const& texel) {
+                auto const n = direction(texel, true);
+                return response({n[0], -n[1], -n[2]});
+            };
+            std::array<double, 10> squared{};
+            unsigned               replaced = 0;
+            std::vector<Reference> references;
+            double                 energy = 0;
+            Distribution           order;
+            for (unsigned step = 0; step < 3; ++step) {
+                for (unsigned y = 2; y < side - 2; ++y) {
+                    for (unsigned x = 2; x < side - 2; ++x) {
+                        Vec    preserved{}, normalized{};
+                        auto&  ref = references.emplace_back();
+                        double xy_source = 0, xy_bytes = 0, encoded = 0;
+                        for (unsigned i = 0; i < 4; ++i) {
+                            unsigned const index = (2 * y + i / 2) * patch + 2 * x + step + i % 2;
+                            auto const     v = raw(source[index]), n = unit(v);
+                            ref.original += .25 * response(n);
+                            ref.bytes += .25 * response(raw(decoded[index]));
+                            xy_source += .25 * xy_light(source[index]);
+                            xy_bytes += .25 * xy_light(decoded[index]);
+                            encoded += .25 * xy_light(palette[index]);
+                            double const tap = xy_light(bc_taps[index]);
+                            ref.bc += .25 * tap;
+                            // Keep the raw GGX integral. On this front plane the view
+                            // and geometry both face -Z. A tangent direction has
+                            // no front projection, yet the exterior material rule
+                            // replaces it with the face normal before lighting.
+                            bool const tangent = direction(bc_taps[index], true)[2] == 0;
+                            replaced += tangent;
+                            ref.visible += .25 * (tangent ? response({0, 0, -1}) : tap);
+                            for (unsigned c = 0; c < 3; ++c) {
+                                preserved[c] += .25 * v[c];
+                                normalized[c] += .25 * n[c];
+                            }
+                        }
+                        order.values.push_back(angle(unit(preserved), unit(normalized)));
+                        energy += ref.original * ref.original;
+                        std::array const differences{response(preserved) - ref.original,
+                                                     response(normalized) - ref.original,
+                                                     xy_source - ref.original,
+                                                     ref.bytes - ref.original,
+                                                     xy_bytes - ref.bytes,
+                                                     encoded - xy_bytes,
+                                                     ref.bc - encoded,
+                                                     ref.bc - ref.original,
+                                                     ref.visible - ref.bc,
+                                                     ref.visible - ref.original};
+                        for (unsigned j = 0; j < differences.size(); ++j)
+                            squared[j] += differences[j] * differences[j];
+                    }
+                }
+            }
+            if (!oblique && roughness == .25F) {
+                order.report("preserve vs normalize first");
+            }
+            ASSERT_GT(energy, 0);
+            std::cout << std::format("Response {} rough={} oblique={}", name, roughness, oblique);
+            constexpr std::array labels{"preserved", "normalized", "sourceXY", "bytes",      "toXY",
+                                        "toPalette", "toGPU",      "rawBC",    "hemisphere", "visibleBC"};
+            for (unsigned j = 0; j < labels.size(); ++j)
+                std::cout << ' ' << labels[j] << '=' << std::sqrt(squared[j] / energy);
+            std::cout << " tangent=" << replaced << "/" << 4 * references.size() << '\n';
+            for (bool xy : {false, true}) {
+                m.normal_texture.compression = xy ? assets::TextureCompression::BC5 : assets::TextureCompression::None;
+                test::publish(view, world, false);
+                for (auto mode : {NormalFilter::Current, NormalFilter::Mean, NormalFilter::Variance, NormalFilter::Shaded}) {
+                    frame.normal_filter = mode;
+                    double              error = 0, change = 0, peak = 0;
+                    std::vector<double> previous(side * side);
+                    unsigned            index = 0;
+                    for (unsigned step = 0; step < 3; ++step) {
+                        camera.position.x = float(step) / patch;
+                        view.draw(camera, frame);
+                        ASSERT_EQ(view.frame_plan().effective.normal_filter, mode);
+                        auto const pixels = view.capture_linear(Output::DirectSpecular);
+                        for (unsigned y = 2; y < side - 2; ++y) {
+                            for (unsigned x = 2; x < side - 2; ++x) {
+                                auto const&    ref = references.at(index++);
+                                unsigned const i = y * side + x;
+                                double const   value = pixels.pixels.at(4 * i);
+                                ASSERT_TRUE(std::isfinite(value));
+                                if (mode == NormalFilter::Shaded) {
+                                    double const expected = xy ? ref.visible : ref.bytes;
+                                    ASSERT_NEAR(value, expected, .005 * expected + 1e-6)
+                                        << name << " x=" << x << " y=" << y << " step=" << step;
+                                }
+                                double const delta = value - ref.original;
+                                peak = std::max(peak, std::abs(delta));
+                                error += delta * delta;
+                                if (step) {
+                                    change += std::pow(delta - previous[i], 2);
+                                }
+                                previous[i] = delta;
+                            }
+                        }
+                    }
+                    std::cout << std::format("Area {} rough={} oblique={} xy={} {} rel={:.6g} peak={:.6g} temporal={:.6g}\n", name,
+                                             roughness, oblique, xy, normal_filter_names.at(static_cast<unsigned>(mode)),
+                                             std::sqrt(error / energy), peak, std::sqrt(change / (2 * (side - 4) * (side - 4))));
+                }
+            }
         }
     }
 }
@@ -1812,7 +1936,7 @@ void measure_patch(graphics::Device& device, std::string_view name, core::RgbaIm
         filter_error.report("GPU filter");
     }
     if (normal) {
-        ASSERT_NO_FATAL_FAILURE(compare_highlight(device, name, image));
+        ASSERT_NO_FATAL_FAILURE(compare_highlight(device, name, image, source, decoded, ideal, gpu[1]));
     }
     for (auto start : {0U, count, centers}) {
         std::cout << name << ' ' << (start == 0 ? "base" : start == count ? "mip1" : "LOD0.5") << '\n';

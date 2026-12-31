@@ -202,6 +202,10 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     }
     plan.effective.primary_visibility =
         plan.primary.effective == Provider::SoftwarePrimary ? scene::PrimaryVisibility::SoftwareRay : scene::PrimaryVisibility::Raster;
+    if (plan.primary.effective != Provider::HardwareRaster || plan.integrates_paths() ||
+        !plan.requested.allows_normal_filter(plan.requested.output)) {
+        plan.effective.normal_filter = NormalFilter::Current;
+    }
     if (needs.visibility) {
         if (requested.output == Output::Visibility && !availability.has_shadow_casting_sun) {
             // The directional diagnostic still exports a unit visibility image.
@@ -485,7 +489,8 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
     // Resolve the winning triangle once. Split lighting reads the evaluated
     // BSDF and receiver geometry instead of decoding the primitive again.
-    plan.compact_material = plan.effective.indirect_debug < IndirectDebug::DirectDiffuse && !availability.needs_extended_material &&
+    plan.compact_material = plan.effective.normal_filter != NormalFilter::Shaded &&
+                            plan.effective.indirect_debug < IndirectDebug::DirectDiffuse && !availability.needs_extended_material &&
                             plan.effective.visibility_buffer() && !availability.has_nontriangles &&
                             plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver && !plan.inline_local_shadows() &&
                             frame_layout::receiver_outputs(plan.effective) == 0U && !plan.effective.secondary.active();
@@ -1350,8 +1355,8 @@ void FramePlan::set_reference_cached(bool const cached) {
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right) {
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.
     bool const filtered = left.technique == Technique::Filtered || left.technique == Technique::ContactHardening;
-    return left.contribution_mask() == right.contribution_mask() && left.technique == right.technique &&
-           left.directional_shadow_pages == right.directional_shadow_pages &&
+    return left.normal_filter == right.normal_filter && left.contribution_mask() == right.contribution_mask() &&
+           left.technique == right.technique && left.directional_shadow_pages == right.directional_shadow_pages &&
            (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) && left.primary_visibility == right.primary_visibility &&
            left.secondary.reduce_normals == right.secondary.reduce_normals && left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&

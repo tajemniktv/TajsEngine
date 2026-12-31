@@ -1173,6 +1173,24 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
     EXPECT_EQ(workspace.semantic_tree().find(lighting + ".section")->label, L"Starred");
     ASSERT_TRUE(workspace.semantic_tree().perform(lighting + ".star", ui::Action::Activate));
     EXPECT_TRUE(workspace.layout_preferences().starred_outputs.empty());
+    for (auto output : {renderer::Output::Lighting, renderer::Output::DirectSpecular}) {
+        for (auto mode : {renderer::NormalFilter::Current, renderer::NormalFilter::Mean, renderer::NormalFilter::Variance,
+                          renderer::NormalFilter::Shaded}) {
+            commands.clear();
+            workspace.show_view_picker();
+            auto const id = std::format("output.{}", static_cast<int>(output));
+            if (output == renderer::Output::DirectSpecular)
+                ASSERT_TRUE(workspace.semantic_tree().perform("menu.search", ui::Action::SetValue, L"Direct specular"));
+            ASSERT_TRUE(workspace.semantic_tree().perform(id, ui::Action::Activate)) << id;
+            ASSERT_TRUE(workspace.semantic_tree().perform(id + ".normal." + renderer::normal_filter_names[static_cast<unsigned>(mode)],
+                                                          ui::Action::Activate));
+            ASSERT_EQ(commands.size(), 1U);
+            auto const& event = std::get<editor::Event>(commands.front());
+            EXPECT_EQ(event.action, editor::Action::SetOutput);
+            EXPECT_EQ(event.index, static_cast<int>(output));
+            EXPECT_EQ(event.normal_filter, mode);
+        }
+    }
     for (bool shift : {false, true}) {
         for (unsigned i = 0; i < (shift ? renderer::geometry_shortcuts.size() : 9U); ++i) {
             commands.clear();

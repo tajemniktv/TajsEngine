@@ -5616,16 +5616,17 @@ private:
         host_workspace(view->host).refresh_settings();
     }
 
-    void set_view_output(int index, unsigned light_slot = 0) {
+    void set_view_output(int index, unsigned light_slot = 0, renderer::NormalFilter normal_filter = renderer::NormalFilter::Current) {
         if (!active_level_id() || !scene_runtime().viewport.available() || index < 0 || static_cast<std::size_t>(index) >= outputs.size()) {
             return;
         }
         auto const output = static_cast<Output>(index);
         auto&      viewport = scene_runtime().viewport;
         auto const previous = viewport.frame().output;
+        auto const previous_filter = viewport.frame().normal_filter;
         auto const previous_renderer = viewport.diagnostics_id();
-        viewport.set_output(level_document(), *project_.session().database(), scene_view(), output, light_slot);
-        if (previous_renderer != viewport.diagnostics_id())
+        viewport.set_output(level_document(), *project_.session().database(), scene_view(), output, light_slot, normal_filter);
+        if (previous_renderer != viewport.diagnostics_id() || previous_filter != viewport.frame().normal_filter)
             scene_runtime().completed_frame.reset();
         sync_outline(selection_index());
         if (previous != viewport.frame().output && core::log_enabled(core::LogLevel::Debug)) {
@@ -5973,7 +5974,7 @@ private:
                 save_preferences();
                 break;
             case Action::SetOutput:
-                set_view_output(event.index, event.light_slot);
+                set_view_output(event.index, event.light_slot, event.normal_filter);
                 break;
             case Action::Bookmark:
                 if (!scene_view().preview_camera) {

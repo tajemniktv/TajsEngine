@@ -77,13 +77,19 @@ tangent frame across the mirrored seam. The cutout separated geometric
 intersection from visibility. Finite queries and picking distinguished
 the closest placement in World metres from the closest local hit.
 
-**[M1.3 — Texture representation](https://github.com/tajemniktv/TajsEngine/issues/317)**
-asks where a texture loses information and what that changes on a moving
-surface. Compare each step with the source and its immediate input. Separate
-normal reconstruction from block coding, test coverage at the cutoff and
-measure the scene-linear response at matched footprints. Check which
-compressed mip ranges can be published and what recovery costs. Distinguish
-catalog estimates from observed allocations and transfers.
+[M1.3 — Texture representation](https://github.com/tajemniktv/TajsEngine/issues/317#issuecomment-8260501924)
+separated loss from reconstructing positive Z, block coding and filtering.
+A nonnegative Z alone did not establish that XY preserved direction. The
+compressed residency comparison found that an incompatible intermediate
+extent can also pin finer levels. The catalog estimate leaves the benefit
+of changing allocation policy unverified.
+
+**[M1.3b — Normal representation and filtering](https://github.com/tajemniktv/TajsEngine/issues/318)**
+compares the highlight from a filtered normal with the integral of shaded
+samples. Check what vector length can tell a reader, which differences
+come from footprint selection and what single-normal guides can preserve.
+Compare interactive alternatives on the same visible surface before
+deciding what M1.4 can assume about the material inputs.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

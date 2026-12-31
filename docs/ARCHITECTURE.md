@@ -2527,6 +2527,26 @@ base-level sample can flicker as the camera moves. The
 both responses with shading each texel before averaging radiance.
 Preserving that integrated response under minification remains open.
 
+The [normal filtering comparison](https://github.com/tajemniktv/TajsEngine/issues/318)
+uses the winning visibility triangle. Each minified normal binding uses
+four quadrant centers with half-size gradients. Tangent frames, paint
+weights, other material inputs and visibility stay at the pixel center.
+TajsMaterials combines mapped directions after decoding and normalizing.
+The variance trial adds `(1 - length) / length` to roughness to the fourth
+power, clamped to the supported range, using the length of the mean of
+those directions. A single short source vector cannot establish variance.
+
+Four shaded samples uses fused lighting to average the four responses,
+including environment lighting and the exported inputs to composition.
+Single-normal guides use the mean direction and authored material
+roughness. Later screen and ray passes still consume one guide per pixel.
+Only opt-in views select the comparison shaders. Ordinary lighting and
+normal guides compile without the comparison loop. The comparison adds
+no cooked texture, material row or guide attachment.
+Subpixel taps can themselves be minified, so the trial cannot resolve all
+variation. Hair, traced hits, Path Reference and surfaces without explicit
+visibility gradients retain their usual normal sampling.
+
 For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
 compare effective opacity against the high 24 bits of a hashed sample
 scaled to `[0,1)`. The key combines pixel coordinates, source row,

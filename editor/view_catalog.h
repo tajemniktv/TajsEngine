@@ -8,6 +8,9 @@
 namespace tajs::editor::view_catalog {
 using renderer::Output;
 
+inline constexpr std::array normal_filters{L"Current", L"Mean normal", L"Variance roughness", L"Four shaded samples"};
+static_assert(normal_filters.size() == renderer::normal_filter_names.size());
+
 enum class Group { Scene, Lighting, Geometry, Materials };
 
 struct ViewHint {

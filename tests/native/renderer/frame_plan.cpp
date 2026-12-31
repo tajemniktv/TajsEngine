@@ -145,6 +145,26 @@ TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     EXPECT_TRUE(includes(plan.pass(Stage::Lighting).reads, Product::EvaluatedMaterial));
     EXPECT_TRUE(includes(plan.pass(Stage::MaterialResolve).reads, Product::PrimitiveVisibility));
     EXPECT_FALSE(includes(plan.pass(Stage::Lighting).reads, Product::PrimitiveVisibility));
+    // A compact record can retain a single filtered surface. Averaging
+    // lighting responses requires the original visibility input.
+    auto comparison = frame;
+    comparison.normal_filter = NormalFilter::Variance;
+    auto filtered = make_frame_plan(comparison, scene);
+    EXPECT_TRUE(filtered.executes(Stage::MaterialResolve));
+    EXPECT_EQ(filtered.effective.normal_filter, NormalFilter::Variance);
+    EXPECT_FALSE(same_temporal_lighting_inputs(plan.effective, filtered.effective));
+    comparison.normal_filter = NormalFilter::Shaded;
+    filtered = make_frame_plan(comparison, scene);
+    verify_dependencies(filtered);
+    EXPECT_EQ(filtered.effective.normal_filter, NormalFilter::Shaded);
+    EXPECT_FALSE(filtered.executes(Stage::MaterialResolve));
+    EXPECT_TRUE(includes(filtered.pass(Stage::Lighting).reads, Product::PrimitiveVisibility));
+    comparison.path_transport = true;
+    EXPECT_EQ(make_frame_plan(comparison, scene).effective.normal_filter, NormalFilter::Current);
+    select_frame_output(comparison, Output::DirectSpecular);
+    EXPECT_EQ(make_frame_plan(comparison, scene).effective.normal_filter, NormalFilter::Shaded);
+    select_frame_output(comparison, Output::BaseColor);
+    EXPECT_EQ(make_frame_plan(comparison, scene).effective.normal_filter, NormalFilter::Current);
     frame.secondary.entries = 4096;
     auto const dormant = make_frame_plan(frame, scene);
     EXPECT_FALSE(dormant.effective.secondary.active());
@@ -158,8 +178,15 @@ TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     scene.ray_scene = RaySceneStatus::Populated;
     plan = make_frame_plan(frame, scene);
     EXPECT_EQ(plan.pass(Stage::Surface).writes, Product::GeometricNormals);
+    comparison.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    auto const traced = make_frame_plan(comparison, scene);
+    ASSERT_EQ(traced.primary.effective, Provider::SoftwarePrimary);
+    EXPECT_EQ(traced.requested.normal_filter, NormalFilter::Shaded);
+    EXPECT_EQ(traced.effective.normal_filter, NormalFilter::Current);
     frame.output = Output::PathReference;
+    frame.normal_filter = NormalFilter::Mean;
     plan = make_frame_plan(frame, scene);
+    EXPECT_EQ(plan.effective.normal_filter, NormalFilter::Current);
     EXPECT_FALSE(plan.executes(Stage::MaterialResolve));
     EXPECT_FALSE(plan.executes(Stage::Surface));
     EXPECT_FALSE(plan.effective.visibility_buffer());

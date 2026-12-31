@@ -235,7 +235,15 @@ private:
         std::array<T, 8> general, no_local_rays;
         [[nodiscard]] auto& select(this auto& self, bool trace) { return trace ? self.general : self.no_local_rays; }
     };
-    LightingKernels<Pipeline> primary_lighting_, visibility_lighting_, projected_visibility_lighting_;
+    LightingKernels<Pipeline> primary_lighting_;
+    struct VisibilityMaterials {
+        LightingKernels<Pipeline> lighting, projected;
+        Pipeline                  compact, projected_compact, resolve;
+        std::array<Pipeline, 16>  guides;
+    };
+    VisibilityMaterials regular_, comparison_;
+    [[nodiscard]] VisibilityMaterials& visibility_materials(FramePlan const& plan);
+    [[nodiscard]] Pipeline& visibility_surface(FramePlan const& plan);
     LightingKernels<Variants> tail_lighting_;
     Variants                  surface_pipeline_, shared_surface_pipeline_, material_pipeline_;
     [[nodiscard]] static PrimitivePipelines tail(Variants const& variants) { return {variants[0].Get(), variants[1].Get(), nullptr}; }
@@ -245,12 +253,11 @@ private:
         multiple_scattering_pipeline_, sky_radiance_pipeline_, sky_filter_pipeline_, temporal_pipeline_, probe_pipeline_,
         composition_pipeline_, path_denoise_pipeline_, software_primary_pipeline_, primary_material_pipeline_,
         blended_refraction_depth_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_, visibility_resolve_shared_pipeline_;
-    Pipeline                                material_resolve_, resolved_lighting_, compact_lighting_, visibility_material_;
-    std::array<Pipeline, 16>                visibility_guides_;
+    Pipeline                                resolved_lighting_, visibility_material_;
     std::array<Variants, techniques.size()> tail_visibility_;
     Pipeline                                receiver_ray_visibility_, projected_map_visibility_;
     Pipeline    receiver_primary_visibility_pipeline_, resolved_map_visibility_, receiver_resolved_map_visibility_;
     LightingSet receiver_visibility_lighting_;
-    Pipeline    projected_resolved_lighting_, projected_compact_lighting_;
+    Pipeline    projected_resolved_lighting_;
 };
 } // namespace tajs::renderer

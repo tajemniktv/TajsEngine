@@ -394,7 +394,12 @@ bool PopupMenu::input(InputEvent const& event) {
             return item.enabled && item.shortcut == shortcut && item.shortcut_shift == shift;
         });
         if (entry != entries_.end()) {
-            select(*entry);
+            auto item = *entry;
+            // A shortcut invokes the default action of a submenu, if present.
+            if (item.choose) {
+                item.children.clear();
+            }
+            select(std::move(item));
             return true;
         }
     }

@@ -639,6 +639,94 @@ RGB directional_integral(core::LinearImage const& image, double yaw, double roug
     return sum;
 }
 
+TEST_F(RendererL4EnvironmentGpu, NormalFilterEnvironment) {
+    // Environment only. At a fixed orthographic view the coarse pixel
+    // contains two equal areas with different reflection directions.
+    set_image(uniform_image());
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = float(side) / 4;
+    auto& m = world.sections.front().material;
+    m.metallic = 1;
+    m.roughness = .25F;
+    core::RgbaImage image{4, 4, {}};
+    for (unsigned i = 0; i < 16; ++i) {
+        image.pixels.insert(image.pixels.end(),
+                            {static_cast<std::uint8_t>(i % 2 ? 247 : 128), 128, static_cast<std::uint8_t>(i % 2 ? 171 : 255), 255});
+    }
+    auto& map = m.normal_texture;
+    map.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
+    map.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    auto const center = [&](NormalFilter mode) {
+        frame.normal_filter = mode;
+        auto const pixel = capture(Output::Lighting).pixels.at(4 * (side * side / 2));
+        EXPECT_EQ(viewer.frame_plan().effective.normal_filter, mode);
+        EXPECT_TRUE(viewer.frame_plan().effective.environment_lighting);
+        return pixel;
+    };
+    map.transform.offset = {.125F, .125F};
+    test::publish(viewer, world, false);
+    float const a = center(NormalFilter::Current);
+    world.camera.position.x = .25F;
+    float const b = center(NormalFilter::Current);
+    ASSERT_GT(std::abs(a - b), .0001);
+    world.camera.position.x = 0;
+    map.transform.offset = {0, 0};
+    map.transform.scale = {2, 2};
+    test::publish(viewer, world, false);
+    float const original = center(NormalFilter::Current);
+    float const mean = center(NormalFilter::Mean);
+    float const variance = center(NormalFilter::Variance);
+    float const shaded = center(NormalFilter::Shaded);
+    std::cout << "Environment current=" << original << " mean=" << mean << " variance=" << variance << " shaded=" << shaded
+              << " resolved=" << .5 * (a + b) << '\n';
+    EXPECT_NEAR(shaded, .5 * (a + b), .005 * .5 * (a + b) + 1e-6);
+    EXPECT_GT(std::abs(mean - variance), .0001);
+    EXPECT_NEAR(center(NormalFilter::Current), original, 1e-6);
+
+    // The material pass owns filtering in split mode. Its consumer
+    // must read the single filtered record without applying it again.
+    frame.split_material_resolve = true;
+    EXPECT_NEAR(center(NormalFilter::Variance), variance, 1e-6);
+    auto const split = viewer.latest_completed_frame();
+    ASSERT_TRUE(split && split->plan.executes(Stage::MaterialResolve));
+    EXPECT_TRUE(split->stage_shader(Stage::MaterialResolve).contains("-normal-filter"));
+    EXPECT_FALSE(split->stage_shader(Stage::Lighting).contains("-normal-filter"));
+    EXPECT_NEAR(center(NormalFilter::Shaded), shaded, 1e-6);
+    EXPECT_FALSE(viewer.frame_plan().executes(Stage::MaterialResolve));
+
+    // Both reflection providers consume one primary guide. A change to
+    // normal spread must reach them even when lighting uses four responses.
+    frame.split_material_resolve = false;
+    frame.capture_guides = true;
+    frame.diffuse_indirect = scene::DiffuseIndirect::ScreenSpace;
+    test::publish(viewer, world, true);
+    for (auto method : {scene::SpecularIndirect::ScreenSpace, scene::SpecularIndirect::RayTraced}) {
+        frame.specular_indirect = method;
+        std::array<float, 4> representative{};
+        for (auto mode : {NormalFilter::Mean, NormalFilter::Variance, NormalFilter::Shaded}) {
+            ASSERT_TRUE(std::isfinite(center(mode)));
+            auto const completed = viewer.latest_completed_frame();
+            ASSERT_TRUE(completed);
+            auto const& plan = completed->plan;
+            ASSERT_TRUE(plan.executes(Stage::Reflections) && plan.executes(Stage::Composition));
+            ASSERT_EQ(plan.effective.specular_indirect, method);
+            ASSERT_TRUE(plan.effective.uses_screen_diffuse());
+            EXPECT_TRUE(completed->stage_shader(Stage::Lighting).contains("-normal-filter"));
+            auto const guide = viewer.capture_linear(Output::Normals);
+            for (unsigned c = 0; c < 4; ++c) {
+                auto const value = guide.pixels.at(4 * (side * side / 2) + c);
+                if (mode == NormalFilter::Mean) {
+                    representative[c] = value;
+                } else if (c == 3 && mode == NormalFilter::Variance) {
+                    EXPECT_GT(value, representative[c] + .01F);
+                } else {
+                    EXPECT_NEAR(value, representative[c], .001);
+                }
+            }
+        }
+    }
+}
+
 TEST_F(RendererL4EnvironmentGpu, DirectionalHdr) {
     constexpr unsigned width = 512, height = 256;
     core::LinearImage  image{.width = width, .height = height, .pixels = std::vector<float>(width * height * 4, 1.F)};

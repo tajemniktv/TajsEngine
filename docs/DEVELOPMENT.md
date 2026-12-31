@@ -515,6 +515,26 @@ With `$exe` set to the Development executable above, isolate the failing layer.
 
 ## Capture and compare
 
+### Inspect normal filtering
+
+In an Edit viewport with raster visibility and surface lighting, open the
+output picker and choose **Final lighting** or **Direct specular**.
+Use the same camera and light for each selection. Move across a minified
+glossy surface to check highlight width, brightness and flicker.
+
+| Normal filtering | What changes |
+| --- | --- |
+| Current | Restore the ordinary material lookup. |
+| Mean normal | Shade the mean of four normalized subpixel directions. |
+| Variance roughness | Also widen the lobe using the spread of those directions. |
+| Four shaded samples | Average four lighting responses. Guides still carry one mean normal. |
+
+The choice belongs to the viewport. It leaves project settings and texture
+products intact. Use **Direct specular** to isolate analytic highlights,
+then **Final lighting** to see how environment lighting and reconstruction
+change the result. Path Reference uses its own sampling while active.
+See [normal filtering](ARCHITECTURE.md#materials-and-curves) for limits.
+
 ### Compare renderers
 
 In an Edit viewport choose **Capture → Compare renderers**. The dialog

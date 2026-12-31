@@ -104,6 +104,24 @@ TEST(RendererL3Footprint, NormalFilteringBeforeShadingChangesRadiance) {
     }
 }
 
+TEST(RendererL3Footprint, LengthDoesNotIdentifyDistribution) {
+    using namespace tajs::test::tm1;
+    // Both unresolved pairs encode exactly (0,0,.8). Interpreting that
+    // texel as a scaled direction would instead give a flat surface.
+    constexpr Vec mean{0, 0, .8}, view{0, 0, 1}, light{.96, 0, .28};
+    auto const    integrated = [&](double x, double y) {
+        Vec const a{x, y, .8}, b{-x, -y, .8};
+        for (unsigned i = 0; i < 3; ++i) {
+            EXPECT_DOUBLE_EQ(.5 * (a[i] + b[i]), mean[i]);
+        }
+        return .5 * (specular(a, view, light, .25) + specular(b, view, light, .25));
+    };
+    double const horizontal = integrated(.6, 0), vertical = integrated(0, .6), flat = specular(mean, view, light, .25);
+    std::cout << "Same mean X=" << horizontal << " Y=" << vertical << " normalized=" << flat << '\n';
+    EXPECT_GT(horizontal, 100 * vertical);
+    EXPECT_GT(horizontal, 100 * flat);
+}
+
 // These are reconstruction experiments, independent of production materials.
 // Four equal-area strips represent one pixel. Fit a two-point quadrature
 // to the dominant slope covariance axis, retaining its orientation.

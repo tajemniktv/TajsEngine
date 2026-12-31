@@ -1358,6 +1358,15 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     EXPECT_FALSE(display.reset);
     EXPECT_EQ(display.frame.exposure_ev, 2.F);
 
+    // A view-local filter changes lighting without republishing the World.
+    viewport.set_output(document, assets, view, renderer::Output::Lighting, 0, renderer::NormalFilter::Variance);
+    update();
+    auto const filtered = frame();
+    EXPECT_EQ(filtered.target, first.target);
+    EXPECT_FALSE(filtered.world);
+    EXPECT_EQ(filtered.frame.normal_filter, renderer::NormalFilter::Variance);
+    EXPECT_EQ(renderer::frame_options(settings).normal_filter, renderer::NormalFilter::Current);
+
     // An override can be the first consumer of an edited acceleration layout.
     viewport.set_output(document, assets, view, renderer::Output::PathReference);
     auto const reference = frame();
@@ -1369,6 +1378,7 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     EXPECT_FALSE(viewport.publication_pending());
     auto const retained = frame();
     EXPECT_EQ(retained.frame.output, renderer::Output::PathReference);
+    EXPECT_EQ(retained.frame.normal_filter, renderer::NormalFilter::Current);
     EXPECT_EQ(retained.target, reference.target);
     EXPECT_FALSE(retained.world);
 
@@ -1385,6 +1395,7 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
     refresh();
     EXPECT_EQ(viewport.world().camera.far_distance_m, settings.camera_far_m);
     viewport.set_output(document, assets, view, renderer::Output::PathReference);
+    EXPECT_EQ(viewport.frame().normal_filter, renderer::NormalFilter::Variance);
     settings.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
     update();
     EXPECT_TRUE(viewport.publication_pending());

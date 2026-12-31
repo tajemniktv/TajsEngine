@@ -1,4 +1,7 @@
 #include "tests/support/graphics.h"
+#include "tests/support/frame_measurement.h"
+#include "engine/graphics/diagnostics/options.h"
+#include <format>
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 
@@ -209,6 +212,63 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                           << '\n';
         }
     };
+    // Each resolved pixel covers one whole texel. At scale four, a
+    // jittered primary covers exactly one stripe period at every phase.
+    // Black diffuse isolates the dielectric lobe even in Path Reference.
+    auto check_readers = [&](bool xy) {
+        auto  comparison = world;
+        auto& surface = comparison.sections.front().material;
+        surface.base_color = {0, 0, 0};
+        Vec const incident{-.7, 0, -std::sqrt(.51)};
+        comparison.lights.front().properties.direction = {-.7F, 0, float(incident[2])};
+        auto const shade = [&](double red) { return specular(normal(red, xy), {0, 0, -1}, incident, surface.roughness); };
+        auto const low = shade(80), high = shade(192);
+        ASSERT_GT(low, 10 * high);
+        for (unsigned scale : {1U, 4U}) {
+            surface.normal_texture.transform.scale = {float(scale), float(scale)};
+            surface.normal_texture.transform.offset = {.5F / 32, .5F / 32};
+            for (auto const& provider : test::primary_cases) {
+                auto settings = frame;
+                provider.apply(settings);
+                select_frame_output(settings, Output::DirectSpecular);
+                test::publish(viewer, comparison, settings.software_primary());
+                viewer.draw(comparison.camera, settings);
+                ASSERT_TRUE(provider.matches(viewer.frame_plan()));
+                double const expected = scale == 1 || settings.software_primary() ? low : shade(164);
+                auto const   value = viewer.capture_linear(Output::DirectSpecular).pixels.at(center * 4);
+                std::cout << "Footprint " << provider.label << " scale=" << scale << " xy=" << xy << " rough=" << m.roughness
+                          << " value=" << value << " expected=" << expected << '\n';
+                ASSERT_NEAR(value, expected, .005 * expected + 1e-6);
+            }
+            FrameOptions path;
+            path.output = Output::PathReference;
+            path.reference_samples = 32;
+            path.reference_samples_per_frame = 32;
+            path.reference_bounces = 1;
+            test::publish(viewer, comparison, true);
+            viewer.draw(comparison.camera, path);
+            auto const completed = viewer.latest_completed_frame();
+            ASSERT_TRUE(completed && completed->plan.available() && completed->plan.integrates_paths());
+            ASSERT_EQ(completed->path_samples_total, 32U);
+            auto const image = viewer.capture_linear(Output::PathReference);
+            double     sum = 0;
+            for (unsigned y = 8; y < 24; ++y) {
+                for (unsigned x = 8; x < 24; ++x) {
+                    auto const value = image.pixels.at((y * side + x) * 4);
+                    if (scale == 1) {
+                        double const expected = x % 4 == 0 ? low : high;
+                        ASSERT_NEAR(value, expected, .005 * expected + 1e-6) << x << "," << y;
+                    }
+                    sum += value;
+                }
+            }
+            double const fraction = (sum / 256 - high) / (low - high);
+            std::cout << "Footprint TajsPT scale=" << scale << " xy=" << xy << " rough=" << m.roughness << " low_fraction=" << fraction
+                      << " mean=" << sum / 256 << " integral=" << .25 * low + .75 * high
+                      << " shader=" << completed->stage_shader(Stage::Reference) << '\n';
+            EXPECT_NEAR(fraction, .25, 6 * std::sqrt(.25 * .75 / (256 * 32)) + .005);
+        }
+    };
     Renderer::SourceHit first;
     for (unsigned low : {2U, 1U}) {
         SCOPED_TRACE(low);
@@ -223,6 +283,9 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
             double const integrated = integral(false);
             for (bool xy : {false, true}) {
                 binding.compression = xy ? assets::TextureCompression::BC5 : assets::TextureCompression::None;
+                if (low == 1) {
+                    ASSERT_NO_FATAL_FAILURE(check_readers(xy));
+                }
                 for (unsigned mip : {0U, 1U, 2U}) {
                     SCOPED_TRACE(mip);
                     SCOPED_TRACE(roughness);
@@ -289,6 +352,143 @@ TEST(RendererL4DirectGpu, NormalFootprintSpecular) {
                     }
                 }
             }
+        }
+    }
+}
+
+TEST(RendererL4DirectGpu, NormalFilterComparison) {
+    using namespace renderer;
+    using namespace test::tm1;
+    graphics::Device   device(test::validation());
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned side = 64, center = 4 * (side / 2 * side + side / 2);
+    view.resize(side, side);
+    auto world = test::world();
+    world.camera.position = {-.5F / side, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 1;
+    auto& m = world.sections.emplace_back(test::section(1)).material;
+    m.base_color = {0, 0, 0};
+    m.metallic = 0;
+    m.roughness = .25F;
+    m.specular_factor = 1;
+    m.index_of_refraction = 1.5F;
+    auto& light = world.lights.front();
+    light.entity = 2;
+    light.properties.shadows = false;
+    light.properties.intensity = 1;
+    light.properties.color = {1, 1, 1};
+    light.properties.direction = {-.7F, 0, -std::sqrt(.51F)};
+    FrameOptions frame{.technique = Technique::Off, .ambient_occlusion = false, .capture_guides = true};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    auto const             shade = [](Vec n, double r) { return specular(n, {0, 0, -1}, {-.7, 0, -std::sqrt(.51)}, r); };
+    constexpr std::array   modes{NormalFilter::Current, NormalFilter::Mean, NormalFilter::Variance, NormalFilter::Shaded};
+    assets::TextureBinding binding;
+    binding.sampling = {assets::TextureFilter::Nearest, assets::TextureFilter::Nearest, assets::TextureMipFilter::Nearest};
+    // A pixel covers two columns with unequal vector lengths. This
+    // separates normalization order from broadening and shaded area.
+    for (bool constant : {true, false}) {
+        core::RgbaImage image{side, side, {}};
+        for (unsigned i = 0; i < side * side; ++i) {
+            if (constant || i % 2 == 0) {
+                image.pixels.insert(image.pixels.end(), {80, 128, 242, 255});
+            } else {
+                image.pixels.insert(image.pixels.end(), {192, 128, 190, 255});
+            }
+        }
+        binding.image = std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(image)});
+        auto const   a = unit({-95, -1, -229}), b = constant ? a : unit({129, -1, -125});
+        auto const   raw = constant ? a : unit({17, -1, -177});
+        Vec const    sum{a[0] + b[0], a[1] + b[1], a[2] + b[2]};
+        double const length = .5 * std::hypot(sum[0], sum[1], sum[2]);
+        auto const   mean = unit(sum);
+        auto const   integral = .5 * (shade(a, .25) + shade(b, .25));
+        for (unsigned scale : {2U, 4U}) {
+            binding.transform.scale = {float(scale), float(scale)};
+            for (bool paint : {false, true}) {
+                m.normal_texture = paint ? assets::TextureBinding{} : binding;
+                m.masked_layer.reset();
+                if (paint) {
+                    auto& layer = m.masked_layer.emplace();
+                    layer.mask.image = test::texel({255, 0, 0, 255});
+                    layer.color = {0, 0, 0};
+                    layer.roughness = m.roughness;
+                    layer.normal_map = binding;
+                }
+                test::publish(view, world, false);
+                auto const uploaded = view.material_mips().uploaded_bytes;
+                for (auto output : {Output::DirectSpecular, Output::Lighting}) {
+                    select_frame_output(frame, output);
+                    for (auto mode :
+                         {NormalFilter::Current, NormalFilter::Mean, NormalFilter::Variance, NormalFilter::Shaded, NormalFilter::Current}) {
+                        frame.normal_filter = mode;
+                        view.draw(world.camera, frame);
+                        auto const& plan = view.frame_plan();
+                        ASSERT_TRUE(plan.available() && test::visibility_buffer.matches(plan));
+                        ASSERT_EQ(plan.effective.normal_filter, mode);
+                        auto const completed = view.latest_completed_frame();
+                        ASSERT_TRUE(completed);
+                        for (auto stage : {Stage::Surface, Stage::Lighting}) {
+                            auto const kernel = completed->stage_shader(stage);
+                            ASSERT_FALSE(kernel.empty());
+                            EXPECT_EQ(kernel.contains("-normal-filter"), mode != NormalFilter::Current) << kernel;
+                        }
+                        if (mode != NormalFilter::Current)
+                            EXPECT_TRUE(plan.lighting_history_invalidated);
+                        EXPECT_EQ(view.material_mips().uploaded_bytes, uploaded);
+                        auto const guide = view.capture_linear(Output::Normals);
+                        auto const value = view.capture_linear(output).pixels.at(center);
+                        // At 4x each quadrant is already reduced to the
+                        // same mip-one mean. Four taps cannot recover it.
+                        bool const   resolved = scale == 2 && mode != NormalFilter::Current;
+                        auto const   n = resolved ? mean : raw;
+                        double const rough =
+                            resolved && mode == NormalFilter::Variance ? std::pow(std::pow(.25, 4) + (1 - length) / length, .25) : .25;
+                        double const expected = resolved && mode == NormalFilter::Shaded ? integral : shade(n, rough);
+                        std::cout << std::format(
+                            "Filter {} scale={} constant={} paint={} output={} value={} expected={} area={} rough={}\n",
+                            normal_filter_names.at(static_cast<unsigned>(mode)), scale, constant, paint, static_cast<int>(output), value,
+                            expected, integral, guide.pixels.at(center + 3));
+                        for (unsigned c = 0; c < 3; ++c) {
+                            ASSERT_NEAR(guide.pixels.at(center + c), n[c], .001);
+                        }
+                        ASSERT_NEAR(guide.pixels.at(center + 3), rough, .001);
+                        ASSERT_NEAR(value, expected, .005 * expected + 1e-6);
+                        if (!constant && (!resolved || mode != NormalFilter::Shaded))
+                            EXPECT_GT(std::abs(value - integral), .005 * integral + 1e-6);
+                    }
+                }
+            }
+        }
+    }
+    // Same visible work, rotated order and no readback in the timestamps.
+    if (device.timestamp_frequency() && graphics::graphics_diagnostics_options().gpu_timestamps &&
+        !device.diagnostics_status().gpu_validation) {
+        view.resize(512, 512);
+        m.masked_layer.reset();
+        binding.transform.scale = {16, 16};
+        m.normal_texture = binding;
+        test::publish(view, world, false);
+        std::array<std::vector<double>, 4> timings;
+        for (unsigned round = 0; round < 16; ++round) {
+            for (unsigned offset = 0; offset < modes.size(); ++offset) {
+                auto const index = (round + offset) % modes.size();
+                frame.normal_filter = modes[index];
+                view.draw(world.camera, frame);
+                auto const completed = view.latest_completed_frame();
+                ASSERT_TRUE(completed && completed->plan.available());
+                ASSERT_EQ(completed->plan.effective.normal_filter, modes[index]);
+                if (round >= 4) {
+                    timings[index].push_back(test::frame_cost(*completed).pass_ms[static_cast<unsigned>(Stage::Lighting)]);
+                }
+            }
+        }
+        for (unsigned i = 0; i < modes.size(); ++i) {
+            std::cout << std::format("Filter timing {} p05/50/95 ms {} {} {}\n", normal_filter_names[i], test::percentile(timings[i], .05),
+                                     test::percentile(timings[i], .5), test::percentile(timings[i], .95));
         }
     }
 }

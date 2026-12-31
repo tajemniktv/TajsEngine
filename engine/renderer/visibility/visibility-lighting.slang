@@ -126,7 +126,9 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
 #ifdef TAJS_COMPACT_MATERIAL
     const ResolvedSurface resolved = evaluate_compact(input, front_face, derivatives);
 #else
+#ifndef TAJS_NORMAL_COMPARISON
     const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives, lighting_needs_emission());
+#endif
     const float3 geometric_normal = material_geometric_normal(input.surface, front_face, derivatives);
 #endif
 #endif
@@ -151,9 +153,36 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
     const int3 texel = int3(int2(pixel.xy), 0);
     const float visibility = primary_visibility(texel, show_probe_diffuse);
     const float openness = use_ambient_occlusion != 0u ? ambient_occlusion.Load(texel) : 1.0;
+#if defined(TAJS_SPLIT_MATERIAL) || defined(TAJS_COMPACT_MATERIAL) || !defined(TAJS_NORMAL_COMPARISON)
     return shade_surface(input.surface, material, geometric_normal, visibility, openness,
             trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false,
             local_receiver_source(pixel));
+#else
+    // Reuse the same winning hit, visibility and light inputs. The quadrants
+    // vary only mapped normals. Average each exported lighting attachment.
+    const uint count = normal_filter_mode(derivatives) == 3u ? 4u : 1u;
+    LightingTargets result = {};
+    [loop] for (uint i = 0; i < count; ++i)
+    {
+        const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives,
+                lighting_needs_emission(), count == 4u ? i : 4u);
+        const LightingTargets sample = shade_surface(input.surface, material, geometric_normal, visibility, openness,
+                trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false,
+                local_receiver_source(pixel));
+        result.lighting += sample.lighting / count;
+#ifndef TAJS_SPECULAR_ONLY
+        result.diffuse_source += sample.diffuse_source / count;
+        result.diffuse_response += sample.diffuse_response / count;
+#endif
+#ifndef TAJS_DIFFUSE_ONLY
+        result.specular_response += sample.specular_response / count;
+#endif
+#ifdef TAJS_REFLECTION_SOURCE
+        result.reflection_source += sample.reflection_source / count;
+#endif
+    }
+    return result;
+#endif
 }
 
 float4 ShadeVisibility(float4 pixel : SV_Position) : SV_Target
