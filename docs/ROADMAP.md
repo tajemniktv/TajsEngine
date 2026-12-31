@@ -106,8 +106,14 @@ frame again after exchanging view and light, reflection could vanish in
 one direction. The [view-independent comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267170411)
 restored symmetric reflection in the tested cases. Sampling matched
 integration for a white GGX metal, but a visible facet could go dark
-and the tangent fallback still caused a jump. Review projected energy
-and masking before choosing a rule. Layered materials and other input
+and the tangent fallback still caused a jump.
+
+The [explicit groove comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267386642)
+found excess outgoing power at grazing incidence in all three mapped
+modes, even when the fixed-view white environment response stayed below
+one. Check joint masking and projected energy before selecting a rule.
+Software primary rays also missed the ideal radiance target on tilted
+surfaces after guide quantization. Layered materials and other input
 producers remain open.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,

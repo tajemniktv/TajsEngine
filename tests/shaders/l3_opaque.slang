@@ -119,3 +119,41 @@ void L3MappedSampling(uint3 id : SV_DispatchThreadID)
     results[id.x * 2u + 1u] = float4(weight.x, pdf, path_evaluate_direct(m, boundary, g, v, valid ? l : g).x,
         valid ? path_reflection_pdf(m, boundary, v, l) : 0.0);
 }
+
+// Directional input of unit normal irradiance. Return radiance, leaving
+// the outgoing opening projection and the incident flux to the host.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void L3OpeningPower(uint3 id : SV_DispatchThreadID)
+{
+    const uint elevations = 4096u, azimuths = 384u;
+    if (id.x >= 2u * elevations * azimuths)
+        return;
+
+    const float z = (float((id.x / azimuths) % elevations) + .5) / elevations;
+    const float phi = 2.0 * pbr_pi * (float(id.x % azimuths) + .5) / azimuths;
+    const float3 view = float3(sqrt(1.0 - z * z) * float2(cos(phi), sin(phi)), z);
+    const float3 light = float3(.96, 0, .28);
+    const float3 geometric = float3(0, 0, 1);
+    const uint policies[3] = {0u, 2u, pbr_view_independent};
+    PbrSurface m = {};
+    m.normal = m.coat_normal = geometric;
+    m.base_color = float3(1);
+    m.metallic = 1;
+    m.ior = 1.5;
+    m.roughness = id.x < elevations * azimuths ? .25 : .5;
+    const SurfaceLobes enabled = {true, true, true};
+    float3 diffuse;
+    float4 value = 0.0;
+    value.x = pbr_composable_direct(m, geometric, view, light, enabled, diffuse).x;
+    for (uint k = 0; k < 3u; ++k)
+    {
+        for (uint wall = 0; wall < 2u; ++wall)
+        {
+            const float3 mapped = float3(wall == 0u ? .6 : -.6, 0, .8);
+            m.normal = pbr_shading_normal(mapped, geometric, view, policies[k]);
+            value[k + 1u] += .5 * pbr_composable_direct(m, geometric, view, light, enabled, diffuse).x;
+        }
+    }
+    results[id.x] = value;
+}

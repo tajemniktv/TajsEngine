@@ -119,6 +119,7 @@ add_library(tajs_native_tests OBJECT
     native/renderer/path_reconstruction.cpp
     native/renderer/pbrt_transport.cpp
     native/renderer/l3_opaque.cpp
+    native/renderer/mapped_geometry.cpp
     native/renderer/l3_sampling.cpp
     native/renderer/l3_glass.cpp
     native/renderer/l3_energy.cpp

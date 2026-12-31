@@ -1,6 +1,7 @@
 #include "tests/support/l3_probe.h"
 #include "tests/support/environment.h"
 #include "tests/support/tm1_specular.h"
+#include "tests/support/mapped_reflection.h"
 
 #include <array>
 #include <cmath>
@@ -8,11 +9,9 @@
 #include <iostream>
 
 namespace {
+using namespace tajs::test::reflection;
 // The only shared inputs with the shader are the material examples and
 // directions. Evaluate the reciprocal BRDF without projected solid angle.
-struct Direction {
-    double x, y, z;
-};
 constexpr std::array<Direction, 5> directions{{{0, 0, 1}, {.6, 0, .8}, {0, -.8, .6}, {-.96, 0, .28}, {0, 0, -1}}};
 constexpr std::array<double, 3>    albedo{.125, .5, .875};
 struct Example {
@@ -29,23 +28,6 @@ constexpr std::array<Example, 8> examples{{{1, 0, .25, 1, {1, 1, 1}},
                                            // Zero and the authored floor must agree even at the GGX peak.
                                            {1.5, 0, .045 * .045, 1, {1, 1, 1}},
                                            {1.5, 0, .045 * .045, 1, {1, 1, 1}}}};
-
-// Unit Fresnel GGX with height-correlated Smith masking. The visible
-// normal density loses V.H under the reflection Jacobian, leaving
-// D G1(V) / (4 N.V) per steradian for an accepted proposal.
-struct GgxControl {
-    double brdf, density;
-};
-
-GgxControl ggx_control(double alpha, double nv, double nl, double vh) {
-    using std::numbers::pi;
-    double nh = (nv + nl) / (2 * vh);
-    auto   tan2 = [](double cosine) { return 1 / (cosine * cosine) - 1; };
-    auto   lambda = [&](double cosine) { return (std::sqrt(1 + alpha * alpha * tan2(cosine)) - 1) / 2; };
-    double d = 1 / (pi * std::pow(alpha * nh * nh * (1 + tan2(nh) / (alpha * alpha)), 2));
-    double g = 1 / (1 + lambda(nv) + lambda(nl));
-    return {d * g / (4 * nv * nl), d / (4 * nv * (1 + lambda(nv)))};
-}
 
 std::array<double, 4> opaque(Example const& m, Direction v, Direction l, unsigned c, std::array<double, 3> const& color = albedo) {
     using std::numbers::pi;
@@ -217,29 +199,6 @@ TEST(RendererL3Footprint, DistributionCandidates) {
             std::cout << '\n';
         }
     }
-}
-
-// At least one of the directions lies in the XZ plane.
-double cosine(Direction a, Direction b) { return a.x * b.x + a.z * b.z; }
-
-Direction horizon_frame(Direction mapped, Direction observer, unsigned mode) {
-    if (mode == 0 || (mapped.z > 0 && (mode == 3 || cosine(mapped, observer) > 0))) {
-        return mapped;
-    }
-    if (mode == 1 || mode == 3) {
-        return {0, 0, 1};
-    }
-    // Positive X chart. The nearest admissible elevation above the
-    // tangent is the larger of zero and the view's horizon angle.
-    double const angle = std::max(0., std::atan2(-observer.x, observer.z));
-    double const x = std::cos(angle), z = std::sin(angle) + 1. / 255;
-    double const length = std::hypot(x, z);
-    return {x / length, 0, z / length};
-}
-
-Direction unit_xz(double x, double z) {
-    double const length = std::hypot(x, z);
-    return {x / length, 0, z / length};
 }
 
 constexpr std::array modes{"fixed", "current", "tilt", "view_independent"};
