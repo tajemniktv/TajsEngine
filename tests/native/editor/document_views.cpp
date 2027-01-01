@@ -1360,13 +1360,14 @@ TEST(EditorDocumentViews, SettingsRetainUnrelatedPublications) {
 
     // A view-local filter changes lighting without republishing the World.
     viewport.set_output(document, assets, view, renderer::Output::Lighting, 0,
-                        {renderer::NormalFilter::Variance, renderer::HemisphereCorrection::Both});
+                        {renderer::NormalFilter::Variance, renderer::HemisphereCorrection::Both, renderer::ReliefMode::Metric});
     update();
     auto const filtered = frame();
     EXPECT_EQ(filtered.target, first.target);
     EXPECT_FALSE(filtered.world);
     EXPECT_EQ(filtered.frame.normal_comparison.filter, renderer::NormalFilter::Variance);
     EXPECT_EQ(filtered.frame.normal_comparison.hemisphere, renderer::HemisphereCorrection::Both);
+    EXPECT_EQ(filtered.frame.normal_comparison.relief, renderer::ReliefMode::Metric);
     EXPECT_FALSE(renderer::frame_options(settings).normal_comparison.active());
 
     // An override can be the first consumer of an edited acceleration layout.

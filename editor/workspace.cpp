@@ -1159,10 +1159,14 @@ void Workspace::State::build_viewport(Item& root) {
         std::wstring output = renderer::outputs[static_cast<unsigned>(frame.output)].name;
         if (auto const comparison = frame.comparison_for(frame.output); comparison.active()) {
             static constexpr std::array filters{L"", L" Mean", L" Var", L" 4x"};
-            static constexpr std::array corrections{L"", L" XY", L" Tilt", L" XY+Tilt"};
-            output = std::format(L"{}{}{}", frame.output == renderer::Output::Lighting ? L"Lit" : L"Spec",
+            static constexpr std::array corrections{L"", L" XY", L" Tilt", L" XY+Tilt", L" Fixed"};
+            static constexpr std::array relief{L"", L" P", L" R", L" R+S"};
+            static_assert(corrections.size() == renderer::hemisphere_names.size());
+            static_assert(relief.size() == renderer::relief_names.size());
+            output = std::format(L"{}{}{}{}", frame.output == renderer::Output::Lighting ? L"Lit" : L"Spec",
                                  filters.at(static_cast<unsigned>(comparison.filter)),
-                                 corrections.at(static_cast<unsigned>(comparison.hemisphere)));
+                                 corrections.at(static_cast<unsigned>(comparison.hemisphere)),
+                                 relief.at(static_cast<unsigned>(comparison.relief)));
         }
         auto& output_button = command(output_group, {.x = 3.0F, .y = 3.0F, .width = output_width - 6.0F, .height = band - 6.0F},
                                       std::wstring(L"Output: ") + output, Action::ViewModeMenu);
@@ -2895,7 +2899,7 @@ void Workspace::show_view_picker() {
             for (unsigned i = 0; i < view_catalog::normal_filters.size(); ++i) {
                 choice(item.id + ".normal." + renderer::normal_filter_names[i], view_catalog::normal_filters[i], L"Normal filtering",
                        hints[i], i == 0 || (surface && s.frame.visibility_buffer()),
-                       {static_cast<renderer::NormalFilter>(i), active.hemisphere});
+                       {static_cast<renderer::NormalFilter>(i), active.hemisphere, active.relief});
             }
             static constexpr std::array corrections{L"Replace rejected normals with the geometric normal.",
                                                     L"Limit the length of filtered BC5 XY to 254/255 before reconstructing Z.",
@@ -2907,7 +2911,18 @@ void Workspace::show_view_picker() {
             for (unsigned i = 0; i < view_catalog::hemisphere_labels.size(); ++i) {
                 choice(item.id + ".hemisphere." + renderer::hemisphere_names[i], view_catalog::hemisphere_labels[i],
                        L"Hemisphere correction", corrections[i], i == 0 || surface,
-                       {active.filter, static_cast<renderer::HemisphereCorrection>(i)});
+                       {active.filter, static_cast<renderer::HemisphereCorrection>(i), active.relief});
+            }
+            static constexpr std::array relief_hints{
+                L"Keep the original coordinates and bump shading.",
+                L"Shift material samples using the height map. Limit travel near grazing angles.",
+                L"Find a recessed surface using the height map and bump scale in metres. Geometry stays fixed.",
+                L"Also test the primary directional light against the height map when shadows are enabled. Local lights and secondary hits keep their visibility."};
+            static_assert(relief_hints.size() == view_catalog::relief_labels.size());
+            for (unsigned i = 0; i < view_catalog::relief_labels.size(); ++i) {
+                choice(item.id + ".relief." + renderer::relief_names[i], view_catalog::relief_labels[i], L"Height map", relief_hints[i],
+                       i == 0 || (surface && s.frame.visibility_buffer()),
+                       {active.filter, active.hemisphere, static_cast<renderer::ReliefMode>(i)});
             }
         }
         if (value == renderer::Output::ShadowVisibility && s.completed_frame && s.completed_frame->workload.lights > 1) {

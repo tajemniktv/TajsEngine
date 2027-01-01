@@ -389,6 +389,7 @@ Json frame_settings(FrameOptions const& frame, FramePlan const* resolved) {
     Json settings{{"output", std::string(output.begin(), output.end())},
                   {"indirect_view", indirect_view_names.at(index(frame.indirect_debug))},
                   {"normal_filter", normal_filter_names.at(index(frame.normal_comparison.filter))},
+                  {"relief", relief_names.at(index(frame.normal_comparison.relief))},
                   {"hemisphere_correction", hemisphere_names.at(index(frame.normal_comparison.hemisphere))},
                   {"debug_light", frame.output == Output::ShadowVisibility || frame.indirect_debug == IndirectDebug::ShadowVisibility
                                       ? Json(frame.debug_light)

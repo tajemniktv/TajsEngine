@@ -2,6 +2,9 @@ import frame.surface_history;
 import frame.primary_targets;
 import materials.surface_eval;
 import visibility.visibility_surface;
+#ifdef TAJS_NORMAL_COMPARISON
+import materials.relief;
+#endif
 
 #if defined(TAJS_GUIDE_NORMAL) || defined(TAJS_GUIDE_GEOMETRY) || defined(TAJS_GUIDE_MOTION) || defined(TAJS_GUIDE_ID)
 struct GuideTargets
@@ -38,6 +41,9 @@ GuideTargets ResolveVisibility(float4 pixel : SV_Position)
     // Unused result channels alone leave some texture operations in DXIL.
 #ifdef TAJS_GUIDE_NORMAL
     const bool need_normal = true;
+#ifdef TAJS_NORMAL_COMPARISON
+    apply_relief(input.surface, derivatives, material_geometric_normal(input.surface, front_face, derivatives), false);
+#endif
 #else
     const bool need_normal = false;
 #endif

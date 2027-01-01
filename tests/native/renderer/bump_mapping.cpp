@@ -1,11 +1,17 @@
 #include "tests/support/primary_cases.h"
+#include "tests/support/mapped_reflection.h"
+#include "tests/support/lighting_route.h"
+#include "engine/platform/image.h"
+#include "engine/platform/png.h"
 #include "tests/support/graphics.h"
 #include "tests/support/render_fixture.h"
 #include "engine/assets/material_edit.h"
 #include "engine/assets/native_asset_codec.h"
 #include "engine/platform/pfm_image.h"
 
+#include <algorithm>
 #include <array>
+#include <fstream>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -283,3 +289,334 @@ TEST(RendererBumpMappingGpu, Contracts) {
     device.wait_idle();
     std::cout << "Native bump inheritance, signed physical heights, UV transforms and VisBuffer/software ray normals passed.\n";
 }
+
+namespace {
+using namespace tajs::renderer;
+constexpr std::array relief_modes{ReliefMode::Current, ReliefMode::Limited, ReliefMode::Metric, ReliefMode::Shadowed};
+
+assets::TextureBinding linear_map(core::LinearImage const& pixels) {
+    auto img = std::make_shared<assets::ImageAsset>();
+    img->encoded = platform::encode_pfm(pixels);
+    assets::TextureBinding binding;
+    binding.image = img;
+    binding.color_space = assets::TextureColorSpace::Linear;
+    binding.address_u = binding.address_v = assets::TextureAddress::Clamp;
+    binding.generate_mips = false;
+    return binding;
+}
+
+void profile_maps(assets::SurfaceMaterial& material, unsigned row, bool invert) {
+    // Texel centers include both crests. The floor is exactly one metre
+    // below the hit. Rows 2 and 3 swap the same one-metre glossy strip.
+    constexpr unsigned size = 1024;
+    core::LinearImage  heights{size + 1, 4, {}}, parameters{size, 4, {}};
+    double const       split = row == 0 ? 4. : 3.;
+    for (unsigned y = 0; y < 4; ++y) {
+        for (unsigned i = 0; i <= size; ++i) {
+            double const x = 8. * i / size;
+            float const  depth = float(std::min({1., x, 8. - x, std::abs(x - split)}));
+            float const  h = invert ? depth : 1 - depth;
+            heights.pixels.append_range(std::array{h, h, h, 1.F});
+            if (i < size) {
+                bool const glossy = (row == 2 && x >= 5 && x < 6) || (row == 3 && x >= 1 && x < 2);
+                parameters.pixels.append_range(std::array{1.F, glossy ? .25F : .5F, 1.F, 1.F});
+            }
+        }
+    }
+    material.bump_texture = linear_map(heights);
+    material.bump_texture.transform.scale[0] = float(size) / (size + 1);
+    material.bump_texture.transform.offset[0] = .5F / (size + 1);
+    material.bump_scale = invert ? -1.F : 1.F;
+    material.roughness = material.metallic = 1;
+    material.base_color = {1, 1, 1};
+    material.metallic_roughness_texture = linear_map(parameters);
+}
+
+TEST(RendererReliefGpu, OpeningAndRoughness) {
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned columns = 1024, rows = 12;
+    viewer.resize(columns, rows);
+    auto  world = test::world();
+    auto& camera = world.camera;
+    camera.position = {24, 0, -12};
+    camera.yaw = -std::atan(2.F);
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 8 / std::sqrt(5.F);
+    camera.orthographic_height_m = camera.orthographic_width_m * rows / columns;
+    camera.far_distance_m = 50;
+    auto& sun = world.lights.front();
+    sun.entity = 90;
+    sun.properties.color = {1, 1, 1};
+    sun.properties.direction = {-2, 0, -1};
+    sun.properties.intensity = 1;
+    sun.properties.shadows = true;
+    auto& receiver = world.sections.emplace_back(test::section(73));
+    receiver.mesh = sheet();
+    receiver.authored_outward_normals = false;
+    test::set_scale(receiver, {4, 2, 1});
+    FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.capture_guides = true;
+    select_frame_output(frame, Output::DirectSpecular);
+    std::array<double, 4> positive{};
+    for (unsigned row : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}) {
+        auto& m = receiver.material;
+        profile_maps(m, row == 4 ? 2 : row, row == 4);
+        if (row == 5) {
+            m.bump_scale = 0;
+        } else if (row == 6) {
+            m.bump_texture = {};
+        } else if (row == 7) {
+            m.bump_texture.transform.scale = {0, 1};
+        }
+        test::publish(viewer, world, true);
+        // Flat portion at v=(2,0,1)/sqrt(5), mirrored light. Only
+        // the final eighth can see both directions on the unequal floor.
+        double const       alpha = (row == 2 || row == 4) ? .0625 : .25;
+        double const       c = 1 / std::sqrt(5.);
+        double const       expected = c * test::reflection::ggx_control(alpha, c, c, c).brdf;
+        std::vector<float> baseline;
+        for (auto mode : relief_modes) {
+            auto const k = static_cast<unsigned>(mode);
+            SCOPED_TRACE(std::format("row={} {}", row, relief_names[k]));
+            frame.normal_comparison.relief = mode;
+            viewer.draw(camera, frame);
+            ASSERT_EQ(viewer.frame_plan().effective.normal_comparison.relief, mode);
+            ASSERT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+            auto const ids = viewer.capture_surface_ids();
+            auto const image = viewer.capture_linear(Output::DirectSpecular);
+            auto const guides = viewer.capture_linear(Output::Normals);
+            if (mode == ReliefMode::Current) {
+                baseline = image.pixels;
+            }
+            if (row >= 5) {
+                EXPECT_TRUE(image.pixels == baseline);
+            }
+            unsigned                missed = 0, lit = 0, interior = 0;
+            std::string             leaks;
+            std::array<unsigned, 4> cuts{};
+            double                  sum = 0;
+            for (unsigned x = 0; x < columns; ++x) {
+                unsigned const pixel = columns * (rows / 2) + x;
+                ASSERT_EQ(ids.pixels.at(pixel), 73u);
+                double const value = image.pixels.at(4 * pixel);
+                ASSERT_TRUE(std::isfinite(value) && value >= 0.);
+                sum += value / columns;
+                bool const visible = row != 0 && x >= 896;
+                lit += value > 1e-5;
+                if (visible != (value > 1e-5)) {
+                    ++missed;
+                    // Count each boundary independently, including both sides
+                    // of the middle crest. No interior leak is acceptable.
+                    unsigned const crest = row == 0 ? 512 : 384;
+                    if (x < 2) {
+                        ++cuts[0];
+                    } else if (x >= crest - 2 && x < crest + 2) {
+                        ++cuts[1];
+                    } else if (row != 0 && x >= 894 && x < 898) {
+                        ++cuts[2];
+                    } else if (x >= 1022) {
+                        ++cuts[3];
+                    } else {
+                        ++interior;
+                    }
+                    if (mode == ReliefMode::Shadowed && row < 5 && missed <= 16) {
+                        leaks += std::format(" {}", x);
+                    }
+                }
+                if (visible && value > 1e-5 && x >= 898 && x < 1022) {
+                    interior += std::abs(value - expected) > .005 * expected + 1e-5;
+                }
+            }
+            if (row == 2) {
+                positive[k] = sum;
+                if (mode == ReliefMode::Shadowed) {
+                    auto off = frame;
+                    off.technique = Technique::Off;
+                    viewer.draw(camera, off);
+                    auto const without_shadows = viewer.capture_linear(Output::DirectSpecular);
+                    off.normal_comparison.relief = ReliefMode::Metric;
+                    viewer.draw(camera, off);
+                    EXPECT_TRUE(viewer.capture_linear(Output::DirectSpecular).pixels == without_shadows.pixels);
+                }
+                if (mode == ReliefMode::Metric || mode == ReliefMode::Shadowed) {
+                    EXPECT_NEAR(guides.pixels.at(4 * (columns * (rows / 2) + 960) + 3), .25, .002);
+                }
+            }
+            if (row == 4) {
+                EXPECT_NEAR(sum, positive[k], .0001);
+            }
+            if (row < 5 && mode == ReliefMode::Shadowed) {
+                EXPECT_EQ(interior, 0u) << leaks;
+                for (auto count : cuts) {
+                    EXPECT_LE(count, 2u) << leaks;
+                }
+                if (!leaks.empty()) {
+                    std::cout << "First support misses at" << leaks << '\n';
+                }
+            }
+            if (row == 1 && mode == ReliefMode::Metric) {
+                EXPECT_GT(missed, 64u);
+            }
+            std::cout << std::format("Profile row={} mode={} mean={} lit={} support_misses={} interior_misses={}\n", row, relief_names[k],
+                                     sum, lit, missed, interior);
+        }
+    }
+}
+
+// A pinned, unrescaled R crop. The source scene's object and UV metrics
+// are not those of this benchmark wall. Sweep physical scales explicitly.
+constexpr unsigned grid = 65;
+core::LinearImage crop_height(std::filesystem::path const& path) {
+    std::ifstream             stream(path, std::ios::binary);
+    std::vector<std::uint8_t> bytes(std::filesystem::file_size(path));
+    require(bool(stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))),
+            "Read the Lab displacement image");
+    auto const source = platform::decode_texture_unorm(bytes);
+    require(source.width == 4096 && source.height == 4096, "Unexpected Lab height dimensions");
+    core::LinearImage crop{grid, grid, {}};
+    std::uint64_t     signature = 14695981039346656037ULL;
+    for (unsigned y = 0; y < grid; ++y) {
+        for (unsigned x = 0; x < grid; ++x) {
+            float const h = source.pixels[4 * ((2016 + y) * source.width + 2016 + x)];
+            signature = (signature ^ static_cast<unsigned>(std::lround(h * 65535))) * 1099511628211ULL;
+            crop.pixels.append_range(std::array{h, h, h, 1.F});
+        }
+    }
+    require(signature == 0xfe2898e63948d7d0ULL, "Lab height crop changed");
+    return crop;
+}
+
+std::shared_ptr<assets::MeshAsset const> measured_panel(core::LinearImage const& crop, float scale) {
+    // Match the material's chart at the sample centers, with independent
+    // displaced vertices and smooth normals from the metric height samples.
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->min = {-5, -2.5F, 0};
+    mesh->max = {5, 2.5F, scale};
+    auto const z = [&](int x, int y) {
+        int const last = grid - 1;
+        return scale * (1 - crop.pixels[4 * (std::clamp(x, 0, last) + grid * std::clamp(y, 0, last))]);
+    };
+    for (int y = 0; y < int(grid); ++y) {
+        for (int x = 0; x < int(grid); ++x) {
+            float const u = float(x) / (grid - 1), v = float(y) / (grid - 1);
+            auto const n = normalized({(z(x + 1, y) - z(x - 1, y)) * (grid - 1) / 20., (z(x, y + 1) - z(x, y - 1)) * (grid - 1) / 10., -1});
+            mesh->vertices.push_back({.position = {10 * u - 5, 5 * v - 2.5F, z(x, y)},
+                                      .normal = {float(n[0]), float(n[1]), float(n[2])},
+                                      .uv = {u, v},
+                                      .tangent = {1, 0, 0, -1}});
+            if (x + 1 < int(grid) && y + 1 < int(grid)) {
+                unsigned const i = unsigned(y) * grid + unsigned(x);
+                mesh->indices.insert(mesh->indices.end(), {i, i + grid, i + 1, i + 1, i + grid, i + grid + 1});
+            }
+        }
+    }
+    return mesh;
+}
+
+struct ReliefCapture {
+    platform::LinearImage image;
+    SurfaceIdImage        ids;
+};
+
+TEST(RendererReliefGpu, LabBenchmarkReceivers) {
+    auto const source =
+        test::fixtures().parent_path().parent_path() / "projects/Lab/Content/Source/HiddenAlley/textures/hidden_alley_facade_01_disp.png";
+    if (!std::filesystem::exists(source)) {
+        GTEST_SKIP() << "Local Hidden Alley height image unavailable";
+    }
+    auto const crop = crop_height(source);
+    auto       binding = linear_map(crop);
+    binding.transform.scale = {float(grid - 1) / grid, float(grid - 1) / grid};
+    binding.transform.offset = {.5F / grid, .5F / grid};
+    test::TestDirectory evidence;
+    graphics::Device    device(test::validation());
+    Renderer            viewer(device, test::shader_assets());
+    viewer.resize(384, 216);
+    FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.capture_guides = true;
+    for (bool outside : {false, true}) {
+        for (float scale : {.04F, .2F, .6F}) {
+            auto       world = test::route::make_world(outside);
+            auto&      panel = world.sections.front();
+            auto const geometry = measured_panel(crop, scale);
+            auto const plane = measured_panel(crop, 0);
+            for (unsigned pose : {0u, 2u, 5u}) {
+                test::route::pose(world, outside, pose);
+                for (auto output : {Output::DirectSpecular, Output::Lighting}) {
+                    auto const label = std::format("{}-{}-{}-{}", outside ? "outdoor" : "indoor", scale, pose,
+                                                   output == Output::Lighting ? "lighting" : "specular");
+                    SCOPED_TRACE(label);
+                    select_frame_output(frame, output);
+                    auto const capture = [&](ReliefMode mode, std::string_view name) {
+                        frame.normal_comparison.relief = mode;
+                        auto const previous = viewer.frame_plan().effective.normal_comparison.relief;
+                        viewer.draw(world.camera, frame);
+                        if (previous != mode) {
+                            EXPECT_TRUE(viewer.frame_plan().lighting_history_invalidated);
+                        }
+                        auto const& plan = viewer.frame_plan();
+                        require(plan.available() && plan.effective.normal_comparison.relief == mode &&
+                                    test::visibility_buffer.matches(plan) && plan.visibility.effective == FrameProvider::RayTracedShadows,
+                                "Relief comparison must use the requested raster path");
+                        ReliefCapture result{viewer.capture_linear(output), viewer.capture_surface_ids()};
+                        if (!test::runtime_options().artifacts.empty() && pose == 0) {
+                            platform::write_png(evidence.path() / std::format("{}-{}.png", label, name), result.image.width,
+                                                result.image.height, viewer.capture());
+                        }
+                        return result;
+                    };
+                    panel.mesh = geometry;
+                    panel.material.bump_texture = {};
+                    panel.material.bump_scale = 0;
+                    test::publish(viewer, world, true);
+                    auto const ref = capture(ReliefMode::Current, "geometry");
+                    panel.mesh = plane;
+                    panel.material.bump_texture = binding;
+                    panel.material.bump_scale = scale;
+                    test::publish(viewer, world, true);
+                    auto const baseline = capture(ReliefMode::Current, "current");
+                    bool       changed = false;
+                    for (auto mode : relief_modes) {
+                        auto const name = relief_names[static_cast<unsigned>(mode)];
+                        auto const result = capture(mode, name);
+                        ASSERT_TRUE(result.ids.pixels == baseline.ids.pixels);
+                        double   signal = 0, error = 0, delta = 0;
+                        unsigned count = 0, excluded = 0;
+                        for (std::size_t i = 0; i < ref.ids.pixels.size(); ++i) {
+                            bool const a = ref.ids.pixels[i] == panel.id, b = result.ids.pixels[i] == panel.id;
+                            excluded += a != b;
+                            if (!a || !b) {
+                                continue;
+                            }
+                            ++count;
+                            for (unsigned c = 0; c < 3; ++c) {
+                                auto const   k = 4 * i + c;
+                                double const value = result.image.pixels[k], target = ref.image.pixels[k];
+                                signal += std::abs(target);
+                                error += std::abs(value - target);
+                                delta += std::abs(value - baseline.image.pixels[k]);
+                            }
+                        }
+                        ASSERT_GT(count, 10000u);
+                        ASSERT_TRUE(std::isfinite(signal) && std::isfinite(error) && std::isfinite(delta));
+                        ASSERT_GT(signal, 0.);
+                        changed |= delta > 1e-5;
+                        std::cout << std::format("Route {} mode={} pixels={} excluded={} signal={} mae={} relative={} delta={}\n", label,
+                                                 name, count, excluded, signal / (3 * count), error / (3 * count), error / signal,
+                                                 delta / (3 * count));
+                    }
+                    EXPECT_TRUE(changed);
+                    EXPECT_TRUE(capture(ReliefMode::Current, "return").image.pixels == baseline.image.pixels);
+                }
+            }
+        }
+    }
+}
+} // namespace

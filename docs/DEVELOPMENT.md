@@ -542,8 +542,8 @@ back to ordinary Auto. Check that decision before accepting the import.
 ### Inspect normal filtering
 
 In an Edit viewport with surface lighting, open the output picker and
-choose **Final lighting** or **Direct specular**. The two sections are
-independent. Select one option, reopen the menu and choose the other.
+choose **Final lighting** or **Direct specular**. The three sections are
+independent. Reopen the menu to change one selection at a time.
 Use the same camera and light, then move across a minified glossy surface
 to check highlight width, brightness and flicker.
 
@@ -562,9 +562,24 @@ to check highlight width, brightness and flicker.
 | Limit and tilt | Limit BC5 first, then tilt any rejected direction. |
 | View-independent | Keep outward mapped normals even when facing away from the view. Tangent and inward directions use the geometric normal. |
 
-Raster visibility supports both sections. Software primary rays support
+| Height map | What changes |
+| --- | --- |
+| Current bump | Use the original texture coordinates. |
+| Limited parallax | Offset the lookup with a shorter shift at grazing angles. |
+| Metric relief | Use the chart scale in metres and refine the first detected crossing. |
+| Metric relief + sun shadow | Also check the height field toward the primary directional light when shadows are enabled. |
+
+For the height comparison use a linear bump texture with red in [0,1].
+The magnitude of the bump scale is the maximum recess in metres. With
+positive scale, white is flush and black is recessed. Negative scale
+reverses them. Inspect a grazing light and an oblique view. Use an
+undisplaced receiver so the same relief does not shadow it twice.
+Local lights and indirect paths keep their ordinary visibility. Silhouettes,
+picking and depth stay on the original mesh.
+
+Raster visibility supports all three sections. Software primary rays support
 hemisphere correction with their ordinary resident-base lookup. Select
-**Current** and **Geometric fallback** to restore both defaults.
+**Current**, **Geometric fallback** and **Current bump** to restore defaults.
 
 The choices belong to the viewport. They leave project settings and texture
 products intact. Use **Direct specular** to isolate analytic highlights,

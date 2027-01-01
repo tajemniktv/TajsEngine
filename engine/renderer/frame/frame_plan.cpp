@@ -488,7 +488,8 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
     // Resolve the winning triangle once. Split lighting reads the evaluated
     // BSDF and receiver geometry instead of decoding the primitive again.
-    plan.compact_material = plan.effective.normal_comparison.filter != NormalFilter::Shaded &&
+    plan.compact_material = plan.effective.normal_comparison.relief == ReliefMode::Current &&
+                            plan.effective.normal_comparison.filter != NormalFilter::Shaded &&
                             plan.effective.indirect_debug < IndirectDebug::DirectDiffuse && !availability.needs_extended_material &&
                             plan.effective.visibility_buffer() && !availability.has_nontriangles &&
                             plan.requested.output == Output::Lighting && !plan.requested.shadow_receiver && !plan.inline_local_shadows() &&

@@ -317,6 +317,7 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
         mix(o.debug_light);
         mix(o.normal_comparison.filter);
         mix(o.normal_comparison.hemisphere);
+        mix(o.normal_comparison.relief);
         mix(o.gpu_frustum_culling);
         mix(o.gpu_occlusion_culling);
         mix(o.depth_prediction);
@@ -1806,7 +1807,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame.indirect_work = {work.reflection_slots, work.reflection_first, work.reflection_pixels, flags};
     }
     frame.indirect_work.w |= (static_cast<unsigned>(options.normal_comparison.filter) << 1U) |
-                             (static_cast<unsigned>(options.normal_comparison.hemisphere) << 3U);
+                             (static_cast<unsigned>(options.normal_comparison.hemisphere) << 3U) |
+                             (static_cast<unsigned>(options.normal_comparison.relief) << 6U);
     frame.composable_controls =
         options.contribution_mask() | (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) |
         (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |

@@ -1311,7 +1311,7 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
         renderer::FrameOptions frame;
         frame.output = output;
         frame.normal_comparison = {renderer::NormalFilter::Shaded, renderer::HemisphereCorrection::LimitXY};
-        // Each section changes one dimension and retains the other.
+        // Each section changes one dimension and retains the others.
         auto const choose = [&](std::string const& entry, renderer::NormalComparison expected) {
             workspace.set_view(L"Scene", L"Project", false, editor::TransformTool::Select, frame, {}, true);
             commands.clear();
@@ -1321,6 +1321,9 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
             }
             auto const id = std::format("output.{}", static_cast<int>(output));
             ASSERT_TRUE(workspace.semantic_tree().perform(id, ui::Action::Activate));
+            if (entry.starts_with(".relief.")) {
+                ASSERT_TRUE(workspace.semantic_tree().perform("menu.search", ui::Action::SetValue, L"Height map"));
+            }
             ASSERT_TRUE(workspace.semantic_tree().perform(id + entry, ui::Action::Activate)) << entry;
             ASSERT_EQ(commands.size(), 1U);
             auto const& event = std::get<editor::Event>(commands.front());
@@ -1328,17 +1331,23 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
             EXPECT_EQ(event.index, static_cast<int>(output));
             EXPECT_EQ(event.normal_comparison, expected);
         };
+        for (auto relief :
+             {renderer::ReliefMode::Current, renderer::ReliefMode::Limited, renderer::ReliefMode::Metric, renderer::ReliefMode::Shadowed}) {
+            choose(std::string(".relief.") + renderer::relief_names[static_cast<unsigned>(relief)],
+                   {renderer::NormalFilter::Shaded, renderer::HemisphereCorrection::LimitXY, relief});
+        }
+        frame.normal_comparison.relief = renderer::ReliefMode::Shadowed;
         for (auto mode : {renderer::NormalFilter::Current, renderer::NormalFilter::Mean, renderer::NormalFilter::Variance,
                           renderer::NormalFilter::Shaded}) {
             choose(std::string(".normal.") + renderer::normal_filter_names[static_cast<unsigned>(mode)],
-                   {mode, renderer::HemisphereCorrection::LimitXY});
+                   {mode, renderer::HemisphereCorrection::LimitXY, renderer::ReliefMode::Shadowed});
         }
         for (auto correction :
              {renderer::HemisphereCorrection::Current, renderer::HemisphereCorrection::LimitXY, renderer::HemisphereCorrection::Tilt,
               renderer::HemisphereCorrection::Both, renderer::HemisphereCorrection::ViewIndependent}) {
             auto const entry = std::string(".hemisphere.") + renderer::hemisphere_names[static_cast<unsigned>(correction)];
             frame.primary_visibility = scene::PrimaryVisibility::Raster;
-            choose(entry, {renderer::NormalFilter::Shaded, correction});
+            choose(entry, {renderer::NormalFilter::Shaded, correction, renderer::ReliefMode::Shadowed});
             frame.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
             choose(entry, {renderer::NormalFilter::Current, correction});
         }

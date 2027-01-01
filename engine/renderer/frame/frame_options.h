@@ -168,11 +168,19 @@ inline constexpr std::array normal_filter_names{"current", "mean", "variance", "
 enum class HemisphereCorrection { Current, LimitXY, Tilt, Both, ViewIndependent };
 inline constexpr std::array hemisphere_names{"current", "limit_xy", "tilt", "both", "view_independent"};
 
+// Bits 6-7 of indirect_work.w. Only the raster comparison shaders
+// can reconstruct metric chart travel from the winning triangle.
+enum class ReliefMode { Current, Limited, Metric, Shadowed };
+inline constexpr std::array relief_names{"current", "limited", "metric", "shadowed"};
+
 struct NormalComparison {
     NormalFilter         filter = NormalFilter::Current;
     HemisphereCorrection hemisphere = HemisphereCorrection::Current;
+    ReliefMode           relief = ReliefMode::Current;
     bool operator==(NormalComparison const&) const = default;
-    [[nodiscard]] constexpr bool active() const { return filter != NormalFilter::Current || hemisphere != HemisphereCorrection::Current; }
+    [[nodiscard]] constexpr bool active() const {
+        return filter != NormalFilter::Current || hemisphere != HemisphereCorrection::Current || relief != ReliefMode::Current;
+    }
 };
 
 enum class IndirectDebug {
@@ -325,7 +333,8 @@ struct FrameOptions {
     [[nodiscard]] constexpr NormalComparison comparison_for(Output target) const {
         if (!allows_normal_comparison(target))
             return {};
-        return {software_primary() ? NormalFilter::Current : normal_comparison.filter, normal_comparison.hemisphere};
+        return {software_primary() ? NormalFilter::Current : normal_comparison.filter, normal_comparison.hemisphere,
+                software_primary() ? ReliefMode::Current : normal_comparison.relief};
     }
 
     [[nodiscard]] constexpr bool identity_only(bool has_nontriangles) const {

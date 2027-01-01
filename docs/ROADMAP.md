@@ -119,9 +119,12 @@ the normals and areas unchanged. The probe could not distinguish them.
 The [relief comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8269033901)
 found that the same visible and lit fractions can cover different points.
 Which roughness those points carry and where they project also changed
-the result. Compare approximations against known relief before selecting
-a representation. Keep resolved shadowing separate and account for light
-returned by nearby surfaces. Glossy interreflection remains unverified.
+the result. The [raster height experiment](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8270901838)
+needed a light query at the camera crossing to recover the tested
+openings within two columns per boundary. It still missed the 5% error
+screen in 13 of 36 benchmark comparisons. Keep it opt-in. Separate local
+lighting and external occlusion from lookup error against displaced
+geometry before extending the model. Glossy interreflection remains unverified.
 Software primary rays still miss the ideal radiance target on tilted
 surfaces after guide quantization. Layered materials and other input
 producers remain open.

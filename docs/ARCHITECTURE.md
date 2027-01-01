@@ -2560,7 +2560,22 @@ no cooked texture, material row or guide attachment.
 Subpixel taps can themselves be minified, so the trial cannot resolve all
 variation. Software primary rays retain resident-base sampling even
 when comparing hemisphere corrections. Path Reference and secondary rays
-use neither experiment.
+keep their ordinary lookups.
+
+The [height comparison](../engine/renderer/materials/relief.slang)
+uses the same opt-in raster variants. It projects the view onto the
+winning triangle and shifts both UV sets together before material and
+normal-guide evaluation. It keeps the original gradients. A 32-step
+search reads the resident height base. Both rays concentrate samples
+near the top using quadratic depth spacing. Limited parallax interpolates
+the crossing with bounded travel. Metric relief divides travel by the
+view cosine and bisects the interval five times. The optional directional
+query checks the recessed point against the same chart before applying
+the sun contribution. The material lookup uses fused lighting to retain
+the triangle derivatives. Geometric positions, coverage, motion, shadow
+casters and secondary hits do not move. Thin ridges can fall between
+samples. Crossing UV seams, losing height detail and moving the lookup
+without moving geometry can all change the result.
 
 For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
 compare effective opacity against the high 24 bits of a hashed sample
