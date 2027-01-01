@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 
@@ -828,6 +829,203 @@ TEST(EditorViewportGpu, MaskPickingMatchesRasterAndSoftwareRays) {
     check(assets::TextureFilter::Nearest, 20, 20);
     mask.null_interface = true;
     check(assets::TextureFilter::Nearest, 10, 10);
+}
+
+TEST(EditorViewportPicking, HiddenCastersShareDisplacementBudget) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    auto panel = test::section(20, assets::PrimitiveKind::Plane);
+    ASSERT_EQ(panel.mesh->vertices.size(), 4U);
+    panel.transform = {2, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, 0, 0, 0, 1};
+    panel.bounds = test::bounds(panel);
+    panel.material.bump_texture.image = test::texel({255, 0, 0, 255});
+    panel.material.displacement_steps = 6;
+    panel.material.bump_scale = .5F;
+    world.sections.push_back(panel);
+    // Six splits produce a 65 by 65 grid. Fill one view with distinct
+    // products. Only the last request must fall back to the source plane.
+    constexpr auto bytes = 65 * 65 * sizeof(assets::MeshVertex) + 64 * 64 * 6 * sizeof(unsigned);
+    constexpr auto count = (64U << 20U) / bytes;
+    panel.readers.camera = false;
+    for (unsigned i = 0; i < count; ++i) {
+        ++panel.id;
+        panel.material.bump_scale = 1 + .001F * i;
+        world.sections.push_back(panel);
+    }
+    renderer::MeshDisplacementCache::Snapshot products;
+    for (bool first : {true, false, true}) {
+        if (products) {
+            std::swap(world.sections.front(), world.sections.back());
+        }
+        auto staged = world;
+        auto next = renderer::MeshDisplacementCache::evaluate(staged, products);
+        ASSERT_TRUE(next);
+        ASSERT_EQ(next->status().derived_bytes, count * bytes);
+        ASSERT_TRUE(staged.sections.front().displaced);
+        ASSERT_FALSE(staged.sections.back().displaced);
+        if (products) {
+            // The previous view made the opposite admission decision.
+            DirectX::XMFLOAT3 point{};
+            EXPECT_EQ(editor::pick_object({world, products}, world.camera, 32, 24, 65, 49, nullptr, &point), 20U);
+            EXPECT_NEAR(point.z, first ? -.5F : 0.F, .0001F);
+        }
+        products = std::move(next);
+    }
+}
+
+TEST(EditorViewportGpu, DisplacedMaskSelectionAndPlacement) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned side = 64, y = 20;
+    view.resize(side, side);
+    auto world = test::world();
+    world.lights.clear();
+    world.camera.position = {0, 0, -4};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2;
+    world.camera.near_distance_m = 1;
+    world.camera.far_distance_m = 16;
+    world.bounds = {{-1, -1, -1}, {1, 1, 1}};
+    // The backing covers x in [-.75, .25]. Only the right half of
+    // the moving plane survives the mask. Both are front facing.
+    for (bool moving : {false, true}) {
+        auto& row = world.sections.emplace_back(test::section(moving ? 20 : 10, assets::PrimitiveKind::Plane));
+        row.primitive = moving ? 5 : 3;
+        row.transform = {moving ? 2.F : 1.F, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, moving ? 0.F : -.25F, 0, moving ? 0.F : .25F, 1};
+        row.bounds = test::bounds(row);
+    }
+    auto&      panel = world.sections.back();
+    auto const original = panel.mesh;
+    auto&      m = panel.material;
+    m.alpha_cutoff = .5F;
+    m.base_color_texture.image = two_texel_mask();
+    m.base_color_texture.sampling.magnification = assets::TextureFilter::Nearest;
+    m.bump_scale = .5F;
+    m.bump_texture.image = test::texel({51, 0, 0, 255});
+    m.bump_texture.color_space = assets::TextureColorSpace::Linear;
+    auto const check = [&](unsigned steps, bool recessed, float z, bool displaced) {
+        SCOPED_TRACE(std::format("steps={} recessed={} z={}", steps, recessed, z));
+        m.displacement_steps = float(steps);
+        m.recessed_displacement = recessed;
+        auto const previous = view.displacement_products();
+        auto const source = panel.mesh;
+        auto const height = m.bump_texture.image;
+        view.set_world(world, true);
+        EXPECT_EQ(bool(view.displacement_products()), steps != 0);
+        EXPECT_EQ(view.mesh_displacement().requested_sections, steps ? 1U : 0U);
+        EXPECT_EQ(view.mesh_displacement().displaced_sections, displaced ? 1U : 0U);
+        for (auto provider : test::primary_cases) {
+            SCOPED_TRACE(provider.label);
+            // The editor can already hold the next World while the viewport
+            // still displays the last publication. Neither may override an edit.
+            editor::PickWorld input{world, provider.primary_visibility == scene::PrimaryVisibility::Raster ? view.displacement_products()
+                                                                                                           : previous};
+            auto              frame = geometry_fixture_options(Output::WorldPosition);
+            provider.apply(frame);
+            view.draw(world.camera, frame);
+            ASSERT_TRUE(provider.matches(view.frame_plan()) && view.frame_plan().fallback_reasons().empty());
+            auto const ids = view.capture_surface_ids();
+            auto const positions = view.capture_linear(Output::WorldPosition);
+            for (unsigned x : {22U, 37U, 53U}) {
+                SCOPED_TRACE(x);
+                bool const     moving = x == 53 || (x == 37 && z < .25F);
+                unsigned const id = moving ? 20 : 10;
+                float const    depth = moving ? z : .25F;
+                auto const     pixel = side * y + x;
+                EXPECT_EQ(ids.pixels.at(pixel), id);
+                EXPECT_NEAR(positions.pixels.at(pixel * 4 + 2), depth, .0001F);
+                std::optional<unsigned> slot;
+                DirectX::XMFLOAT3       point{};
+                EXPECT_EQ(editor::pick_object(input, world.camera, float(x), y, side, side, &slot, &point), id);
+                EXPECT_EQ(slot, moving ? 5U : 3U);
+                EXPECT_NEAR(point.z, depth, .0001F);
+                bool       hit = false;
+                auto const placed = editor::placement_target(input, world.camera, {float(x), y}, {side, side}, 2, hit);
+                EXPECT_TRUE(hit);
+                EXPECT_NEAR(placed.z, depth, .0001F);
+                EXPECT_NEAR(placed.x, (x + .5F) / 32 - 1, .0001F);
+            }
+        }
+        // Isolate each layer, including the hidden part of the panel.
+        for (unsigned x : {22U, 37U, 53U}) {
+            auto const segment = [&](float at) {
+                float const u = (x + .5F) / 32 - 1, v = 1 - (y + .5F) / 32;
+                return view.trace_shadow_segment({u, v, at - .01F}, {u, v, at + .01F});
+            };
+            EXPECT_EQ(segment(.25F).status, x == 53 ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+            auto const layer = segment(z);
+            if (m.base_color_texture.image) {
+                EXPECT_EQ(layer.status, ShadowSegmentStatus::Incomplete);
+                EXPECT_EQ(layer.omission, ShadowOmission::AlphaCoverage);
+            } else {
+                EXPECT_EQ(layer.status, x == 22 ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+            }
+            if (displaced) {
+                EXPECT_EQ(segment(0).status, ShadowSegmentStatus::Clear);
+            }
+        }
+        EXPECT_EQ(panel.mesh, source);
+        EXPECT_FALSE(panel.displaced);
+        EXPECT_EQ(m.bump_texture.image, height);
+    };
+    // Hide the caster only from the camera. Along -Z it can shadow
+    // the white backing only before the recess crosses z=.25.
+    auto const shadow = [&](bool recessed) {
+        auto  scene = world;
+        auto& caster = scene.sections.back();
+        caster.readers.camera = false;
+        caster.material.double_sided = true;
+        caster.material.displacement_steps = 2;
+        caster.material.recessed_displacement = recessed;
+        auto& receiver = scene.sections.front();
+        receiver.casts_shadows = false;
+        receiver.material.base_color = {1, 1, 1};
+        receiver.material.metallic = receiver.material.specular_factor = 0;
+        scene.lights = test::world().lights;
+        auto& light = scene.lights.front().properties;
+        light.direction = {0, 0, -1};
+        light.intensity = std::numbers::pi_v<float>;
+        light.color = {1, 1, 1};
+        light.shadows = true;
+        view.set_world(scene, true);
+        for (auto technique : {Technique::Off, Technique::Hard, Technique::RayTraced}) {
+            SCOPED_TRACE(std::format("shadow={} recessed={}", int(technique), recessed));
+            FrameOptions frame{.technique = technique, .ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::Off};
+            frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+            frame.direct_specular = frame.environment_lighting = false;
+            view.draw(scene.camera, frame);
+            auto const& plan = view.frame_plan();
+            ASSERT_TRUE(plan.available() && plan.fallback_reasons().empty());
+            if (technique != Technique::Off) {
+                ASSERT_EQ(plan.visibility.effective,
+                          technique == Technique::Hard ? FrameProvider::HardShadows : FrameProvider::RayTracedShadows);
+            }
+            auto const image = view.capture_linear();
+            EXPECT_NEAR(image.pixels.at((side * y + 22) * 4), 1.F, .002F);
+            EXPECT_NEAR(image.pixels.at((side * y + 37) * 4), recessed || technique == Technique::Off ? 1.F : 0.F, .002F);
+        }
+    };
+    shadow(false);
+    shadow(true);
+    check(0, true, 0, false);
+    check(2, false, -.1F, true);
+    check(2, true, .4F, true);
+    check(2, false, -.1F, true);
+    m.bump_texture.image = test::texel({204, 0, 0, 255});
+    check(2, true, .1F, true);
+    m.bump_texture.image = test::texel({51, 0, 0, 255});
+    // A linear vertex alpha ramp has the same .5 boundary and can be
+    // resolved by the finite CPU diagnostic without a texture lookup.
+    auto ramp = std::make_shared<assets::MeshAsset>(*original);
+    for (auto& vertex : ramp->vertices) {
+        vertex.color.w = vertex.uv.x;
+    }
+    panel.mesh = ramp;
+    m.base_color_texture = {};
+    check(2, true, .4F, true);
+    m.bump_texture.image.reset();
+    check(2, true, 0, false);
 }
 
 TEST(EditorViewportGpu, MaskGlassAndPaintAcrossMipPromotions) {

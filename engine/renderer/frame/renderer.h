@@ -189,7 +189,10 @@ public:
         return {};
     }
     [[nodiscard]] std::span<MeshPageUploadRange const> mesh_page_uploads() const { return mesh_selection_.uploads; }
-    MeshDisplacementStatus const& mesh_displacement() const { return displacement_status_; }
+    MeshDisplacementStatus mesh_displacement() const {
+        return displacement_cache_ ? displacement_cache_->status() : MeshDisplacementStatus{};
+    }
+    [[nodiscard]] MeshDisplacementCache::Snapshot displacement_products() const { return displacement_cache_; }
     LocalShadowPageStats const& local_shadow_pages() const { return shadows_.local_page_stats(); }
     [[nodiscard]] std::span<LocalShadowRequest const> local_shadow_schedule() const { return shadows_.local_schedule(); }
     [[nodiscard]] unsigned shadows_pending() const { return last_plan_.shadow_work.deferred_views + last_plan_.directional_pages.pending; }
@@ -289,14 +292,13 @@ private:
     PageDemandStats                           page_demand_{};
     std::uint64_t                             page_frame_ = 0;
     void accept_mesh_selection(MeshLodSelection&& selection);
-    MeshLodSelection             mesh_selection_;
-    std::optional<MeshLodWindow> mesh_window_;
-    bool                         mesh_transfers_pending_ = false;
-    MeshDisplacementCache        displacement_cache_;
-    MeshDisplacementStatus       displacement_status_;
-    bool                         lod_ray_queries_ = false;
-    bool                         defer_rays_ = false;
-    bool                         interactive_world_ = false;
+    MeshLodSelection                mesh_selection_;
+    std::optional<MeshLodWindow>    mesh_window_;
+    bool                            mesh_transfers_pending_ = false;
+    MeshDisplacementCache::Snapshot displacement_cache_;
+    bool                            lod_ray_queries_ = false;
+    bool                            defer_rays_ = false;
+    bool                            interactive_world_ = false;
 
     void prepare_cluster_preview(FramePlan const& plan);
     struct FrameSlot {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/scene/render_world.h"
 
 #include <memory>
@@ -34,14 +35,23 @@ ViewportScene viewport_scene(scene::SceneDocument const& authored, std::unordere
 void orbit_camera(scene::Camera& camera, DirectX::XMFLOAT3 pivot, float yaw, float pitch);
 float scroll_camera(scene::Camera& camera, float speed, float vertical, float horizontal, bool adjust_speed);
 
-scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
-                            float height, std::optional<unsigned>* primitive = nullptr, DirectX::XMFLOAT3* position = nullptr,
+// Source queries borrow the current World. An immutable product from
+// the last render can be reused only after matching the full input key.
+struct PickWorld {
+    PickWorld(scene::RenderWorldSnapshot const& source, renderer::MeshDisplacementCache::Snapshot products = {})
+        : world(source), displacement(std::move(products)) {}
+    scene::RenderWorldSnapshot const&         world;
+    renderer::MeshDisplacementCache::Snapshot displacement;
+};
+
+scene::EntityId pick_object(PickWorld const& input, scene::Camera const& camera, float x, float y, float width, float height,
+                            std::optional<unsigned>* primitive = nullptr, DirectX::XMFLOAT3* position = nullptr,
                             scene::EvaluatedStaticMeshSection const* edit_surface = nullptr, bool select_foliage = true);
-DirectX::XMFLOAT3 placement_target(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
-                                   DirectX::XMFLOAT2 viewport, float distance, bool& surface);
+DirectX::XMFLOAT3 placement_target(PickWorld const& input, scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,
+                                   float distance, bool& surface);
 DirectX::XMFLOAT3 placement_translation(scene::Bounds const& bounds, DirectX::XMFLOAT3 target, bool surface);
-scene::EntityId pick_terrain(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, DirectX::XMFLOAT2 pixel,
-                             DirectX::XMFLOAT2 viewport, std::unordered_set<scene::EntityId> const& targets,
+scene::EntityId pick_terrain(PickWorld const& input, scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,
+                             std::unordered_set<scene::EntityId> const&         targets,
                              std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, DirectX::XMFLOAT3& position);
 // The authored subtree is stable between selection changes. Its visible
 // sections and their bounds belong to the pose published by this viewport.

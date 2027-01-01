@@ -662,11 +662,15 @@ void SceneViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
         work.render = work.refresh_overlay = false;
         return;
     }
+    bool const publishing = play || target->pending_world;
     if (target->pending_world) {
         auto candidate = *target->pending_world;
         candidate.set_camera(camera);
         gpu.publish_interactive(std::move(candidate), frame);
         target->pending_world.reset();
+    }
+    if (publishing) {
+        target->displacement.store(gpu.displacement_products());
     }
     if (reset)
         gpu.reset_surface_history();

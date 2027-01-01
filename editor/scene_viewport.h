@@ -119,6 +119,7 @@ public:
     [[nodiscard]] bool available() const { return renderer_ != nullptr; }
     [[nodiscard]] renderer::FrameOptions const& frame() const { return play_ ? play_->options() : frame_; }
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return simulation_ ? simulation_->session().world() : world_; }
+    [[nodiscard]] PickWorld pick_world() const { return {world(), renderer_ ? renderer_->displacement.load() : nullptr}; }
     [[nodiscard]] scene::Camera const& display_camera(SceneDocumentViewState const& view) const {
         if (play_ && play_->latest()) {
             return play_->latest()->observation.camera;
@@ -137,19 +138,20 @@ public:
                    std::filesystem::path const& shader_assets)
             : ray_geometry_mode(frame.ray_geometry_mode), ray_build(frame.ray_build), resources(shared_resources), shaders(shader_assets) {}
         void set_pipeline_status(renderer::PipelinePreparation status);
-        scene::RayGeometryMode const               ray_geometry_mode;
-        scene::RayBuildSettings const              ray_build;
-        std::shared_ptr<renderer::RenderResources> resources;
-        std::filesystem::path                      shaders;
-        std::unique_ptr<renderer::Renderer>        renderer;
-        std::optional<renderer::InteractiveWorld>  pending_world;
-        std::atomic<std::uint64_t>                 id{0};
-        std::uint64_t                              submission = 0;
-        renderer::PipelinePreparation::State       pipelines{};
-        std::string                                detail;
-        bool                                       focused = false;
-        bool                                       retry_frame = false;
-        bool                                       retry_overlay = false;
+        scene::RayGeometryMode const                           ray_geometry_mode;
+        scene::RayBuildSettings const                          ray_build;
+        std::shared_ptr<renderer::RenderResources>             resources;
+        std::filesystem::path                                  shaders;
+        std::unique_ptr<renderer::Renderer>                    renderer;
+        std::optional<renderer::InteractiveWorld>              pending_world;
+        std::atomic<std::uint64_t>                             id{0};
+        std::atomic<renderer::MeshDisplacementCache::Snapshot> displacement;
+        std::uint64_t                                          submission = 0;
+        renderer::PipelinePreparation::State                   pipelines{};
+        std::string                                            detail;
+        bool                                                   focused = false;
+        bool                                                   retry_frame = false;
+        bool                                                   retry_overlay = false;
     };
     struct Request {
         std::shared_ptr<RenderView>                   target;

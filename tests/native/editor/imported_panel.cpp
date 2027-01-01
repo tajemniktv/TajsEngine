@@ -5,6 +5,7 @@
 #include "tests/support/render_fixture.h"
 #include "editor/asset_import.h"
 #include "editor/editor_project.h"
+#include "editor/scene_tools.h"
 #include "engine/assets/texture_product.h"
 #include "engine/core/document_json.h"
 #include "engine/platform/image.h"
@@ -308,7 +309,18 @@ void stream_panel(Renderer& view, graphics::Device& device, scene::RenderWorldSn
         if (!pending)
             EXPECT_EQ(stats.pending_bytes, 0U);
     };
+    auto const selection = [&](editor::PickWorld const& input, float depth) {
+        for (auto x : {21U, 152U}) {
+            DirectX::XMFLOAT3 point{};
+            EXPECT_EQ(editor::pick_object(input, camera, float(x), 38, 256, 128, nullptr, &point), x == 21 ? receiver : other);
+            EXPECT_NEAR(point.z, depth, .0001F);
+        }
+        for (auto x : {64U, 191U}) {
+            EXPECT_EQ(editor::pick_object(input, camera, float(x), 64, 256, 128), 0U);
+        }
+    };
     auto const draw = [&](unsigned base) {
+        selection(world, 0);
         view.draw(camera, frame);
         ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
         ASSERT_EQ(view.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
@@ -358,6 +370,37 @@ void stream_panel(Renderer& view, graphics::Device& device, scene::RenderWorldSn
     ASSERT_NO_FATAL_FAILURE(draw(0));
     EXPECT_EQ(stats.uploaded_bytes - before.uploaded_bytes, 16512U);
     EXPECT_EQ(stats.copied_bytes + stats.reused_bytes - before.copied_bytes - before.reused_bytes, 5468U);
+
+    // Recess both reopened placements after camera repacking and mip recovery.
+    // The imported normals face -Z. R=51 and half a metre put the surface
+    // at +.4 m. Reverting the edit must also work before the next draw.
+    auto       edited = world;
+    auto const height = test::texel({51, 0, 0, 255});
+    for (auto& row : edited.sections) {
+        if (row.id != receiver && row.id != other) {
+            continue;
+        }
+        auto& m = row.material;
+        m.bump_texture.image = height;
+        m.bump_texture.color_space = assets::TextureColorSpace::Linear;
+        m.bump_scale = .5F;
+        m.recessed_displacement = true;
+        m.displacement_steps = 2;
+    }
+    selection(edited, .4F);
+    view.set_interactive_world(edited, frame);
+    ASSERT_EQ(view.mesh_displacement().displaced_sections, 2U);
+    EXPECT_EQ(view.mesh_displacement().displaced_triangles, 64U);
+    view.draw(camera, frame);
+    ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+    ASSERT_EQ(view.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+    auto const shadow = view.shadow_receiver(*frame.shadow_receiver);
+    ASSERT_TRUE(shadow && shadow->receiver);
+    EXPECT_EQ(shadow->receiver->entity, receiver);
+    EXPECT_EQ(shadow->source, ReceiverSource::Ray);
+    EXPECT_NEAR(shadow->sample.position_m.z, .4F, .0001F);
+    selection({edited, view.displacement_products()}, .4F);
+    selection({world, view.displacement_products()}, 0);
 }
 
 // Isolate diffuse scattering on the same strong-Y surface. A white

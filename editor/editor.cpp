@@ -3183,7 +3183,7 @@ private:
         if (drop) {
             auto const rect = host_window(context_host_).workspace.viewport_rect();
             if (surface) {
-                return placement_target(scene_runtime().viewport.world(), camera, {drop->x - rect.x - .5F, drop->y - rect.y - .5F},
+                return placement_target(scene_runtime().viewport.pick_world(), camera, {drop->x - rect.x - .5F, drop->y - rect.y - .5F},
                                         {rect.width, rect.height}, distance, *surface);
             }
             XMFLOAT3 normal{};
@@ -3226,7 +3226,7 @@ private:
         if (!level && document == document_previews_.end()) {
             return std::nullopt;
         }
-        auto const&             world = level ? viewport.world() : document->second->world();
+        auto const&             world = level ? viewport.pick_world() : document->second->pick_world();
         auto const              camera = level ? view->scene_state->camera : document->second->camera();
         std::optional<unsigned> primitive;
         auto const entity = pick_object(world, camera, point.x - bounds.x, point.y - bounds.y, bounds.width, bounds.height, &primitive);
@@ -6134,8 +6134,9 @@ private:
         }
         XMFLOAT3 world{};
         // The renderer-only preview leaves the fine picking surface frozen for the gesture.
-        auto const hit = pick_terrain(world_snapshot, scene_view().camera, {point.x - bounds.x - .5F, point.y - bounds.y - .5F},
-                                      {bounds.width, bounds.height}, targets, edit_surfaces, world);
+        auto const hit =
+            pick_terrain(runtime.viewport.pick_world(), scene_view().camera, {point.x - bounds.x - .5F, point.y - bounds.y - .5F},
+                         {bounds.width, bounds.height}, targets, edit_surfaces, world);
         if (!hit) {
             return std::nullopt;
         }
@@ -6354,7 +6355,7 @@ private:
                 XMFLOAT3 pivot{};
                 if (auto const& box = runtime.viewport.selection_bounds(); box)
                     XMStoreFloat3(&pivot, (XMLoadFloat3(&box->min) + XMLoadFloat3(&box->max)) * .5F);
-                else if (!pick_object(runtime.viewport.world(), camera, event.position.x - bounds.x, event.position.y - bounds.y,
+                else if (!pick_object(runtime.viewport.pick_world(), camera, event.position.x - bounds.x, event.position.y - bounds.y,
                                       bounds.width, bounds.height, nullptr, &pivot))
                     XMStoreFloat3(&pivot, XMLoadFloat3(&camera.position) + camera.forward() * preferences_.camera_speed_mps);
                 orbit = SceneRuntime::Orbit{event.position, pivot};
@@ -6511,7 +6512,7 @@ private:
                 }
             }
             auto const picked =
-                pick_object(scene_runtime().viewport.world(), scene_view().camera, pixel.x, pixel.y, viewport.x, viewport.y);
+                pick_object(scene_runtime().viewport.pick_world(), scene_view().camera, pixel.x, pixel.y, viewport.x, viewport.y);
             if (auto const& simulation = scene_runtime().viewport.simulation()) {
                 simulation->inspect(picked);
                 return;

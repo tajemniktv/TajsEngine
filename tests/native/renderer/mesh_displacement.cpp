@@ -43,14 +43,20 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
     auto world = test::world();
     world.sections = {row, row};
     test::set_translation(world.sections[1], {2, 0, -3});
-    renderer::MeshDisplacementCache cache;
-    auto                            first = world;
-    auto const                      status = cache.apply(first);
+    renderer::MeshDisplacementCache::Snapshot products;
+    auto const                                evaluate = [&](scene::RenderWorldSnapshot& input) {
+        products = renderer::MeshDisplacementCache::evaluate(input, products);
+        return products ? products->status() : renderer::MeshDisplacementStatus{};
+    };
+    auto       first = world;
+    auto const status = evaluate(first);
     require(status.requested_sections == 2 && status.displaced_sections == 2 && status.source_triangles == 4 &&
                 status.displaced_triangles == 256 && status.derived_bytes > 0,
             "Incorrect subdivision workload.");
-    auto const& displaced = first.sections[0];
-    auto const  contract = renderer::geometry_contract(displaced);
+    auto const&                     displaced = first.sections[0];
+    renderer::MeshDisplacementCache reader;
+    EXPECT_EQ(reader.resolve(row, products), displaced.mesh);
+    auto const contract = renderer::geometry_contract(displaced);
     EXPECT_EQ(contract.producer, "displaced");
     EXPECT_EQ(contract.bounds, "tessellated_mesh");
     EXPECT_TRUE(contract.exact_rays);
@@ -66,11 +72,11 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
                 "Displacement must preserve handedness and an orthogonal shading frame.");
     }
     auto next = world;
-    cache.apply(next);
+    evaluate(next);
     require(next.sections.front().mesh == displaced.mesh, "Unchanged material and placement must reuse the publication.");
     auto recessed = world;
     recessed.sections.front().material.recessed_displacement = true;
-    auto const  changed = cache.apply(recessed);
+    auto const  changed = evaluate(recessed);
     auto const& inset = recessed.sections.front();
     ASSERT_TRUE(inset.displaced);
     EXPECT_NE(inset.mesh, displaced.mesh);
@@ -83,7 +89,7 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
     }
     auto inverted = world;
     inverted.sections.front().material.bump_scale = -.5F;
-    cache.apply(inverted);
+    evaluate(inverted);
     require(inverted.sections.front().mesh != displaced.mesh && inverted.sections.front().bounds.max.z >= .5F &&
                 inverted.sections.back().mesh == displaced.mesh,
             "Signed height changes must invalidate only matching geometry.");
@@ -96,7 +102,7 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
         section.material.bump_texture.image = image;
     wide.sections.front().material.recessed_displacement = true;
     wide.sections.front().material.bump_scale = -.5F;
-    ASSERT_EQ(cache.apply(wide).displaced_sections, 2u);
+    ASSERT_EQ(evaluate(wide).displaced_sections, 2u);
     for (auto const& section : wide.sections) {
         for (auto const& vertex : section.mesh->vertices) {
             float const h = 3 * vertex.uv1.x - 1;

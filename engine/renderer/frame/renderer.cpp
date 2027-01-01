@@ -1024,14 +1024,14 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
         for (std::size_t n = 0; n < pose_rows.size(); ++n)
             source.sections[pose_rows[n]] = std::move(source_rows[source_index(n)]);
         lod_source_ = std::move(source);
-        displacement_status_ = {};
+        displacement_cache_.reset();
         defer_rays_ = publication.defer_rays;
         mesh_selection_.status.pose_reused = true;
         return stats;
     }
     if (base)
         InteractiveWorld::expand(world, *base);
-    auto const displacement = displacement_cache_.apply(world);
+    auto displacement = MeshDisplacementCache::evaluate(world, displacement_cache_);
     // Count evaluated sources before page expansion. A stable
     // animation layout guarantees that only the dynamic rows can change.
     bool const same_sources = geometry_sources_ && world.animation_layout && lod_source_ &&
@@ -1041,7 +1041,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
                                   return geometry_contract(world.sections.at(i)) == geometry_contract(lod_source_->sections.at(i));
                               });
     auto       inventory = same_sources ? geometry_sources_ : std::make_shared<GeometryInventory>(world);
-    if (displacement.requested_sections || world.particle_batch || world.cell_source)
+    if (displacement || world.particle_batch || world.cell_source)
         world.animation_layout.reset();
     if (world.animation_layout) {
         for (std::size_t i = 0; i < world.sections.size(); ++i)
@@ -1105,7 +1105,7 @@ SceneUploadStats Renderer::stage_world(scene::RenderWorldSnapshot world, FrameOp
     }
     lod_source_ = std::move(source);
     terrain_layout_ = std::move(terrain_layout);
-    displacement_status_ = displacement;
+    displacement_cache_ = std::move(displacement);
     terrain_levels_ = std::move(selection.levels);
     terrain_lod_status_ = selection.status;
     accept_mesh_selection(std::move(meshes));

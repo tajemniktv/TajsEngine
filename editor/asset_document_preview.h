@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/asset_preview_source.h"
+#include "editor/scene_tools.h"
 #include "editor/workspace.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/ui/d3d12_compositor.h"
@@ -25,6 +26,7 @@ public:
                  bool show_collision = false, bool regenerate_collision = false, MaterialPreview preview = {});
     [[nodiscard]] scene::Camera camera() const;
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
+    [[nodiscard]] PickWorld pick_world() const { return {world_, renderer_ ? renderer_->displacement_products() : nullptr}; }
     void set_drag_world(scene::RenderWorldSnapshot const* preview, std::uint64_t revision);
     bool input(ui::InputEvent const& event);
     bool frame();

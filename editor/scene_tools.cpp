@@ -78,8 +78,7 @@ private:
     std::unordered_map<assets::ImageAsset const*, platform::RgbaImage> images_;
 };
 
-float mesh_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, PickCoverage& coverage) {
-    auto const& mesh = *section.mesh;
+float mesh_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, assets::MeshAsset const& mesh, PickCoverage& coverage) {
     auto const& material = section.material;
     auto const  origin = XMLoadFloat3(&ray.origin);
     auto const  direction = XMLoadFloat3(&ray.direction);
@@ -121,7 +120,7 @@ float mesh_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section,
     return nearest;
 }
 
-float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, PickCoverage& coverage) {
+float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, assets::MeshAsset const& mesh, PickCoverage& coverage) {
     auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&section.transform));
     auto const direction = XMVector3TransformNormal(XMLoadFloat3(&ray.direction), inverse);
     auto const scale = XMVectorGetX(XMVector3Length(direction));
@@ -132,7 +131,7 @@ float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& secti
     XMStoreFloat3(&local.origin, XMVector3TransformCoord(XMLoadFloat3(&ray.origin), inverse));
     XMStoreFloat3(&local.direction, direction / scale);
     local.limit = ray.limit * scale;
-    return mesh_hit(local, section, coverage) / scale;
+    return mesh_hit(local, section, mesh, coverage) / scale;
 }
 
 float nontriangle_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, PickCoverage& coverage, FXMMATRIX view_projection,
@@ -300,8 +299,8 @@ ViewportScene viewport_scene(scene::SceneDocument const& authored, std::unordere
 }
 
 namespace {
-scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
-                              float const width, float const height, std::optional<unsigned>* primitive, XMFLOAT3* position,
+scene::EntityId pick_surfaces(PickWorld const& input, scene::Camera const& camera, float const x, float const y, float const width,
+                              float const height, std::optional<unsigned>* primitive, XMFLOAT3* position,
                               std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, bool select_foliage,
                               std::unordered_set<scene::EntityId> const* targets, bool markers = true) {
     if (primitive) {
@@ -310,6 +309,7 @@ scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Ca
     if (width <= 0.0F || height <= 0.0F) {
         return 0ULL;
     }
+    auto const&     world = input.world;
     auto const      ray = viewport_ray(camera, x, y, width, height);
     auto const      view_projection = camera.view() * camera.projection(width / height);
     scene::EntityId selected = 0ULL;
@@ -325,16 +325,29 @@ scene::EntityId pick_surfaces(scene::RenderWorldSnapshot const& world, scene::Ca
         }
     };
     for (auto const& edit_surface : edit_surfaces) {
-        consider(edit_surface.id, section_hit(ray, edit_surface, coverage), std::nullopt);
+        consider(edit_surface.id, section_hit(ray, edit_surface, *edit_surface.mesh, coverage), std::nullopt);
     }
+    // The renderer stages a private copy. Resolve the same requests in
+    // publication order (even hidden casters count toward its budget)
+    // before comparing hits. Keep ordinary sections borrowed.
+    std::optional<renderer::MeshDisplacementCache> displaced;
     for (auto const& section : world.sections) {
-        if (!section.readers.camera || section.null_interface() || (!select_foliage && section.foliage_owner) ||
+        auto const* mesh = section.mesh.get();
+        if (section.material.displacement_steps > 0) {
+            if (!displaced) {
+                displaced.emplace();
+            }
+            if (auto resolved = displaced->resolve(section, input.displacement)) {
+                mesh = resolved.get();
+            }
+        }
+        if (!mesh || !section.readers.camera || section.null_interface() || (!select_foliage && section.foliage_owner) ||
             std::ranges::contains(edit_surfaces, section.id, &scene::EvaluatedStaticMeshSection::id)) {
             continue;
         }
         consider(section.foliage_owner ? section.foliage_owner : section.id,
                  section.mesh->topology == assets::MeshTopology::Triangles
-                     ? section_hit(ray, section, coverage)
+                     ? section_hit(ray, section, *mesh, coverage)
                      : nontriangle_hit(ray, section, coverage, view_projection, x, y, width, height),
                  section.foliage_owner || section.static_mesh_lod != 0 ? std::nullopt : std::optional{section.primitive});
     }
@@ -374,23 +387,23 @@ float scroll_camera(scene::Camera& camera, float speed, float vertical, float ho
     return speed;
 }
 
-scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
-                            float height, std::optional<unsigned>* primitive, XMFLOAT3* position,
-                            scene::EvaluatedStaticMeshSection const* edit_surface, bool select_foliage) {
-    return pick_surfaces(world, camera, x, y, width, height, primitive, position, {edit_surface, edit_surface ? 1U : 0U}, select_foliage,
+scene::EntityId pick_object(PickWorld const& input, scene::Camera const& camera, float x, float y, float width, float height,
+                            std::optional<unsigned>* primitive, XMFLOAT3* position, scene::EvaluatedStaticMeshSection const* edit_surface,
+                            bool select_foliage) {
+    return pick_surfaces(input, camera, x, y, width, height, primitive, position, {edit_surface, edit_surface ? 1U : 0U}, select_foliage,
                          nullptr);
 }
 
-scene::EntityId pick_terrain(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
+scene::EntityId pick_terrain(PickWorld const& input, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
                              std::unordered_set<scene::EntityId> const&         targets,
                              std::span<scene::EvaluatedStaticMeshSection const> edit_surfaces, XMFLOAT3& position) {
-    return pick_surfaces(world, camera, pixel.x, pixel.y, viewport.x, viewport.y, nullptr, &position, edit_surfaces, false, &targets);
+    return pick_surfaces(input, camera, pixel.x, pixel.y, viewport.x, viewport.y, nullptr, &position, edit_surfaces, false, &targets);
 }
 
-XMFLOAT3 placement_target(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
-                          float distance, bool& surface) {
+XMFLOAT3 placement_target(PickWorld const& input, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport, float distance,
+                          bool& surface) {
     XMFLOAT3 result{};
-    surface = pick_surfaces(world, camera, pixel.x, pixel.y, viewport.x, viewport.y, nullptr, &result, {}, true, nullptr, false) != 0;
+    surface = pick_surfaces(input, camera, pixel.x, pixel.y, viewport.x, viewport.y, nullptr, &result, {}, true, nullptr, false) != 0;
     if (!surface) {
         XMFLOAT3 normal{};
         XMStoreFloat3(&normal, camera.forward());

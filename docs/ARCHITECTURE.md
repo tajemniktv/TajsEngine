@@ -517,6 +517,18 @@ winding under mirrored placement. Picking uses zero edge tolerance and excludes 
 CPU ray traversal allows a small edge tolerance and includes both endpoints
 of the supplied interval.
 
+Selection, material drops and surface placement resolve [static
+displacement](#geometry) on the current World before comparing hit
+distances. The viewport shares immutable meshes from the last publication.
+The [displacement cache](../engine/renderer/geometry/mesh_displacement.cpp)
+checks the source, height binding, signed scale, convention, steps and
+linear transform. Translation changes the hit without changing the mesh.
+Each query applies the same budget in World order, including hidden casters.
+A new edit can require synchronous subdivision before the next draw.
+The result identifies the original placement and material slot. Camera
+detail cuts, shading-only relief and the collision mesh do not define
+this source query.
+
 For masked selection and material drops, the picker decodes the source to
 RGBA8 and samples alpha at level zero. It shares
 [CPU texel addressing and filtering](../engine/assets/texture_sampling.h)
