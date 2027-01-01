@@ -111,10 +111,14 @@ and the tangent fallback still caused a jump.
 The [explicit groove comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267386642)
 found excess outgoing power at grazing incidence in all three mapped
 modes, even when the fixed-view white environment response stayed below
-one. Check joint masking and projected energy before selecting a rule.
-Software primary rays also missed the ideal radiance target on tilted
-surfaces after guide quantization. Layered materials and other input
-producers remain open.
+one. A [GPU probe with measured facets](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8268688068)
+matched single-reflection power and sampling for the groove. Moving a
+flat strip from valley to crest changed explicit visibility while leaving
+the normals and areas unchanged. The probe could not distinguish them.
+Review what a material can supply about the footprint and occlusion
+before adopting a rule for normal maps. Software primary rays still miss
+the ideal radiance target on tilted surfaces after guide quantization.
+Layered materials and other input producers remain open.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

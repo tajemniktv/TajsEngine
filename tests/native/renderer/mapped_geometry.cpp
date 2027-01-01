@@ -9,6 +9,8 @@
 #include <format>
 #include <iostream>
 #include <numbers>
+#include <span>
+#include <vector>
 
 namespace {
 using namespace tajs;
@@ -118,8 +120,116 @@ TEST(RendererMappedGeometry, JointVisibility) {
     EXPECT_EQ(opening(grazing, across(grazing, -1), .25), 0.);
 }
 
+struct VertexXZ {
+    double x, z;
+};
+
+// A ray from the segment must clear every vertex ahead of it. Intersect
+// the allowed parameter intervals on the actual polyline. With all crests
+// at z=0 a ray that clears the last crest also clears the next period.
+struct Interval {
+    double begin = 0., end = 1.;
+    double length() const { return std::max(0., end - begin); }
+};
+
+struct Measurement {
+    double projected{}, density{};
+};
+
+Measurement trace_profile(std::span<VertexXZ const> profile, Direction v, Direction l, double alpha) {
+    if (v.z <= 0 || l.z <= 0)
+        return {};
+    Measurement result;
+    double      total = 0;
+    for (size_t i = 1; i < profile.size(); ++i) {
+        auto const      a = profile[i - 1], b = profile[i];
+        double const    dx = b.x - a.x, dz = b.z - a.z, size = std::hypot(dx, dz);
+        Direction const n{-dz / size, 0, dx / size};
+        auto const      clip = [&](Interval& interval, Direction w) {
+            // At a vertex ahead, the signed clearance times |w.x|
+            // varies linearly over the segment.
+            for (auto const point : profile) {
+                if ((w.x > 0 && point.x > b.x) || (w.x < 0 && point.x < a.x)) {
+                    auto const   clearance = [&](VertexXZ p) { return std::abs(w.x) * (p.z - point.z) + w.z * std::abs(point.x - p.x); };
+                    double const left = clearance(a), right = clearance(b);
+                    if (left <= 0 && right <= 0) {
+                        interval.end = 0;
+                    } else if (left < 0) {
+                        interval.begin = std::max(interval.begin, left / (left - right));
+                    } else if (right < 0) {
+                        interval.end = std::min(interval.end, left / (left - right));
+                    }
+                }
+            }
+        };
+        double const nv = cosine(n, v), nl = cosine(n, l);
+        if (nv <= 0)
+            continue;
+        Interval visible;
+        clip(visible, v);
+        double const width = size * nv / ((profile.back().x - profile.front().x) * v.z);
+        total += width * visible.length();
+        if (nl > 0) {
+            auto const ggx = ggx_control(alpha, nv, nl, std::sqrt((1 + cosine(v, l)) / 2));
+            result.density += width * visible.length() * ggx.density;
+            clip(visible, l);
+            result.projected += width * visible.length() * nl * ggx.brdf;
+        }
+    }
+    EXPECT_NEAR(total, 1., 1e-10);
+    return result;
+}
+
+double tolerance(double value) { return value == 0 ? 0 : .001 * std::abs(value) + 1e-5; }
+
+constexpr VertexXZ groove[]{{0, 0}, {4, -3}, {8, 0}};
+std::array const   views{flat, slope, unit_xz(.8, .61), unit_xz(.8, .59), grazing};
+
+TEST(RendererMappedGeometryGpu, FacetDirections) {
+    constexpr VertexXZ              unequal[]{{0, 0}, {4, -3}, {6.25, 0}}, plane[]{{0, 0}, {8, 0}};
+    constexpr VertexXZ              valley[]{{0, 0}, {4, -3}, {8, -3}, {12, 0}}, crest[]{{0, 0}, {2, 0}, {6, -3}, {10, 0}, {12, 0}};
+    std::span<VertexXZ const> const profiles[]{groove, unequal, plane, valley};
+    auto                            directions = std::vector<Pair>(pairs.begin(), pairs.end());
+    directions.push_back({"tangent", flat, {1, 0, 0}});
+    directions.push_back({"below", flat, {0, 0, -1}});
+    auto const samples =
+        test::l3_probe("L3FacetDirections", static_cast<unsigned>(directions.size() * widths.size() * std::size(profiles)));
+    unsigned offset = 0;
+    for (double r : widths) {
+        for (auto profile : profiles) {
+            for (auto const& [name, v, l] : directions) {
+                SCOPED_TRACE(std::format("r={} width={} {}", r, profile.back().x, name));
+                auto const& value = samples.at(offset++);
+                if (l.z > 0) {
+                    double const bare = value[0] / l.z;
+                    EXPECT_NEAR(bare, value[2] / v.z, tolerance(bare));
+                }
+                if (profile.data() == valley) {
+                    // Same areas and normals, opposite visibility of the strip.
+                    // Neither profile can be inferred from the pooled footprint.
+                    if (v.z == grazing.z && l.x == -grazing.x) {
+                        double const dark = trace_profile(valley, v, l, r * r).projected;
+                        double const bright = trace_profile(crest, v, l, r * r).projected;
+                        double const planar = response(flat, v, l, r * r);
+                        EXPECT_EQ(dark, 0.);
+                        EXPECT_NEAR(bright / planar, 1. / 3, 1e-10);
+                        EXPECT_NEAR(value[0] / planar, 7. / 32, .001);
+                        std::cout << std::format("Terrace r={} valley={} pooled={} crest={} flat={}\n", r, dark, value[0], bright, planar);
+                    }
+                    continue;
+                }
+                auto const forward = trace_profile(profile, v, l, r * r), reverse = trace_profile(profile, l, v, r * r);
+                EXPECT_NEAR(value[0], forward.projected, tolerance(forward.projected));
+                EXPECT_NEAR(value[1], forward.density, tolerance(forward.density));
+                EXPECT_NEAR(value[2], reverse.projected, tolerance(reverse.projected));
+                EXPECT_NEAR(value[3], reverse.density, tolerance(reverse.density));
+            }
+        }
+    }
+}
+
 struct Energy {
-    double                local{}, intercepted{}, escape{}, furnace{}, planar{};
+    double                local{}, intercepted{}, escape{}, furnace{}, planar{}, accepted{}, mean_x{}, mean_z{}, downward{};
     std::array<double, 3> mapped_power{}, mapped_furnace{};
 };
 
@@ -157,9 +267,18 @@ Energy integrate(Direction v, double alpha, unsigned side) {
                     e.local += visible * reflected;
                     e.intercepted += (visible - escape) * reflected;
                     if (!above) {
+                        e.downward += visible * reflected;
                         continue;
                     }
                     double const weight = solid * w.z / eye.z;
+                    double const nv = cosine(slope, eye), nl = cosine(slope, w);
+                    if (nv > 0 && nl > 0) {
+                        auto const   ggx = ggx_control(alpha, nv, nl, std::sqrt((1 + cosine(eye, w)) / 2));
+                        double const mass = solid * aperture * visible * ggx.density;
+                        e.accepted += mass;
+                        e.mean_x += sign * w.x * mass;
+                        e.mean_z += w.z * mass;
+                    }
                     e.escape += projected(w) * escape * response(slope, w, eye, alpha) * weight;
                     e.furnace += escape * reflected;
                     if (sign > 0) {
@@ -178,11 +297,15 @@ Energy integrate(Direction v, double alpha, unsigned side) {
 
 TEST(RendererMappedGeometry, FirstReflectionEnergy) {
     for (double r : widths) {
-        for (auto v : {flat, slope, unit_xz(.8, .61), unit_xz(.8, .59), grazing}) {
+        for (auto v : views) {
             SCOPED_TRACE(std::format("r={} incident cosine={}", r, v.z));
             auto const coarse = integrate(v, r * r, 128);
             auto const e = integrate(v, r * r, 256);
             EXPECT_NEAR(e.planar, coarse.planar, .001);
+            EXPECT_NEAR(e.accepted, coarse.accepted, .001);
+            EXPECT_NEAR(e.downward, coarse.downward, .001);
+            EXPECT_NEAR(e.mean_x, coarse.mean_x, .001);
+            EXPECT_NEAR(e.mean_z, coarse.mean_z, .001);
             EXPECT_NEAR(e.local, coarse.local, .001);
             EXPECT_NEAR(e.intercepted, coarse.intercepted, .001);
             EXPECT_NEAR(e.escape, coarse.escape, .001);
@@ -211,14 +334,23 @@ TEST(RendererMappedGeometryGpu, OutgoingPower) {
     // Finer cosine spacing resolves the peak near the opening normal.
     constexpr unsigned elevations = 4096, azimuths = 384;
     auto const         samples = test::l3_probe("L3OpeningPower", widths.size() * elevations * azimuths);
+    auto const         facets = test::l3_probe("L3FacetPower", widths.size() * elevations * azimuths);
     unsigned           offset = 0;
     for (double r : widths) {
         SCOPED_TRACE(r);
         auto const            ref = integrate(grazing, r * r, 256);
         std::array<double, 4> power{};
+        double                outgoing = 0, furnace = 0, mass = 0;
         for (unsigned j = 0; j < elevations; ++j) {
             double const cosine_out = (j + .5) / elevations;
             for (unsigned i = 0; i < azimuths; ++i) {
+                auto const& candidate = facets.at(offset);
+                ASSERT_GE(candidate[0], 0.);
+                ASSERT_GE(candidate[2], 0.);
+                ASSERT_GE(candidate[3], 0.);
+                outgoing += candidate[0] * cosine_out / grazing.z;
+                furnace += candidate[2];
+                mass += candidate[3];
                 auto const& value = samples.at(offset++);
                 for (unsigned k = 0; k < 4; ++k) {
                     ASSERT_GE(value[k], 0.);
@@ -229,6 +361,13 @@ TEST(RendererMappedGeometryGpu, OutgoingPower) {
         for (auto& p : power) {
             p *= 2 * std::numbers::pi / (elevations * azimuths * grazing.z);
         }
+        constexpr double solid = 2 * std::numbers::pi / (elevations * azimuths);
+        EXPECT_NEAR(outgoing * solid, ref.escape, .003);
+        EXPECT_NEAR(furnace * solid, ref.furnace, .003);
+        EXPECT_NEAR(mass * solid, ref.accepted, .003);
+        EXPECT_LE(outgoing * solid, 1.003);
+        EXPECT_LE(furnace * solid, 1.003);
+        std::cout << std::format("Facets r={} power={} furnace={} mass={}\n", r, outgoing * solid, furnace * solid, mass * solid);
         EXPECT_NEAR(power[0], ref.planar, .003);
         EXPECT_LE(power[0], 1.001);
         EXPECT_GT(std::abs(power[0] * grazing.z - ref.planar), .1);
@@ -237,6 +376,79 @@ TEST(RendererMappedGeometryGpu, OutgoingPower) {
         }
         std::cout << std::format("Outgoing r={} flat={} current={} tilt={} view_independent={}\n", r, power[0], power[1], power[2],
                                  power[3]);
+    }
+}
+
+TEST(RendererMappedGeometryGpu, FacetSampling) {
+    // Each observed direction is a new query against the two explicit
+    // walls. Do not condition the PDF or the energy on successful exits.
+    constexpr unsigned count = 65536;
+    auto const         samples = test::l3_probe("L3FacetSampling", widths.size() * views.size() * count * 2);
+    unsigned           offset = 0;
+    for (double r : widths) {
+        for (auto v : views) {
+            SCOPED_TRACE(std::format("r={} z={}", r, v.z));
+            auto const ref = integrate(v, r * r, 256);
+            unsigned   left = 0, rejected = 0, below = 0, overlap = 0;
+            double     local = 0, escaped = 0, down = 0;
+            Direction  moment{};
+            for (unsigned j = 0; j < count; ++j) {
+                auto const&     ray = samples.at(offset++);
+                auto const&     value = samples.at(offset++);
+                Direction const l{ray[0], ray[1], ray[2]};
+                ASSERT_NEAR(std::hypot(l.x, l.y, l.z), 1., 1e-5);
+                ASSERT_TRUE(ray[3] == 0 || ray[3] == 1);
+                left += ray[3] == 0;
+                auto const   n = across(slope, ray[3] == 0 ? 1 : -1);
+                double const nv = cosine(n, v), nl = cosine(n, l);
+                ASSERT_GT(nv, 0.);
+                if (nl <= 0) {
+                    ++rejected;
+                    ASSERT_EQ(value, (std::array<float, 4>{}));
+                    continue;
+                }
+                // G2 / G1 is the local white-metal throughput.
+                auto const   smith = ggx_control(r * r, nv, nl, std::sqrt((1 + cosine(v, l)) / 2));
+                double const weight = nl * smith.brdf / smith.density;
+                ASSERT_NEAR(value[3], weight, tolerance(weight)) << j;
+                local += value[3];
+                if (l.z <= 0) {
+                    ++below;
+                    down += value[3];
+                    ASSERT_EQ(value[0], 0);
+                    ASSERT_EQ(value[1], 0);
+                    ASSERT_EQ(value[2], 0);
+                    continue;
+                }
+                auto const expected = trace_profile(groove, v, l, r * r);
+                ASSERT_GT(value[1], 0.);
+                ASSERT_NEAR(value[0], expected.projected, tolerance(expected.projected)) << j;
+                ASSERT_NEAR(value[1], expected.density, tolerance(expected.density)) << j;
+                double const throughput = expected.projected / expected.density;
+                ASSERT_NEAR(value[2], throughput, tolerance(throughput)) << j;
+                ASSERT_LE(value[2], 1.001);
+                escaped += value[2];
+                moment.x += l.x;
+                moment.y += l.y;
+                moment.z += l.z;
+                overlap += cosine(across(n, -1), v) > 0 && cosine(across(n, -1), l) > 0;
+            }
+            double const mass = 1. - double(rejected + below) / count;
+            EXPECT_NEAR(double(left) / count, projected(v) * exposed(v), 1. / count);
+            EXPECT_NEAR(mass, ref.accepted, .003);
+            EXPECT_NEAR(moment.x / count, ref.mean_x, .003);
+            EXPECT_NEAR(moment.y / count, 0., .003);
+            EXPECT_NEAR(moment.z / count, ref.mean_z, .003);
+            EXPECT_NEAR(local / count, ref.local, .003);
+            EXPECT_NEAR(escaped / count, ref.escape, .003);
+            EXPECT_NEAR((local - escaped) / count, ref.intercepted, .003);
+            EXPECT_NEAR(down / count, ref.downward, .003);
+            if (v.z == 1.)
+                EXPECT_GT(overlap, 0u);
+            std::cout << std::format(
+                "Facet trials r={} z={} reject={} below={} overlap={} accepted={}/{} local={} down={} blocked={} escape={}\n", r, v.z,
+                rejected, below, overlap, mass, ref.accepted, local / count, down / count, (local - escaped) / count, escaped / count);
+        }
     }
 }
 
