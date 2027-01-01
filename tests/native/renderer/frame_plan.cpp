@@ -159,6 +159,36 @@ TEST(RendererFramePlan, RasterGuideDemandAndResolveOwnership) {
     EXPECT_FALSE(relief.executes(Stage::MaterialResolve));
     EXPECT_FALSE(same_temporal_lighting_inputs(filtered.effective, relief.effective));
     EXPECT_TRUE(settings_report(relief).effective.contains(R"("relief":"shadowed")"));
+    auto connected = comparison;
+    connected.normal_comparison.relief = ReliefMode::Connected;
+    connected.light_selection = AnalyticLightSelection::ReceiverClusters;
+    auto inputs = scene;
+    inputs.receiver_lists_supported = inputs.local_shadow_mask_supported = true;
+    for (auto technique : {Technique::Off, Technique::Hard, Technique::Filtered, Technique::ContactHardening, Technique::RayTraced}) {
+        connected.technique = technique;
+        auto const unavailable = make_frame_plan(connected, inputs);
+        EXPECT_EQ(unavailable.effective.normal_comparison.relief,
+                  technique == Technique::Off ? ReliefMode::Connected : ReliefMode::Current);
+        auto ready = inputs;
+        ready.ray_scene = RaySceneStatus::Populated;
+        auto const selected = make_frame_plan(connected, ready);
+        verify_dependencies(selected);
+        EXPECT_EQ(selected.effective.normal_comparison.relief, maps_shadows(technique) ? ReliefMode::Current : ReliefMode::Connected);
+        if (!maps_shadows(technique)) {
+            EXPECT_FALSE(selected.executes(Stage::ReceiverLights));
+            EXPECT_FALSE(selected.executes(Stage::LocalShadowMask));
+            EXPECT_EQ(includes(selected.pass(Stage::Lighting).reads, Product::RayScene), traces_shadows(technique));
+            EXPECT_EQ(selected.inline_local_shadows(), traces_shadows(technique));
+            EXPECT_TRUE(settings_report(selected).effective.contains(R"("relief":"connected")"));
+            ready.has_local_shadow_lights = false;
+            auto const sun = make_frame_plan(connected, ready);
+            EXPECT_EQ(sun.connected_sun_shadows(), traces_shadows(technique));
+            EXPECT_FALSE(sun.inline_local_shadows());
+            EXPECT_EQ(includes(sun.pass(Stage::Lighting).reads, Product::RayScene), traces_shadows(technique));
+        }
+    }
+    connected.primary_visibility = tajs::scene::PrimaryVisibility::SoftwareRay;
+    EXPECT_EQ(connected.comparison_for(Output::Lighting).relief, ReliefMode::Current);
     comparison.normal_comparison.relief = ReliefMode::Current;
     comparison.normal_comparison.filter = NormalFilter::Shaded;
     filtered = make_frame_plan(comparison, scene);

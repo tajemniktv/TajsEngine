@@ -2577,6 +2577,24 @@ casters and secondary hits do not move. Thin ridges can fall between
 samples. Crossing UV seams, losing height detail and moving the lookup
 without moving geometry can all change the result.
 
+**Connected relief** uses the sampled height to place a direct-light
+receiver along the view ray. Light selection, range, cone and attenuation
+use that point. With software shadows, an outward connection first
+tests the height field up to the original plane or the emitter, whichever
+comes first. A clear connection traces the full segment from the recessed
+point, including the space below the plane. The [triangle test](../engine/renderer/transport/ray-query.slang)
+ignores only a crossing matching the receiver row, plane and height UV.
+Other triangles on the same placement can still block it.
+
+This comparison assumes a locally planar, continuous chart. Coincident
+surfaces with the same chart are indistinguishable. Shadows Off keeps
+the lighting position and skips both blocker tests. Conventional maps
+can hide another caster behind the plane, so the comparison requires
+software shadows or Shadows Off. Camera-depth light lists and local
+blocker masks cannot serve a recessed point. Lighting uses inline rays
+and retains the directional visibility pass for ordinary receivers.
+Indirect transport and picking still use the geometric hit.
+
 For blended surfaces, [raster path primaries and shadow maps](../engine/renderer/materials/surface-eval.slang)
 compare effective opacity against the high 24 bits of a hashed sample
 scaled to `[0,1)`. The key combines pixel coordinates, source row,

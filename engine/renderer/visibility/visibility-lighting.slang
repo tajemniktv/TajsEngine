@@ -162,17 +162,18 @@ LightingTargets ShadeVisibilityScreenDiffuse(float4 pixel : SV_Position)
             trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false,
             local_receiver_source(pixel));
 #else
-    // Shift the material lookup once for the winning hit. Only the
-    // directional light receives the additional local visibility factor.
+    // The sun-only control multiplies the old visibility. Connected relief
+    // instead tests each analytic light from its own recessed receiver.
+    ReliefConnection relief;
     const float relief_visibility = apply_relief(input.surface, derivatives, geometric_normal,
-            visibility > 0.0 && analytic_lighting_enabled() && composable_shadows_enabled() && directional_shadows_enabled());
+            visibility > 0.0 && analytic_lighting_enabled() && composable_shadows_enabled() && directional_shadows_enabled(), relief);
     const uint count = normal_filter_mode(derivatives) == 3u ? 4u : 1u;
     LightingTargets result = {};
     [loop] for (uint i = 0; i < count; ++i)
     {
         const EvaluatedMaterial material = evaluate_material(input.surface, front_face, derivatives,
                 lighting_needs_emission(), count == 4u ? i : 4u);
-        const LightingTargets sample = shade_surface(input.surface, material, geometric_normal, visibility * relief_visibility, openness,
+        const LightingTargets sample = shade_surface(relief, input.surface, material, geometric_normal, visibility * relief_visibility, openness,
                 trace_local_shadows, filter_local_shadows, raster_local_shadows, show_probe_diffuse, false,
                 local_receiver_source(pixel));
         result.lighting += sample.lighting / count;

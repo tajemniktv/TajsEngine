@@ -42,7 +42,8 @@ GuideTargets ResolveVisibility(float4 pixel : SV_Position)
 #ifdef TAJS_GUIDE_NORMAL
     const bool need_normal = true;
 #ifdef TAJS_NORMAL_COMPARISON
-    apply_relief(input.surface, derivatives, material_geometric_normal(input.surface, front_face, derivatives), false);
+    ReliefConnection unused;
+    apply_relief(input.surface, derivatives, material_geometric_normal(input.surface, front_face, derivatives), false, unused);
 #endif
 #else
     const bool need_normal = false;

@@ -1,6 +1,9 @@
 module surface_lighting;
 
 import frame.frame_data;
+#ifdef TAJS_CONNECTED_RELIEF
+import materials.relief;
+#endif
 import frame.raster_surface;
 import frame.atmosphere_view;
 import materials.surface_eval;
@@ -51,7 +54,26 @@ public struct LightingTargets
 // Packed composable controls carry the isolated receiver view and light slot.
 uint receiver_view() { return (composable_controls >> 19u) & 7u; }
 
-float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometric_normal, float3 view,
+#if defined(TAJS_CONNECTED_RELIEF) && !defined(TAJS_NO_LOCAL_SHADOW_RAYS)
+bool blocked_connection(ReliefConnection relief, Surface input, float3 geometric, float3 direction, float distance)
+{
+    RayProxy proxy = {};
+    if (relief_occluded(relief, input.uv, geometric, direction, distance, proxy.uv))
+        return true;
+    proxy.row = input.source_row;
+    proxy.binding = relief.binding;
+    proxy.normal = geometric;
+    proxy.depth = abs(relief.scale) * relief.start;
+    proxy.tolerance = 8.0 * world_ray_bias(relief.point, 1e-6);
+    return ray_shadowed(relief.point, direction, world_ray_bias(relief.point), distance, proxy);
+}
+#endif
+
+float3 shade_analytic(
+#ifdef TAJS_CONNECTED_RELIEF
+        ReliefConnection relief,
+#endif
+        Surface input, EvaluatedMaterial material, float3 geometric_normal, float3 view,
         float visibility, uint trace_local_shadows, uint filter_local_shadows, uint raster_local_shadows,
         bool selected, uint projection_source, out float3 direct_diffuse)
 {
@@ -70,6 +92,10 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
         return 0.0;
     const bool shadow_view = receiver_view() == 5u;
     const uint shadow_slot = composable_controls >> 22u;
+#ifdef TAJS_CONNECTED_RELIEF
+    if (relief.binding != 0u)
+        input.world = relief.point;
+#endif
     DirectLightSampler samples = direct_light_sampler(input.world);
     const float3 primary_radiance = samples.rows.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
@@ -77,7 +103,12 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     const SurfaceLobes enabled = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
     const bool can_transmit = pbr_can_transmit_direct(material.pbr, enabled);
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
-    const float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
+    float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
+#if defined(TAJS_CONNECTED_RELIEF) && !defined(TAJS_NO_LOCAL_SHADOW_RAYS)
+    if (primary_shadows && relief.binding != 0u && dot(geometric_normal, direction_to_light.xyz) > 1e-5)
+        directional_visibility = blocked_connection(relief, input, geometric_normal, direction_to_light.xyz,
+                unbounded_light_distance) ? 0.0 : 1.0;
+#endif
     record_receiver_visibility(selected, 0u, !primary_visible ? 3u : primary_shadows ? 1u : 5u, directional_visibility);
     // Keep a single inlined BSDF for directional and local samples. Row zero
     // uses its own visibility product and is inert in local-only scenes.
@@ -157,7 +188,13 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
 #ifdef TAJS_NO_LOCAL_SHADOW_RAYS
                 const bool occluded = any((local_shadow_mask.Load(int3(int2(input.position.xy), 0)) & local_shadow_bit(index)) != 0u);
 #else
-                const bool occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence, projection);
+                bool occluded;
+#ifdef TAJS_CONNECTED_RELIEF
+                if (relief.binding != 0u && dot(geometric_normal, direction) > 1e-5)
+                    occluded = blocked_connection(relief, input, geometric_normal, direction, candidate.distance);
+                else
+#endif
+                    occluded = trace_local_blocker(input.world, geometric_normal, candidate, bias, evidence, projection);
 #endif
                 local_visibility = occluded ? 0.0 : 1.0;
             }
@@ -175,7 +212,11 @@ float3 shade_analytic(Surface input, EvaluatedMaterial material, float3 geometri
     return direct;
 }
 
-public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, float3 geometric_normal,
+public LightingTargets shade_surface(
+#ifdef TAJS_CONNECTED_RELIEF
+        ReliefConnection relief,
+#endif
+        Surface input, EvaluatedMaterial material, float3 geometric_normal,
         float visibility, float openness, uint trace_local_shadows, uint filter_local_shadows,
         uint raster_local_shadows, uint show_probe_diffuse, bool screen_transmission, uint projection_source = 0xffffffffu)
 {
@@ -225,7 +266,11 @@ public LightingTargets shade_surface(Surface input, EvaluatedMaterial material, 
     const float3 ambient = material_environment(material.pbr, view, front_diffuse, screen_transmission);
 
     float3 direct_diffuse;
-    const float3 direct = shade_analytic(input, material, geometric_normal, view, visibility, trace_local_shadows,
+    const float3 direct = shade_analytic(
+#ifdef TAJS_CONNECTED_RELIEF
+            relief,
+#endif
+            input, material, geometric_normal, view, visibility, trace_local_shadows,
             filter_local_shadows, raster_local_shadows, selected, projection_source, direct_diffuse);
     if (receiver_view() != 0u)
     {

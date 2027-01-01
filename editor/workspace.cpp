@@ -1160,7 +1160,7 @@ void Workspace::State::build_viewport(Item& root) {
         if (auto const comparison = frame.comparison_for(frame.output); comparison.active()) {
             static constexpr std::array filters{L"", L" Mean", L" Var", L" 4x"};
             static constexpr std::array corrections{L"", L" XY", L" Tilt", L" XY+Tilt", L" Fixed"};
-            static constexpr std::array relief{L"", L" P", L" R", L" R+S"};
+            static constexpr std::array relief{L"", L" P", L" R", L" R+S", L" RC"};
             static_assert(corrections.size() == renderer::hemisphere_names.size());
             static_assert(relief.size() == renderer::relief_names.size());
             output = std::format(L"{}{}{}{}", frame.output == renderer::Output::Lighting ? L"Lit" : L"Spec",
@@ -2887,9 +2887,12 @@ void Workspace::show_view_picker() {
                      .label = std::format(L"{}{}", s.frame.output == value && next == active ? L"\u2713 " : L"", label),
                      .choose = [&s, index, next] { s.send({.action = Action::SetOutput, .index = index, .normal_comparison = next}); },
                      .enabled = enabled,
-                     .tooltip = enabled   ? hint
-                                : surface ? L"Requires raster visibility."
-                                          : L"Requires surface lighting.",
+                     .tooltip =
+                         enabled ? hint
+                         : surface && s.frame.visibility_buffer()
+                             ? L"Choose software ray shadows or Shadows Off. Shadow maps cannot separate the relief plane from hidden blockers."
+                         : surface ? L"Requires raster visibility."
+                                   : L"Requires surface lighting.",
                      .section = section});
             };
             static constexpr std::array hints{L"Use the material's current normal sampling.",
@@ -2917,12 +2920,16 @@ void Workspace::show_view_picker() {
                 L"Keep the original coordinates and bump shading.",
                 L"Shift material samples using the height map. Limit travel near grazing angles.",
                 L"Find a recessed surface using the height map and bump scale in metres. Geometry stays fixed.",
-                L"Also test the primary directional light against the height map when shadows are enabled. Local lights and secondary hits keep their visibility."};
+                L"Also test the primary directional light against the height map when shadows are enabled. Local lights and secondary hits keep their visibility.",
+                L"Evaluate direct light at the recessed point. Software rays test relief and external blockers. Indirect hits stay on the original geometry."};
             static_assert(relief_hints.size() == view_catalog::relief_labels.size());
             for (unsigned i = 0; i < view_catalog::relief_labels.size(); ++i) {
-                choice(item.id + ".relief." + renderer::relief_names[i], view_catalog::relief_labels[i], L"Height map", relief_hints[i],
-                       i == 0 || (surface && s.frame.visibility_buffer()),
-                       {active.filter, active.hemisphere, static_cast<renderer::ReliefMode>(i)});
+                auto const mode = static_cast<renderer::ReliefMode>(i);
+                auto const label = mode == renderer::ReliefMode::Connected && renderer::maps_shadows(s.frame.technique)
+                                       ? L"Connected relief (rays or shadows off)"
+                                       : view_catalog::relief_labels[i];
+                choice(item.id + ".relief." + renderer::relief_names[i], label, L"Height map", relief_hints[i],
+                       i == 0 || (surface && s.frame.supports_relief(mode)), {active.filter, active.hemisphere, mode});
             }
         }
         if (value == renderer::Output::ShadowVisibility && s.completed_frame && s.completed_frame->workload.lights > 1) {

@@ -42,7 +42,7 @@ public cbuffer Frame : register(b0)
     public float4 sky_ground;
     public float4 sky_solar_flux;
     public float4 sky_lunar_flux;
-    public uint4 indirect_work; // x reflection slots, y first slot, z viewport pixels, w bit 0 retains reflection, bits 1..2 select NormalFilter, bits 3..5 select HemisphereCorrection
+    public uint4 indirect_work; // x reflection slots, y first slot, z viewport pixels, w bit 0 retains reflection, bits 1..2 select NormalFilter, bits 3..5 select HemisphereCorrection, bits 6..8 select ReliefMode
 };
 
 public bool composable_shadows_enabled()

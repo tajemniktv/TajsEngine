@@ -212,6 +212,8 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
             plan.visibility = {shadow_provider(requested.technique), Provider::UnoccludedLights};
         } else if (traces_shadows(requested.technique) && !ray_ready) {
             plan.effective.technique = Technique::Hard;
+            if (!plan.effective.supports_relief(plan.effective.normal_comparison.relief))
+                plan.effective.normal_comparison.relief = ReliefMode::Current;
             plan.visibility = fallback(shadow_provider(requested.technique), shadow_provider(plan.effective.technique));
         } else {
             plan.visibility = unchanged(shadow_provider(requested.technique));
@@ -450,7 +452,9 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
     }
 
     auto receivers = geometry | Product::CameraDepth;
-    if (plan.analytic_lighting_enabled() && plan.requested.light_selection == AnalyticLightSelection::ReceiverClusters &&
+    // Camera-depth lists and blocker masks cannot represent a recessed receiver.
+    bool const connected = plan.effective.normal_comparison.relief == ReliefMode::Connected;
+    if (!connected && plan.analytic_lighting_enabled() && plan.requested.light_selection == AnalyticLightSelection::ReceiverClusters &&
         plan.effective.visibility_buffer() && availability.receiver_lists_supported && !availability.has_nontriangles &&
         !availability.has_view_layers && plan.requested.output == Output::Lighting) {
         plan.effective.light_selection = AnalyticLightSelection::ReceiverClusters;
@@ -474,11 +478,11 @@ void schedule_lighting(FramePlan& plan, FrameAvailability const& availability, P
                                availability.has_local_shadow_lights && availability.ray_scene == RaySceneStatus::Populated;
     // The mask belongs to the opaque receiver at camera depth. Ordered view
     // layers still trace their own connections at their own surface positions.
-    if (plan.trace_local_shadows && availability.local_shadow_mask_supported && !plan.effective.software_primary() &&
+    if (!connected && plan.trace_local_shadows && availability.local_shadow_mask_supported && !plan.effective.software_primary() &&
         !plan.effective.shadow_receiver && !availability.has_nontriangles) {
         schedule(plan, Stage::LocalShadowMask, receivers | Product::RayScene, Product::LocalShadowMask);
         inputs = inputs | Product::LocalShadowMask;
-    } else if (plan.trace_local_shadows) {
+    } else if (plan.trace_local_shadows || plan.connected_sun_shadows()) {
         inputs = inputs | Product::RayScene;
     }
     auto const diffuse = plan.effective.uses_screen_diffuse() || plan.effective.diffuse_view();

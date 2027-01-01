@@ -223,6 +223,20 @@ public RayGeometryTriangle ray_triangle(RayHit hit)
     return ray_triangle(hit.triangle, ray_instances[hit.ray_slot].geometry_layout);
 }
 
+#ifdef TAJS_CONNECTED_RELIEF
+// A chart may straddle a triangle edge. Identify its crossing by the
+// published row, original plane and UV at the exit, never by row alone.
+public struct RayProxy
+{
+    public uint row;
+    public uint binding;
+    public float2 uv;
+    public float3 normal;
+    public float depth;
+    public float tolerance;
+};
+#endif
+
 public struct RaySegment
 {
     public float3 origin;
@@ -230,6 +244,9 @@ public struct RaySegment
     public float3 inverse_direction;
     public float minimum;
     public uint coverage_seed;
+#ifdef TAJS_CONNECTED_RELIEF
+    public RayProxy proxy;
+#endif
 };
 
 public struct RayWork
@@ -253,6 +270,9 @@ struct RayCandidate
 public RaySegment ray_segment(float3 origin, float3 direction, float minimum, uint coverage_seed = 0u)
 {
     RaySegment ray;
+#ifdef TAJS_CONNECTED_RELIEF
+    ray.proxy = {};
+#endif
     ray.origin = origin;
     ray.direction = direction;
     ray.inverse_direction = float3(direction.x == 0.0 ? 0.0 : rcp(direction.x),
@@ -458,6 +478,23 @@ bool ray_intersects_triangle(RaySegment ray, uint index, uint geometry_layout, G
     {
         return false;
     }
+#ifdef TAJS_CONNECTED_RELIEF
+    if (ray.proxy.binding != 0u)
+    {
+        const RayTriangleVertices v = ray_vertices(index, geometry_layout);
+        const float3 n = ray.proxy.normal;
+        const float3 offsets = float3(dot(v.a - ray.origin, n), dot(v.b - ray.origin, n), dot(v.c - ray.origin, n));
+        if (all(abs(offsets - ray.proxy.depth) <= ray.proxy.tolerance))
+        {
+            const RayGeometryTriangle tri = ray_triangle(index, geometry_layout);
+            const float2 uv = texture_uses_second_uv(ray.proxy.binding) ?
+                ray_interpolate_uv(tri.uv1_a, tri.uv1_b, tri.uv1_c, barycentrics) :
+                ray_interpolate_uv(tri.uv0_a, tri.uv0_b, tri.uv0_c, barycentrics);
+            if (all(abs(uv - ray.proxy.uv) <= 1e-4))
+                return false;
+        }
+    }
+#endif
     const float cutoff = material.emission_cutoff.w;
     const bool blended = material_is_blended(material.layers);
     if (cutoff > 0.0 || blended)
@@ -956,7 +993,11 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
 
 // Shadow queries from receiver to light reverse the sidedness of single-sided casters.
 bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query, uint coverage_seed,
-        out uint witness)
+        out uint witness
+#ifdef TAJS_CONNECTED_RELIEF
+        , RayProxy proxy
+#endif
+        )
 {
     witness = 0xffffffffu;
     ray_counter_add(1u);
@@ -1047,6 +1088,15 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
                         mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
                         instance_coverage_seed(world, instance_slot, material));
+#ifdef TAJS_CONNECTED_RELIEF
+                if (proxy.binding != 0u && proxy.row == ray_surface_rows[instance_slot])
+                {
+                    const GpuSceneInstance placement = scene_instances[proxy.row];
+                    local.proxy = proxy;
+                    local.proxy.normal = float3(dot(placement.axis_x, proxy.normal),
+                            dot(placement.axis_y, proxy.normal), dot(placement.axis_z, proxy.normal));
+                }
+#endif
                 // The current BLAS drains before another instance is selected.
                 // This is an accepted blocker on success, without a nearest-hit claim.
                 witness = instance_slot;
@@ -1059,6 +1109,22 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
         ray_counter_add(22u);
     return blocked;
 }
+
+#ifdef TAJS_CONNECTED_RELIEF
+bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query, uint coverage_seed,
+        out uint witness)
+{
+    RayProxy none = {};
+    return ray_any_hit(origin, direction, minimum, maximum, shadow_query, coverage_seed, witness, none);
+}
+
+public bool ray_shadowed(float3 origin, float3 direction, float bias, float distance, RayProxy proxy)
+{
+    // Stay on the original line and keep both halves of the finite segment.
+    uint ignored;
+    return ray_any_hit(origin, direction, bias, distance - bias, true, 0u, ignored, proxy);
+}
+#endif
 
 public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum, uint coverage_seed = 0u)
 {

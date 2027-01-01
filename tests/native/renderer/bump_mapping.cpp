@@ -292,7 +292,8 @@ TEST(RendererBumpMappingGpu, Contracts) {
 
 namespace {
 using namespace tajs::renderer;
-constexpr std::array relief_modes{ReliefMode::Current, ReliefMode::Limited, ReliefMode::Metric, ReliefMode::Shadowed};
+constexpr std::array relief_modes{ReliefMode::Current, ReliefMode::Limited, ReliefMode::Metric, ReliefMode::Shadowed,
+                                  ReliefMode::Connected};
 
 assets::TextureBinding linear_map(core::LinearImage const& pixels) {
     auto img = std::make_shared<assets::ImageAsset>();
@@ -362,7 +363,7 @@ TEST(RendererReliefGpu, OpeningAndRoughness) {
     frame.diffuse_indirect = scene::DiffuseIndirect::Off;
     frame.capture_guides = true;
     select_frame_output(frame, Output::DirectSpecular);
-    std::array<double, 4> positive{};
+    std::array<double, relief_modes.size()> positive{};
     for (unsigned row : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u}) {
         auto& m = receiver.material;
         profile_maps(m, row == 4 ? 2 : row, row == 4);
@@ -382,6 +383,7 @@ TEST(RendererReliefGpu, OpeningAndRoughness) {
         std::vector<float> baseline;
         for (auto mode : relief_modes) {
             auto const k = static_cast<unsigned>(mode);
+            bool const tests_sun = mode == ReliefMode::Shadowed || mode == ReliefMode::Connected;
             SCOPED_TRACE(std::format("row={} {}", row, relief_names[k]));
             frame.normal_comparison.relief = mode;
             viewer.draw(camera, frame);
@@ -424,7 +426,7 @@ TEST(RendererReliefGpu, OpeningAndRoughness) {
                     } else {
                         ++interior;
                     }
-                    if (mode == ReliefMode::Shadowed && row < 5 && missed <= 16) {
+                    if (tests_sun && row < 5 && missed <= 16) {
                         leaks += std::format(" {}", x);
                     }
                 }
@@ -434,7 +436,7 @@ TEST(RendererReliefGpu, OpeningAndRoughness) {
             }
             if (row == 2) {
                 positive[k] = sum;
-                if (mode == ReliefMode::Shadowed) {
+                if (tests_sun) {
                     auto off = frame;
                     off.technique = Technique::Off;
                     viewer.draw(camera, off);
@@ -443,14 +445,14 @@ TEST(RendererReliefGpu, OpeningAndRoughness) {
                     viewer.draw(camera, off);
                     EXPECT_TRUE(viewer.capture_linear(Output::DirectSpecular).pixels == without_shadows.pixels);
                 }
-                if (mode == ReliefMode::Metric || mode == ReliefMode::Shadowed) {
+                if (mode == ReliefMode::Metric || tests_sun) {
                     EXPECT_NEAR(guides.pixels.at(4 * (columns * (rows / 2) + 960) + 3), .25, .002);
                 }
             }
             if (row == 4) {
                 EXPECT_NEAR(sum, positive[k], .0001);
             }
-            if (row < 5 && mode == ReliefMode::Shadowed) {
+            if (row < 5 && tests_sun) {
                 EXPECT_EQ(interior, 0u) << leaks;
                 for (auto count : cuts) {
                     EXPECT_LE(count, 2u) << leaks;
@@ -529,27 +531,29 @@ struct ReliefCapture {
 };
 
 // Keep light evaluation separate from the decision to block a connection.
-ReliefCapture direct_capture(Renderer& viewer, scene::RenderWorldSnapshot const& world, ReliefMode mode, bool shadows) {
+ReliefCapture direct_capture(Renderer& viewer, scene::RenderWorldSnapshot const& world, ReliefMode mode, bool shadows,
+                             Output output = Output::DirectSpecular) {
     FrameOptions frame{.technique = shadows ? Technique::RayTraced : Technique::Off, .ambient_occlusion = false};
     frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
     frame.transmission = frame.participating_media = false;
     frame.specular_indirect = scene::SpecularIndirect::Off;
     frame.diffuse_indirect = scene::DiffuseIndirect::Off;
     frame.normal_comparison.relief = mode;
-    select_frame_output(frame, Output::DirectSpecular);
+    select_frame_output(frame, output);
     viewer.draw(world.camera, frame);
     auto const& plan = viewer.frame_plan();
     require(plan.available() && test::visibility_buffer.matches(plan) && plan.effective.normal_comparison.relief == mode &&
                 plan.visibility.effective == (shadows ? FrameProvider::RayTracedShadows : FrameProvider::UnoccludedLights),
-            "Expected raster direct specular with the selected visibility provider");
+            "Expected raster lighting with the selected visibility provider");
     bool const sun = world.lights.front().kind == scene::LightKind::Directional;
     EXPECT_EQ(plan.executes(Stage::Visibility), shadows && sun);
     EXPECT_EQ(plan.trace_local_shadows, shadows && (!sun || world.lights.size() > 1));
     EXPECT_FALSE(plan.executes(Stage::Shadow) || plan.executes(Stage::LocalShadows));
-    if (!shadows) {
+    if (!shadows || mode == ReliefMode::Connected) {
         EXPECT_FALSE(plan.executes(Stage::LocalShadowMask));
+        EXPECT_EQ(includes(plan.pass(Stage::Lighting).reads, FrameProduct::RayScene), shadows);
     }
-    return {viewer.capture_linear(Output::DirectSpecular), viewer.capture_surface_ids()};
+    return {viewer.capture_linear(output), viewer.capture_surface_ids()};
 }
 
 // Orthographic view along -Z. The recessed chart has no material variation.
@@ -675,8 +679,9 @@ TEST(RendererReliefGpu, RecessedLightConnection) {
         for (unsigned index = 0; index <= relief_modes.size(); ++index) {
             bool const  displaced = index == relief_modes.size();
             auto const  mode = displaced ? ReliefMode::Current : relief_modes[index];
-            float const z = displaced ? .6F : 0.F;
-            test::set_translation(wall, {0, 0, z});
+            bool const  recessed = displaced || mode == ReliefMode::Connected;
+            float const z = recessed ? .6F : 0.F;
+            test::set_translation(wall, {0, 0, displaced ? z : 0.F});
             wall.material.bump_texture = displaced ? assets::TextureBinding{} : black;
             wall.material.bump_scale = displaced ? 0.F : .6F;
             test::set_translation(shutter, {5, 0, -2});
@@ -720,10 +725,10 @@ TEST(RendererReliefGpu, RecessedLightConnection) {
                 }
                 EXPECT_LE(left, 2u);
                 EXPECT_LE(right, 2u);
-                if (!displaced && stop.x < 2) {
+                if (!recessed && stop.x < 2) {
                     EXPECT_GT(wrong, 100u);
                 }
-                if (!displaced && spot) {
+                if (!recessed && spot) {
                     EXPECT_GT(clear_misses, 100u);
                 }
                 std::cout << std::format(
@@ -733,6 +738,146 @@ TEST(RendererReliefGpu, RecessedLightConnection) {
             }
         }
     }
+}
+
+// Follow the centre ray across the diagonal of the two-triangle chart.
+// A jump to the exit misses the first shutter. Ignoring the source row
+// also misses a folded part of the very same mesh.
+TEST(RendererReliefGpu, ProxyCrossing) {
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned size = 129, center = size * size / 2;
+    viewer.resize(size, size);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 2;
+    world.sections = {test::section(73), test::section(74)};
+    auto& wall = world.sections[0];
+    auto& shutter = world.sections[1];
+    wall.mesh = shutter.mesh = sheet();
+    wall.authored_outward_normals = shutter.authored_outward_normals = false;
+    wall.material.double_sided = shutter.material.double_sided = true;
+    wall.material.metallic = 1;
+    wall.material.base_color = {1, 1, 1};
+    wall.material.roughness = .5F;
+    wall.material.bump_texture = linear_map({2, 2, std::vector<float>(16, 0)});
+    wall.material.bump_scale = .6F;
+    shutter.readers.camera = false;
+    test::set_scale(shutter, {.08F, .25F, 1});
+    connection_light(world, false);
+    auto const sample = [&](bool blocked) {
+        test::publish(viewer, world, true);
+        auto const current = direct_capture(viewer, world, ReliefMode::Current, false);
+        auto const depth = viewer.capture_linear(Output::Depth);
+        auto const clear = direct_capture(viewer, world, ReliefMode::Connected, false);
+        auto const lit = direct_capture(viewer, world, ReliefMode::Connected, true);
+        ASSERT_TRUE(current.ids.pixels == lit.ids.pixels);
+        ASSERT_TRUE(depth.pixels == viewer.capture_linear(Output::Depth).pixels);
+        ASSERT_EQ(lit.ids.pixels[center], 73u);
+        auto const value = clear.image.pixels[4 * center];
+        ASSERT_GT(value, .001F);
+        EXPECT_NEAR(lit.image.pixels[4 * center], blocked ? 0.F : value, .005F * value + 1e-5F);
+    };
+    for (float z : {.3F, .001F, 0.F, -.001F, -.3F}) {
+        SCOPED_TRACE(z);
+        test::set_translation(shutter, {.75F * (.6F - z), 0, z});
+        sample(true);
+    }
+    shutter.casts_shadows = false;
+    sample(false);
+    // At z=0 the extra patch shares the row and plane but its UV chart
+    // differs. At the other depths align its UVs to test the plane guard.
+    for (float z : {.3F, 0.F, -.01F}) {
+        SCOPED_TRACE(z);
+        auto       folded = std::make_shared<assets::MeshAsset>(*sheet());
+        auto const patch = sheet();
+        for (auto v : patch->vertices) {
+            v.position.x = .75F * (.6F - z) + .08F * v.position.x;
+            v.position.z = z;
+            if (z != 0.F)
+                v.uv.x = .725F;
+            folded->vertices.push_back(v);
+        }
+        for (auto i : patch->indices)
+            folded->indices.push_back(i + 4);
+        folded->min.z = std::min(z, 0.F);
+        folded->max.z = std::max(z, 0.F);
+        wall.mesh = folded;
+        sample(true);
+    }
+
+    // The light lies inside the recess. The ray advances 0.15 m in X
+    // before reaching it and 0.30 m if incorrectly extended to the plane.
+    wall.mesh = sheet();
+    connection_light(world, true);
+    world.lights.front().position = {.15F, 0, .3F};
+    world.lights.front().properties.range = .4F;
+    shutter.casts_shadows = true;
+    test::set_translation(shutter, {.075F, 0, .45F});
+    sample(true);
+    test::set_translation(shutter, {.225F, 0, .15F});
+    sample(false);
+    for (float ridge : {.22F, .08F}) {
+        core::LinearImage height_field{257, 2, {}};
+        for (unsigned i = 0; i < 514; ++i) {
+            float const h = std::abs((float(i % 257) - 128) / 128 - ridge) < .025F ? 1.F : 0.F;
+            height_field.pixels.append_range(std::array{h, h, h, 1.F});
+        }
+        wall.material.bump_texture = linear_map(height_field);
+        sample(ridge < .15F);
+    }
+
+    // A hard map stores the nearest surface from the sun. Observe the
+    // recessed mesh with the shutter alone, then behind a retained plane.
+    connection_light(world, false);
+    wall.material.bump_texture = {};
+    wall.material.bump_scale = 0;
+    test::set_translation(wall, {0, 0, .6F});
+    test::set_translation(shutter, {.225F, 0, .3F});
+    auto& proxy = world.sections.emplace_back(test::section(75));
+    proxy.mesh = sheet();
+    proxy.readers.camera = false;
+    proxy.material.double_sided = true;
+    proxy.authored_outward_normals = false;
+    FrameOptions frame{.technique = Technique::Hard, .ambient_occlusion = false};
+    frame.normal_comparison.relief = ReliefMode::Connected;
+    // Receiver depth diagnostics require Lighting. Isolate direct specular
+    // through the contribution settings on both draws.
+    select_frame_output(frame, Output::Lighting);
+    frame.direct_diffuse = frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    std::array<float, 4> levels{}, depths{};
+    for (unsigned bits = 0; bits < 4; ++bits) {
+        proxy.casts_shadows = (bits & 2) != 0;
+        world.sections[1].casts_shadows = (bits & 1) != 0;
+        test::publish(viewer, world, true);
+        viewer.draw(world.camera, frame);
+        auto const& plan = viewer.frame_plan();
+        ASSERT_EQ(plan.visibility.effective, FrameProvider::HardShadows);
+        ASSERT_EQ(plan.effective.normal_comparison.relief, ReliefMode::Current);
+        ASSERT_EQ(viewer.capture_surface_ids().pixels[center], 73u);
+        levels[bits] = viewer.capture_linear(Output::Lighting).pixels[4 * center];
+        auto probe = frame;
+        probe.normal_comparison = {};
+        probe.shadow_receiver = ShadowReceiverRequest{size / 2, size / 2, 0};
+        viewer.draw(world.camera, probe);
+        EXPECT_FLOAT_EQ(viewer.capture_linear(Output::Lighting).pixels[4 * center], levels[bits]);
+        auto const witness = viewer.shadow_receiver(*probe.shadow_receiver);
+        ASSERT_TRUE(witness && witness->receiver);
+        ASSERT_EQ(witness->source, ReceiverSource::Map);
+        ASSERT_EQ(witness->sample.comparison.w, 1.F);
+        depths[bits] = witness->sample.comparison.z;
+    }
+    std::cout << std::format("Hard depth clear={} shutter={} proxy={} both={}\n", depths[0], depths[1], depths[2], depths[3]);
+    EXPECT_LT(depths[2], depths[1]);
+    EXPECT_FLOAT_EQ(depths[2], depths[3]);
+    std::cout << std::format("Hard receiver clear={} shutter={} proxy={} both={}\n", levels[0], levels[1], levels[2], levels[3]);
+    EXPECT_GT(levels[0], .001F);
+    for (unsigned i = 1; i < 4; ++i)
+        EXPECT_NEAR(levels[i], 0., 1e-5);
 }
 
 // Hold the camera population fixed. First allow only the receiver to
@@ -960,11 +1105,12 @@ Vector highlight(LightRay ray, Vector view, Vector normal, Vector geometric, sce
 // Hold the view ray and geometric side fixed across all six position
 // and shading combinations. Exchange the geometric side last.
 void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapshot const& world,
-            std::array<ConnectionImages, 2> const& views, bool outside, unsigned pose) {
+            std::array<ConnectionImages, 3> const& views, bool outside, unsigned pose) {
     auto const&           material = world.sections.front().material;
     Vector const          face{0, 0, -1};
     std::array<double, 7> errors{};
-    double                signal = 0, baseline = 0, check = 0;
+    double                signal = 0, baseline = 0, check = 0, connected = 0;
+    unsigned              tested = 0, missed = 0, displaced_miss = 0, original_miss = 0;
     unsigned              supported = 0, mesh_miss = 0, plane_miss = 0, wrong = 0, inferred_miss = 0, proxy = 0, otherwise_clear = 0;
     for (auto const& s : samples) {
         auto const p = s.pixel;
@@ -994,6 +1140,17 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
                 };
                 mesh_miss += mesh != dark(views[0]);
                 plane_miss += plane != dark(views[1]);
+                if (views[2].receiver.image.pixels[4 * p] > 1e-5F) {
+                    ++tested;
+                    bool const blocked = dark(views[2]);
+                    missed += estimated != blocked;
+                    original_miss += dark(views[1]) != dark(views[0]);
+                    displaced_miss += blocked != dark(views[0]);
+                    if ((blocked != estimated || blocked != dark(views[0])) && missed + displaced_miss <= 8) {
+                        std::cout << std::format("Connection pixel={} plane={} inferred={} mesh={} connected={}\n", p, plane, estimated,
+                                                 mesh, blocked);
+                    }
+                }
                 wrong += plane != mesh;
                 inferred_miss += estimated != mesh;
                 otherwise_clear += !estimated;
@@ -1006,6 +1163,7 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
             signal += actual[c];
             baseline += mapped[c];
             check += std::abs(values[0][c] - mapped[c]);
+            connected += std::abs(values[1][c] - views[2].clear.image.pixels[4 * p + c]);
             for (unsigned k = 0; k < values.size(); ++k) {
                 errors[k] += std::abs(values[k][c] - actual[c]);
             }
@@ -1017,12 +1175,18 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
         require(std::isfinite(err), "Invalid crossed response");
     }
     auto const light = world.lights.size() == 1 ? world.lights.front().entity : 0u;
+    std::cout << std::format("Connected replay outside={} pose={} light={} error={} tested={} missed={} original={} displaced={}\n",
+                             outside, pose, light, connected / signal, tested, missed, original_miss, displaced_miss);
+    EXPECT_LE(connected / signal, .005);
     EXPECT_LE(check / baseline, .005);
     EXPECT_LE(errors.back(), .005);
     if (world.lights.size() == 1) {
         EXPECT_GT(supported, 0u);
         EXPECT_LE(mesh_miss, .005 * supported);
         EXPECT_LE(plane_miss, .005 * supported);
+        EXPECT_GT(tested, .95 * supported);
+        EXPECT_LE(missed, .005 * tested);
+        EXPECT_LE(displaced_miss, .005 * tested);
     } else {
         EXPECT_LE(errors[1], .05) << "Inferred position with the mapped shading normal";
     }
@@ -1044,8 +1208,8 @@ void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& pla
     auto       mapped = plane;
     // Sum each emitter at each shadow setting before taking absolute
     // differences. A fully occluded light can have zero reference signal.
-    std::array<std::vector<double>, 2> sums;
-    std::array<SurfaceIdImage, 2>      ids;
+    std::array<std::vector<double>, 3> sums;
+    std::array<SurfaceIdImage, 3>      ids;
     for (std::size_t i = 0; i <= plane.lights.size(); ++i) {
         bool const combined = i == plane.lights.size();
         auto const light = combined ? 0u : plane.lights[i].entity;
@@ -1057,9 +1221,11 @@ void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& pla
         }
         reference.lights = mapped.lights;
         std::array const views{light_connections(viewer, reference, ReliefMode::Current),
-                               light_connections(viewer, mapped, ReliefMode::Shadowed)};
+                               light_connections(viewer, mapped, ReliefMode::Shadowed),
+                               light_connections(viewer, mapped, ReliefMode::Connected)};
+        ASSERT_TRUE(views[1].all.ids.pixels == views[2].all.ids.pixels);
         replay(samples, mapped, views, outside, pose);
-        for (unsigned v = 0; v < 2; ++v) {
+        for (unsigned v = 0; v < views.size(); ++v) {
             auto const& view = views[v];
             if (i == 0) {
                 ids[v] = view.all.ids;
@@ -1084,6 +1250,35 @@ void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& pla
                             sum += value;
                         }
                     }
+                }
+            }
+        }
+        if (combined) {
+            for (auto output : {Output::DirectSpecular, Output::Lighting}) {
+                for (bool shadows : {false, true}) {
+                    auto capture = [&](auto const& world, ReliefMode mode) {
+                        test::publish(viewer, world, true);
+                        return direct_capture(viewer, world, mode, shadows, output);
+                    };
+                    auto const& a =
+                        output == Output::Lighting ? capture(reference, ReliefMode::Current) : (shadows ? views[0].all : views[0].clear);
+                    auto const& b =
+                        output == Output::Lighting ? capture(mapped, ReliefMode::Connected) : (shadows ? views[2].all : views[2].clear);
+                    ASSERT_TRUE(a.ids.pixels == ids[0].pixels && b.ids.pixels == ids[1].pixels);
+                    double sum = 0, error = 0;
+                    for (std::size_t p = 0; p < a.ids.pixels.size(); ++p) {
+                        if (a.ids.pixels[p] != panel.id || b.ids.pixels[p] != panel.id)
+                            continue;
+                        for (unsigned c = 0; c < 3; ++c) {
+                            auto const k = 4 * p + c;
+                            sum += std::abs(a.image.pixels[k]);
+                            error += std::abs(double(a.image.pixels[k]) - b.image.pixels[k]);
+                        }
+                    }
+                    ASSERT_GT(sum, 0.);
+                    ASSERT_TRUE(std::isfinite(error));
+                    std::cout << std::format("Connected combined outside={} pose={} lighting={} shadows={} relative={} pass={}\n", outside,
+                                             pose, output == Output::Lighting, shadows, error / sum, error <= .05 * sum);
                 }
             }
         }

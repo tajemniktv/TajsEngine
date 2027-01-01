@@ -309,6 +309,10 @@ struct FramePlan {
                (requested.depth_prediction != DepthPrediction::Off && requested.gpu_frustum_culling && !integrates_paths());
     }
     [[nodiscard]] unsigned guide_mask() const;
+    [[nodiscard]] bool connected_sun_shadows() const {
+        return effective.normal_comparison.relief == ReliefMode::Connected && traces_shadows(effective.technique) &&
+               availability.has_shadow_casting_sun && analytic_lighting_enabled();
+    }
     [[nodiscard]] bool inline_local_shadows() const { return trace_local_shadows && !executes(Stage::LocalShadowMask); }
     [[nodiscard]] bool can_project_receivers() const {
         return effective.visibility_buffer() && availability.has_receiver_sources && availability.ray_scene == RaySceneStatus::Populated;

@@ -14,7 +14,8 @@ inline constexpr std::array hemisphere_labels{L"Geometric fallback", L"Limit BC5
                                               L"View-independent"};
 static_assert(hemisphere_labels.size() == renderer::hemisphere_names.size());
 
-inline constexpr std::array relief_labels{L"Current bump", L"Limited parallax", L"Metric relief", L"Metric relief + sun shadow"};
+inline constexpr std::array relief_labels{L"Current bump", L"Limited parallax", L"Metric relief", L"Metric relief + sun shadow",
+                                          L"Connected relief"};
 static_assert(relief_labels.size() == renderer::relief_names.size());
 
 enum class Group { Scene, Lighting, Geometry, Materials };

@@ -1331,8 +1331,9 @@ TEST(EditorInputDesktop, GeometryViewShortcuts) {
             EXPECT_EQ(event.index, static_cast<int>(output));
             EXPECT_EQ(event.normal_comparison, expected);
         };
-        for (auto relief :
-             {renderer::ReliefMode::Current, renderer::ReliefMode::Limited, renderer::ReliefMode::Metric, renderer::ReliefMode::Shadowed}) {
+        frame.technique = renderer::Technique::RayTraced;
+        for (auto relief : {renderer::ReliefMode::Current, renderer::ReliefMode::Limited, renderer::ReliefMode::Metric,
+                            renderer::ReliefMode::Shadowed, renderer::ReliefMode::Connected}) {
             choose(std::string(".relief.") + renderer::relief_names[static_cast<unsigned>(relief)],
                    {renderer::NormalFilter::Shaded, renderer::HemisphereCorrection::LimitXY, relief});
         }

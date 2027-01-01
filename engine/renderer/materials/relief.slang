@@ -61,12 +61,51 @@ float crossing(uint binding, float2 uv, float scale, float2 delta, bool limited)
     return 1.0;
 }
 
+public struct ReliefConnection
+{
+    public uint binding;
+    public float scale;
+    public float start;
+    public float2 uv_correction;
+    public float3 point;
+    public float determinant;
+    public SurfaceDerivatives chart;
+};
+
+// The finite light may lie inside the recess. End the height query at
+// that light even if the ray never crosses the original triangle plane.
+bool masked(uint binding, float2 hit, float scale, float start, float span, float2 to_light)
+{
+    [loop] for (uint j = 1u; j < 32u; ++j)
+    {
+        const float rise = span * (1.0 - layer_depth(32u - j));
+        if (relief_depth(binding, hit + rise * to_light, scale) + 1.0 / 1024.0 < start - rise)
+            return true;
+    }
+    return false;
+}
+
+public bool relief_occluded(ReliefConnection relief, float4 uv, float3 n, float3 light,
+        float distance, out float2 exit_uv)
+{
+    const float nl = dot(n, light);
+    const float4 toward = chart_travel(relief.chart, light, n, relief.determinant) * (abs(relief.scale) / nl);
+    const uint binding = relief.binding;
+    const float2 receiver = texture_uv(binding, uv) + relief.uv_correction;
+    exit_uv = receiver + relief.start * texture_uv(binding, toward);
+    const float2 delta = texture_uv_gradient(binding, texture_uv(binding, toward));
+    const float span = min(relief.start, distance * nl / abs(relief.scale));
+    return masked(binding, transform_texture_uv(binding, receiver), relief.scale, relief.start, span, delta);
+}
+
 // Only the visibility-buffer comparison shaders call this. Leave the hit,
 // coverage and the original footprint derivatives alone. A guide needs
 // the eye crossing, never a second visibility query.
-public float apply_relief(inout Surface input, SurfaceDerivatives d, float3 n, bool test_light)
+public float apply_relief(inout Surface input, SurfaceDerivatives d, float3 n, bool test_sun,
+        out ReliefConnection relief)
 {
-    const uint mode = (indirect_work.w >> 6u) & 3u;
+    relief = {};
+    const uint mode = (indirect_work.w >> 6u) & 7u;
     if (mode == 0u)
         return 1.0;
     const GpuAdvancedMaterial m = advanced_materials[input.source_row];
@@ -91,9 +130,22 @@ public float apply_relief(inout Surface input, SurfaceDerivatives d, float3 n, b
     const float depth = crossing(binding, uv, scale, delta, limited);
     input.uv += depth * travel;
 
+    if (mode == 4u && depth > 0.0)
+    {
+        relief.binding = binding;
+        relief.scale = scale;
+        relief.start = relief_depth(binding, uv + depth * delta, scale);
+        // The last bisection midpoint can still be above the sampled floor.
+        // Project both the ray and its UV from the same metric depth.
+        relief.uv_correction = texture_uv(binding, (relief.start - depth) * travel);
+        relief.point = input.world - view * (abs(scale) * relief.start / nv);
+        relief.determinant = det;
+        relief.chart = d;
+        return 1.0;
+    }
     const float3 light = direction_to_light.xyz;
     const float nl = dot(n, light);
-    if (mode != 3u || !test_light || nl <= 1e-5 || depth <= 0.0)
+    if (mode != 3u || !test_sun || nl <= 1e-5 || depth <= 0.0)
         return 1.0;
     const float4 toward = chart_travel(d, light, n, det) * (abs(scale) / nl);
     const float2 to_light = texture_uv_gradient(binding, texture_uv(binding, toward));
@@ -101,11 +153,5 @@ public float apply_relief(inout Surface input, SurfaceDerivatives d, float3 n, b
     // Start at the sampled surface to avoid treating search error as
     // occlusion. Use a fixed contact bias in normalized depth.
     const float start = relief_depth(binding, hit, scale);
-    [loop] for (uint j = 1u; j < 32u; ++j)
-    {
-        const float rise = start * (1.0 - layer_depth(32u - j));
-        if (relief_depth(binding, hit + rise * to_light, scale) + 1.0 / 1024.0 < start - rise)
-            return 0.0;
-    }
-    return 1.0;
+    return masked(binding, hit, scale, start, start, to_light) ? 0.0 : 1.0;
 }

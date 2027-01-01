@@ -130,9 +130,17 @@ The shadow rays matched the supplied points, but the planar and displaced
 receivers saw different blockers. In the [independent replay](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271271315),
 changing the position alone brought all twelve unshadowed views below
 5% error. The inferred point still missed a displaced hit by 24.6 mm,
-and the original plane could block the connection. Compare how a ray
-leaves local relief and reaches external casters against explicit geometry
-before extending the approximation. Glossy interreflection remains unverified.
+and the original plane could block the connection.
+
+[Connected relief](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271660552)
+kept real blockers on both sides of the plane and met the 5% screen in
+all 36 original views. The oblique opening still needed a separate check
+to catch a mismatch between the ray origin and the projected UV. Two
+external visibility decisions differed from independent segment math.
+Keep this comparison opt-in for raster lighting with software shadows
+or shadows off. A hard map lost the blocker behind the plane. Decide
+where displaced geometry is needed before extending the approximation
+across charts or to other readers. Glossy interreflection remains unverified.
 Software primary rays still miss the ideal radiance target on tilted
 surfaces after guide quantization. Layered materials and other input
 producers remain open.

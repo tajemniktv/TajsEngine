@@ -1003,7 +1003,7 @@ FramePipelines::Pipeline& FramePipelines::lighting_pipeline(FramePlan const& pla
         return receiver_visibility_lighting_[mask];
     }
     auto& family = projected ? kernels.projected : kernels.lighting;
-    return family.select(plan.inline_local_shadows())[mask];
+    return family.select(plan.inline_local_shadows() || plan.connected_sun_shadows())[mask];
 }
 
 FramePipelines::Pipeline& FramePipelines::primary_lighting_pipeline(FramePlan const& plan, unsigned mask) {
