@@ -58,123 +58,92 @@ passed the isolated primary modes check and all 294 selected regressions.
 The earlier texture allocation failure did not recur. Its cause remains
 open in the [resource-pressure investigation](https://github.com/tajemniktv/TajsEngine/issues/315).
 
+## M1 review — Trustworthy foundations
+
+The [integrated review](https://github.com/tajemniktv/TajsEngine/issues/321#issuecomment-8273454557)
+established when the editor can select and place on the surface a camera
+sees. The checks followed the imported
+[panel](../tests/fixtures/rendering/Sources/Textured.gltf) through reopen,
+product recovery, changes of detail and displacement. Keep source identity,
+geometric intersection, material coverage and the contribution behind a
+boundary distinct.
+
+### From source to surface
+
+- [M1.1](https://github.com/tajemniktv/TajsEngine/issues/314#issuecomment-8258960890)
+  preserved the material side under reflection even when projected
+  winding reversed. The odd-width panel recovered its filtered values
+  after eviction and camera repacking.
+- [M1.2](https://github.com/tajemniktv/TajsEngine/issues/316#issuecomment-8259957607)
+  verified the posed chart under shear, nonuniform scale and reflection.
+  Compare hits in World metres. Preserve the mirrored tangent frame
+  and continue through cutouts.
+- [M1.3](https://github.com/tajemniktv/TajsEngine/issues/317#issuecomment-8260501924)
+  separated positive-Z reconstruction, block encoding and filtering.
+  Incompatible compressed extents can pin finer levels. The catalog
+  estimate alone cannot justify changing the allocator.
+- [M1.3b](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8263996758)
+  showed that averaging directions can erase highlights. On Facade019A
+  some source XY pairs already reconstruct a tangent. [Changing the
+  frame](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8264701167)
+  reduced some errors and increased others in motion.
+- [M1.3c](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8266679179)
+  keeps signed XYZ as a control. BC7 reduced the worst base-level error
+  on Facade019A but lost a nearly flat [Hidden Alley normal](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8265142012).
+  The opt-in 5° limit checks sampled directions and Z signs. It cannot
+  bound highlight error or resolve author intent.
+
+### Material and geometry limits
+
+[M1.4](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8272818614)
+verified the tested roughness producers against GGX after quantization
+and checked combined coat, sheen and diffuse sampling at normal incidence.
+Account for software guide precision on tilted surfaces. Keep the
+[exchanged-direction](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8266861535)
+and [view-independent](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267170411)
+controls. Current and Tilt can lose reciprocity. View-independent can
+go dark both ways. All three exceeded unit outgoing power on the
+[tilted control](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267386642).
+[Facet areas](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8268688068)
+and [averaged visibility](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8269033901)
+cannot identify where light, view and roughness coincide. General layered energy
+conservation and glossy interreflection remain open.
+
+The [height experiment](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8270901838)
+missed the 5% error target in 13 of 36 views. The [light connection](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271060388)
+and [receiver replay](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271271315)
+isolated the receiver position. [Connected relief](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271660552)
+met that target in all 36 original views. Keep it opt-in for continuous
+raster charts with software shadows or shadows off. A hard map lost a
+blocker and a mirrored chart falsely shadowed a lit recess. Keep the
+current [contact bias](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8272638920).
+Motion at those boundaries remains unqualified.
+
+### Reader agreement and handoff
+
+[M1.5](https://github.com/tajemniktv/TajsEngine/issues/321#issuecomment-8273454557)
+corrected editor picks on displaced static meshes. Use actual geometry for changed hits,
+silhouettes, mirrored chart crossings and shadows on other surfaces.
+The synchronous picker and renderer share the displacement decision,
+even when hidden casters consume the view budget.
+The current World still owns the placement and material slot. Source
+alpha can differ from a capped or compressed view. Picking a previous
+displayed frame, arbitrary detail cuts and collision remain separate.
+
+[M1.6](https://github.com/tajemniktv/TajsEngine/issues/321#issuecomment-8273454557)
+retains the independent references and the named
+comparison modes. Use matched frames, footprints and effective providers
+for the next lighting comparison. Keep [resource pressure](https://github.com/tajemniktv/TajsEngine/issues/315)
+open independently. The review selects no new rendering defaults.
+
 ## Now
 
-### M1 — Trustworthy foundations
-
-**Which surface representations can their readers trust, and within what limits?**
-[M1.1 — Imported reference surface](https://github.com/tajemniktv/TajsEngine/issues/314#issuecomment-8258960890)
-established a baseline for [Textured.gltf](../tests/fixtures/rendering/Sources/Textured.gltf)
-and its controlled variants. The tested placements retained their source
-identity and material side under reflection even though projected winding
-reversed. The odd-width texture recovered its filtered values after eviction
-and camera repacking. Those results cover the measured inputs and readers.
-
-[M1.2 — Geometry and coordinates](https://github.com/tajemniktv/TajsEngine/issues/316#issuecomment-8259957607)
-followed the reopened, posed chart through shear, nonuniform scale and
-reflection. Raster visibility and software rays retained the expected
-tangent frame across the mirrored seam. The cutout separated geometric
-intersection from visibility. Finite queries and picking distinguished
-the closest placement in World metres from the closest local hit.
-
-[M1.3 — Texture representation](https://github.com/tajemniktv/TajsEngine/issues/317#issuecomment-8260501924)
-separated loss from reconstructing positive Z, block coding and filtering.
-A nonnegative Z alone did not establish that XY preserved direction. The
-compressed residency comparison found that an incompatible intermediate
-extent can also pin finer levels. The catalog estimate leaves the benefit
-of changing allocation policy unverified.
-
-[M1.3b — Normal representation and filtering](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8263996758)
-showed how averaging normals can lose a highlight. On Facade019A some
-original XY pairs already reconstruct a tangent. The [hemisphere comparison](https://github.com/tajemniktv/TajsEngine/issues/318#issuecomment-8264701167)
-traced an abrupt highlight to geometric replacement. Tilting rejected
-normals reduced some errors but increased others under motion.
-
-[M1.3c — Normal representation and automatic product selection](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8266679179)
-compared signed XYZ and positive-Z XY under matched filtering. BC7 reduced
-the worst base-level direction error on Facade019A but lost a nearly flat
-[Hidden Alley normal](https://github.com/tajemniktv/TajsEngine/issues/319#issuecomment-8265142012).
-The opt-in 5° comparison rejects Z sign changes. Its sampled angle limit
-cannot bound highlight error. Keep signed XYZ as a control and check the
-actual sampled direction before attributing a difference to scattering.
-
-**[M1.4 — Material evaluation and scattering](https://github.com/tajemniktv/TajsEngine/issues/320)**
-asks whether parameter interpretation and scattering match the declared
-mathematical and physical models. In the [mapped horizon comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8266861535),
-a fixed frame preserved reciprocity. When Current or Tilt selected the
-frame again after exchanging view and light, reflection could vanish in
-one direction. The [view-independent comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267170411)
-restored symmetric reflection in the tested cases. Sampling matched
-integration for a white GGX metal, but a visible facet could go dark
-and the tangent fallback still caused a jump.
-
-The [explicit groove comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8267386642)
-found excess outgoing power at grazing incidence in all three mapped
-modes, even when the fixed-view white environment response stayed below
-one. A [GPU probe with measured facets](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8268688068)
-matched single-reflection power and sampling for the groove. Moving a
-flat strip from valley to crest changed explicit visibility while leaving
-the normals and areas unchanged. The probe could not distinguish them.
-
-The [relief comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8269033901)
-found that the same visible and lit fractions can cover different points.
-Which roughness those points carry and where they project also changed
-the result. The [raster height experiment](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8270901838)
-needed a light query at the camera crossing to recover the tested
-openings within two columns per boundary. It still missed the 5% error
-screen in 13 of 36 benchmark comparisons. Keep it opt-in.
-
-The [light connection comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271060388)
-found an error under a spot light even with shadows off on a flat recess.
-The shadow rays matched the supplied points, but the planar and displaced
-receivers saw different blockers. In the [independent replay](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271271315),
-changing the position alone brought all twelve unshadowed views below
-5% error. The inferred point still missed a displaced hit by 24.6 mm,
-and the original plane could block the connection.
-
-[Connected relief](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271660552)
-kept real blockers on both sides of the plane and met the 5% screen in
-all 36 original views. The oblique opening still needed a separate check
-to catch a mismatch between the ray origin and the projected UV. Two
-external visibility decisions differed from ideal segment math. The
-[contact checks](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8272638920)
-localized them to the ray start exclusion and a triangle edge. Keep
-the existing bias. Motion near those contacts remains unqualified.
-
-Use Connected relief only as an opt-in raster comparison on continuous
-charts with software shadows or shadows off. A hard map lost the blocker
-behind the plane. A mirrored chart falsely shadowed a lit recess. Use
-actual displacement when hits, silhouettes, chart crossings or shadows
-on other surfaces depend on the height. The aligned subdivided panels
-matched the analytic triangles in these checks.
-
-The tested roughness producers reached the predicted GGX peak after
-accounting for quantization. A combined coat, sheen and diffuse base
-matched independent sampling and integration at normal incidence.
-M1.5 can use these inputs with their declared frames, footprints and
-precision. Keep the mapped energy and reciprocity failures visible.
-Software primary rays still miss the ideal radiance target on tilted
-surfaces after guide quantization. General layered energy conservation
-and glossy interreflection remain unverified.
-
-Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
-geometry and shading. Review the first unexplained difference with the
-responsible owner before changing a representation or selecting a default.
-
-| Provisional investigation | Decision |
-| --- | --- |
-| M1.5 Consumer agreement | Which surfaces can raster visibility, rays, shadows and picking consume together? |
-| M1.6 Integrated review | Which representations can be trusted, simplified, replaced or removed, and what remains unsupported? |
-
-**Finish M1** after the integrated review establishes the supported
-scope across these areas. Each supported step needs a tolerance or exact
-invariant. Known bad inputs must fail at the expected step and clearing
-derived data must leave the asset recoverable. When replacing a path,
-move its callers and retire it. M1.1 alone cannot advance M2.
-
-## Next
-
 ### M2 — Coherent rendering
+
+Start with the reopened masked panel and a measured opaque backing.
+Verify the winning placement, depth, sampled inputs and shadow segment
+before comparing scene-linear contributions. Include a hole and a
+covered sample so a wrong receiver cannot pass on color alone.
 
 On a verified M1 surface, hold primary visibility fixed while changing
 lighting, then reverse the comparison. Exercise [contribution switches](DESIGN.md#light-transport),
