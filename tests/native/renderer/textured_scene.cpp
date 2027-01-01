@@ -12,6 +12,7 @@
 #include "tests/support/render_fixture.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/tm1_specular.h"
+#include "tests/support/block_palette.h"
 #include "engine/renderer/diagnostics/completed_frame.h"
 #include "tests/support/required_allocation_fault.h"
 #include <numbers>
@@ -527,22 +528,31 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
         SCOPED_TRACE(provider.label);
         provider.apply(frame);
         for (unsigned x : {204U, 255U}) {
-            for (auto codec : {None, BC5}) {
+            for (auto codec : {None, BC5, BC7}) {
                 std::array<float, 2> radiance{};
                 for (unsigned z : {127U, 128U}) {
-                    SCOPED_TRACE(std::format("x={} z={} BC5={}", x, z, codec == BC5));
+                    SCOPED_TRACE(std::format("x={} z={} codec={}", x, z, int(codec)));
                     std::vector<std::uint8_t> bytes(16 * 16 * 4, 255);
                     for (unsigned i = 0; i < bytes.size(); i += 4) {
                         bytes[i] = static_cast<std::uint8_t>(x);
                         bytes[i + 1] = 128;
                         bytes[i + 2] = static_cast<std::uint8_t>(z);
                     }
-                    material.normal_texture.image = std::make_shared<assets::ImageAsset const>(
-                        assets::ImageAsset{platform::encode_texture_png({16, 16, std::move(bytes)})});
+                    core::RgbaImage const source{16, 16, std::move(bytes)};
+                    auto const            product =
+                        assets::build_texture_product(source, {assets::TextureColorSpace::Linear, codec}, {.enabled = false});
+                    auto const component = [&](unsigned channel) {
+                        auto const code = codec == BC7   ? test::mode6_channel(product, 0, 0, 0, channel)
+                                          : codec == BC5 ? test::block_channel(product, 0, 0, 0, channel)
+                                                         : source.pixels[channel] / 255.;
+                        return 2 * code - 1;
+                    };
+                    material.normal_texture.image =
+                        std::make_shared<assets::ImageAsset const>(assets::ImageAsset{platform::encode_texture_png(source)});
                     material.normal_texture.compression = codec;
                     test::publish(viewer, world, frame.software_primary());
-                    double const     nx = (2. * x - 255) / 255, ny = 1. / 255;
-                    double const     nz = codec == BC5 ? std::sqrt(std::max(0., 1 - nx * nx - ny * ny)) : (2. * z - 255) / 255;
+                    double const     nx = component(0), ny = component(1);
+                    double const     nz = codec == BC5 ? std::sqrt(std::max(0., 1 - nx * nx - ny * ny)) : component(2);
                     double const     len = std::hypot(nx, ny, nz);
                     bool const       fallback = nz <= 0;
                     std::array const expected = fallback ? std::array{0., 0., -1.} : std::array{nx / len, -ny / len, -nz / len};
@@ -563,11 +573,11 @@ TEST(RendererTexturedSceneGpu, NormalHemisphereSpecularBoundary) {
                         }
                     }
                 }
-                std::cout << std::format("TM1 {} x={} BC5={} specular Z127={} Z128={}\n", provider.label, x, codec == BC5, radiance[0],
+                std::cout << std::format("TM1 {} x={} codec={} specular Z127={} Z128={}\n", provider.label, x, int(codec), radiance[0],
                                          radiance[1]);
                 if (codec == BC5)
                     EXPECT_EQ(radiance[0], radiance[1]);
-                else
+                else if (codec == None)
                     EXPECT_LT(radiance[1], radiance[0] * .1F);
             }
         }

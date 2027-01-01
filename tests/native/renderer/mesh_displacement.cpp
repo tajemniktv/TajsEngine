@@ -5,6 +5,7 @@
 #include "engine/renderer/geometry/mesh_displacement.h"
 #include "engine/renderer/geometry/geometry_contract.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -67,13 +68,45 @@ TEST(RendererMeshDisplacement, HeightInWorldMetres) {
     auto next = world;
     cache.apply(next);
     require(next.sections.front().mesh == displaced.mesh, "Unchanged material and placement must reuse the publication.");
-    world.sections.front().material.bump_scale = -.5F;
-    cache.apply(world);
-    require(world.sections.front().mesh != displaced.mesh && world.sections.front().bounds.max.z >= .5F,
+    auto recessed = world;
+    recessed.sections.front().material.recessed_displacement = true;
+    auto const  changed = cache.apply(recessed);
+    auto const& inset = recessed.sections.front();
+    ASSERT_TRUE(inset.displaced);
+    EXPECT_NE(inset.mesh, displaced.mesh);
+    EXPECT_EQ(recessed.sections.back().mesh, displaced.mesh);
+    EXPECT_EQ(changed.derived_bytes, 2 * status.derived_bytes);
+    EXPECT_FALSE(inset.material.bump_texture.image);
+    EXPECT_NEAR(inset.bounds.max.z, .5F, 1e-5F);
+    for (auto const& vertex : inset.mesh->vertices) {
+        EXPECT_NEAR(4 * vertex.position.z, .5F * (1 - vertex.uv1.x), 1e-5F);
+    }
+    auto inverted = world;
+    inverted.sections.front().material.bump_scale = -.5F;
+    cache.apply(inverted);
+    require(inverted.sections.front().mesh != displaced.mesh && inverted.sections.front().bounds.max.z >= .5F &&
+                inverted.sections.back().mesh == displaced.mesh,
             "Signed height changes must invalidate only matching geometry.");
+    // Float input may extend beyond [0,1]. Clamp after filtering only
+    // for the normalized convention. Keep both signs in ordinary mode.
+    auto wide = world;
+    auto image = std::make_shared<assets::ImageAsset>();
+    image->encoded = platform::encode_pfm({.width = 2, .height = 1, .pixels = {-1, 0, 0, 1, 2, 0, 0, 1}});
+    for (auto& section : wide.sections)
+        section.material.bump_texture.image = image;
+    wide.sections.front().material.recessed_displacement = true;
+    wide.sections.front().material.bump_scale = -.5F;
+    ASSERT_EQ(cache.apply(wide).displaced_sections, 2u);
+    for (auto const& section : wide.sections) {
+        for (auto const& vertex : section.mesh->vertices) {
+            float const h = 3 * vertex.uv1.x - 1;
+            float const expected = section.material.recessed_displacement ? .5F * std::clamp(h, 0.F, 1.F) : -.5F * h;
+            EXPECT_NEAR(4 * vertex.position.z, expected, 1e-5F);
+        }
+    }
     auto const& binding = row.material.bump_texture;
-    require(!assets::build_displaced_mesh(*row.mesh, binding, 1, 3, row.transform, 1) &&
-                !assets::build_displaced_mesh(*row.mesh, binding, 1, 7, row.transform, 1U << 20U),
+    require(!assets::build_displaced_mesh(*row.mesh, binding, 1, 3, false, row.transform, 1) &&
+                !assets::build_displaced_mesh(*row.mesh, binding, 1, 7, false, row.transform, 1U << 20U),
             "Geometry generation must respect byte and subdivision caps.");
 }
 
@@ -95,6 +128,19 @@ TEST(RendererMeshDisplacementGpu, RayAndRasterAgreeWithShiftedPlane) {
     require(viewer.trace_shadow_segment({.13F, .07F, -.7F}, {.13F, .07F, -.3F}).status == Status::Blocked &&
                 viewer.trace_shadow_segment({.13F, .07F, -.2F}, {.13F, .07F, .2F}).status == Status::Clear,
             "Rays must intersect the displaced plane and miss its former location.");
+    // Same height, mesh, transform and placement. Changing only the
+    // convention puts the white texel on the original plane.
+    world.sections.front().material.recessed_displacement = true;
+    test::publish(viewer, world, true);
+    viewer.draw(world.camera, options);
+    EXPECT_NE(viewer.capture_surface_ids().pixels, generated);
+    EXPECT_EQ(viewer.trace_shadow_segment({.13F, .07F, -.7F}, {.13F, .07F, -.3F}).status, Status::Clear);
+    EXPECT_EQ(viewer.trace_shadow_segment({.13F, .07F, -.2F}, {.13F, .07F, .2F}).status, Status::Blocked);
+    world.sections.front().material.recessed_displacement = false;
+    test::publish(viewer, world, true);
+    viewer.draw(world.camera, options);
+    EXPECT_TRUE(viewer.capture_surface_ids().pixels == generated);
+    EXPECT_EQ(viewer.trace_shadow_segment({.13F, .07F, -.7F}, {.13F, .07F, -.3F}).status, Status::Blocked);
     row.material.displacement_steps = 0;
     row.material.bump_texture = {};
     test::set_translation(row, {0, 0, -.5F});

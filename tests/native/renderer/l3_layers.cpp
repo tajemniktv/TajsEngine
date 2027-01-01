@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <numbers>
+#include <span>
 
 namespace {
 constexpr double pi = std::numbers::pi;
@@ -27,8 +28,89 @@ std::array<double, 2> layer_brdfs(double v, double l, double azimuth, double lam
     return {coat, sheen};
 }
 
+// Independently integrate the sheen albedo needed by the base attenuation.
+// This is a hemispherical integral, separate from the fitted GPU table.
+double sheen_albedo(double v, std::array<double, side> const& lambda) {
+    double     sum = 0;
+    auto const lv = charlie_lambda(v);
+    for (unsigned j = 0; j < side; ++j) {
+        double const l = (j + .5) / side;
+        for (unsigned k = 0; k < side; ++k) {
+            double const vl = v * l + std::sqrt((1 - v * v) * (1 - l * l)) * std::cos((k + .5) * 2 * pi / side);
+            sum += .75 * std::sqrt(std::max(0., 1 - (v + l) * (v + l) / (2 * (1 + vl)))) / (v * (1 + lv + lambda[j]));
+        }
+    }
+    return sum / cells;
+}
+
+void check_layer_sampling(std::span<std::array<float, 4> const> samples) {
+    std::array<double, side> lambda{};
+    for (unsigned j = 0; j < side; ++j) {
+        lambda[j] = charlie_lambda((j + .5) / side);
+    }
+    double const normal_albedo = tajs::test::charlie_normal_albedo(1024);
+    auto const   projected = [&](double l) {
+        auto const   lobes = layer_brdfs(1, l, 0, charlie_lambda(l));
+        double const crossing = .98 * (1 - .5 * fresnel(l));
+        double const attenuation = 1 - .1 * std::max(normal_albedo, sheen_albedo(l, lambda));
+        return l * (.5 * lobes[0] + crossing * (.1 * lobes[1] + .02 * attenuation / pi));
+    };
+    double reference = 0;
+    for (unsigned j = 0; j < side; ++j) {
+        reference += projected((j + .5) / side) * 2 * pi / side;
+    }
+    // Diffuse, GGX and Charlie proposals respectively. The two reflected
+    // half-vector distributions lose samples below the geometric horizon.
+    std::array const mass{1., 16. / 17., std::pow(.5, 1.5)};
+    double           estimate = 0;
+    unsigned         accepted = 0;
+    for (unsigned row = 0; row < 3; ++row) {
+        unsigned                 count = 0;
+        std::array<double, side> cosine{}, energy{};
+        for (unsigned k = 0; k < side; ++k) {
+            double const u = (k + .5) / side;
+            double const slope2 = u / (16 * (1 - u));
+            cosine[k] = row == 0 ? std::sqrt(1 - u) : row == 1 ? (1 - slope2) / (1 + slope2) : 1 - 2 * std::pow(u, 2. / 3);
+            if (cosine[k] > 0) {
+                energy[k] = projected(cosine[k]);
+            }
+        }
+        for (unsigned j = 0; j < cells; ++j) {
+            auto const&    value = samples[row * cells + j];
+            unsigned const k = row == 2 ? j % side : j / side;
+            ASSERT_EQ(value[3] > 0, cosine[k] > 0);
+            if (value[3] == 0) {
+                continue;
+            }
+            ++count;
+            double const l = value[1];
+            ASSERT_NEAR(l, cosine[k], 2e-6);
+            ASSERT_GT(l, 0.);
+            ASSERT_LE(l, 1.);
+            double const nh2 = (1 + l) * .5;
+            double const coat = .0625 / (4 * pi * std::pow(1 - .9375 * nh2, 2));
+            double const sheen = 3 * std::sqrt(1 - nh2) / (8 * pi);
+            double const density = (l / pi + coat + sheen) / 3;
+            ASSERT_NEAR(value[3], density, 1e-5 + .001 * density);
+            ASSERT_GE(value[2], 0);
+            // The Charlie law and its directional albedo are fitted on
+            // GPU. Retain the independent one-percent layer error budget.
+            ASSERT_NEAR(value[2], energy[k] / density, .001 + .01 * energy[k] / density);
+            estimate += value[2] / (3. * cells);
+        }
+        EXPECT_NEAR(double(count) / cells, mass[row], .005);
+        accepted += count;
+    }
+    double const limit = .001 + .01 * reference;
+    EXPECT_NEAR(estimate, reference, limit);
+    EXPECT_GT(estimate * (3. * cells / accepted) - reference, limit);
+    std::cout << "Coat sheen base accepted=" << accepted << " trials=" << 3 * cells << " integral=" << reference << " sampled=" << estimate
+              << '\n';
+}
+
 TEST(RendererL3LayersGpu, AngularResponseAndEnergy) {
-    auto                 samples = tajs::test::l3_probe("L3Layers", 64 + 60 * cells);
+    auto samples = tajs::test::l3_probe("L3Layers", 64 + 63 * cells);
+    check_layer_sampling(std::span(samples).last(3 * cells));
     constexpr std::array views{.0001, .001, .005, .01, .05, .125, .5};
     constexpr std::array roughness{.07, .1, .15, .2, .3, .75, 1.};
     for (unsigned row = 0; row < views.size() * roughness.size(); ++row) {

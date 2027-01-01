@@ -178,6 +178,7 @@ inline constexpr auto material_properties = [] {
         MaterialPropertyMetadata{.name = "hair_beta_n", .label = L"Azimuthal roughness", .range = HairRoughness},
         MaterialPropertyMetadata{.name = "hair_alpha_degrees", .label = L"Cuticle tilt", .unit = Degrees, .range = HairCuticleTilt},
         MaterialPropertyMetadata{.name = "displacement_steps", .label = L"Displacement steps", .range = SubdivisionSteps},
+        MaterialPropertyMetadata{.name = "recessed_displacement", .label = L"Recessed displacement", .kind = Toggle, .range = NotNumeric},
     };
 }();
 static_assert(material_properties.size() == material_property_count);

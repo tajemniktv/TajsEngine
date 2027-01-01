@@ -122,7 +122,7 @@ void update_frames(MeshAsset& mesh) {
 } // namespace
 
 std::shared_ptr<MeshAsset const> build_displaced_mesh(MeshAsset const& source, TextureBinding const& height, float scale_m, unsigned steps,
-                                                      DirectX::XMFLOAT4X4 const& placement, std::size_t byte_budget) {
+                                                      bool recessed, DirectX::XMFLOAT4X4 const& placement, std::size_t byte_budget) {
     if (!height.image || !std::isfinite(scale_m) || scale_m == 0 || steps == 0 || steps > 6 || height.texcoord > 1 ||
         (source.texcoord_mask & (1U << height.texcoord)) == 0 || source.topology != MeshTopology::Triangles || source.indices.empty() ||
         source.indices.size() % 3 != 0 || source.deformation_active || !source.skin_vertices.empty() || !source.skin_influences.empty() ||
@@ -169,7 +169,11 @@ std::shared_ptr<MeshAsset const> build_displaced_mesh(MeshAsset const& source, T
         if (!(XMVectorGetX(XMVector3LengthSq(n)) > 0)) {
             return {};
         }
-        float const distance = scale_m * sample_height(map, height, height.texcoord ? vertex.uv1 : vertex.uv);
+        float const sample = sample_height(map, height, height.texcoord ? vertex.uv1 : vertex.uv);
+        // Match relief_depth's top plane and sign convention. Ordinary
+        // displacement keeps the full signed range of floating-point maps.
+        float const offset = recessed ? std::clamp(sample, 0.F, 1.F) - (scale_m > 0 ? 1.F : 0.F) : sample;
+        float const distance = scale_m * offset;
         auto const  delta = XMVector3TransformNormal(XMVector3Normalize(n) * distance, inverse);
         auto&       group = groups[{p.x, p.y, p.z}];
         XMStoreFloat3(&group.delta, XMLoadFloat3(&group.delta) + delta);

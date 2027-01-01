@@ -13,6 +13,7 @@ std::size_t MeshDisplacementCache::Hash::operator()(Key const& key) const noexce
     combine(std::hash<assets::ImageAsset const*>{}(key.height.image.get()));
     combine(std::hash<float>{}(key.scale_m));
     combine(key.steps);
+    combine(key.recessed);
     for (auto value : key.linear_transform) {
         combine(std::hash<float>{}(value));
     }
@@ -42,6 +43,7 @@ MeshDisplacementStatus MeshDisplacementCache::apply(scene::RenderWorldSnapshot& 
                         material.bump_texture,
                         material.bump_scale,
                         static_cast<unsigned>(material.displacement_steps),
+                        material.recessed_displacement,
                         {m._11, m._12, m._13, m._21, m._22, m._23, m._31, m._32, m._33}};
         auto const [entry, added] = active.try_emplace(key);
         auto& mesh = entry->second;
@@ -52,7 +54,7 @@ MeshDisplacementStatus MeshDisplacementCache::apply(scene::RenderWorldSnapshot& 
                     mesh = previous->second;
                 }
             } else {
-                mesh = assets::build_displaced_mesh(*key.source, key.height, key.scale_m, key.steps, m, remaining);
+                mesh = assets::build_displaced_mesh(*key.source, key.height, key.scale_m, key.steps, key.recessed, m, remaining);
             }
             if (mesh) {
                 status.derived_bytes += assets::mesh_geometry_bytes(*mesh);

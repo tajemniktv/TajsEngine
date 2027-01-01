@@ -175,6 +175,7 @@ struct SurfaceMaterial {
     // into four before displacing vertices on supported static meshes.
     float bump_scale = 1;
     float displacement_steps = 0;
+    bool  recessed_displacement = false;
 
     // An explicit oriented optical interface uses the ratio eta_inside /
     // eta_outside, which may be below one. Zero keeps the existing glTF IOR /

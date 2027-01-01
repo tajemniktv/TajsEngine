@@ -1,5 +1,6 @@
 #include "engine/assets/texture_product.h"
 #include "engine/platform/image.h"
+#include "engine/platform/pfm_image.h"
 #include "engine/project/native_project.h"
 #include "engine/scene/authoring.h"
 #include "tests/support/environment.h"
@@ -1049,6 +1050,52 @@ TEST(RendererMaterialExtensionsGpu, PersistedRoughnessAcrossLightingAndPathProvi
                                 Route{"Composable split", Output::Lighting, false, true},
                                 Route{"Raster-assisted Path Transport", Output::Lighting, true, false},
                                 Route{"Raw Path Reference", Output::PathReference, false, false}};
+    // Carry the Design producer controls all the way to the specular
+    // peak. Using the source constant for code 64 would miss by 1.55%.
+    MaterialAsset control;
+    control.surface = paint.surface;
+    control.surface.base_color = {};
+    control.surface.metallic = 0;
+    control.surface.roughness = .25F;
+    auto const literal = assets.create("Quarter", control);
+    control.surface.roughness = .75F;
+    auto const parent = assets.create("Parent", control);
+    auto const instance = assets.create("Instance", MaterialInstanceAsset{.parent = parent});
+    auto const expression = assets.create("Expression", control);
+    ASSERT_TRUE(assets.set_material_parameter(instance, "roughness", ".25"));
+    ASSERT_TRUE(assets.set_material_parameter(expression, "roughness",
+                                              R"({"version":1,"nodes":[{"constant":0.5},{"constant":0.5},{"scale":[0,1]}]})"));
+    auto const check_peak = [&](char const* source, SurfaceMaterial const& surface, double roughness) {
+        SCOPED_TRACE(source);
+        receiver.material = surface;
+        test::publish(view, world, true);
+        double const target = .04 / (4 * pi * std::pow(roughness, 4));
+        for (auto const& provider : test::primary_cases) {
+            auto options = frame;
+            provider.apply(options);
+            select_frame_output(options, Output::DirectSpecular);
+            view.draw(world.camera, options);
+            ASSERT_TRUE(provider.matches(view.frame_plan()));
+            auto const response = center(view.capture_linear(options.output));
+            std::cout << std::format("Producer {} {} r={} expected={} actual={}\n", source, provider.label, roughness, target, response[0]);
+            for (double value : response) {
+                EXPECT_NEAR(value, target, .005 * target + 1e-5);
+            }
+        }
+    };
+    check_peak("literal", assets.resolve_material(literal), .25);
+    check_peak("override", assets.resolve_material(instance), .25);
+    check_peak("expression", assets.resolve_material(expression), .25);
+    auto mapped = assets.resolve_material(literal);
+    mapped.roughness = 1;
+    auto& binding = mapped.metallic_roughness_texture;
+    binding.color_space = TextureColorSpace::Linear;
+    binding.compression = TextureCompression::None;
+    binding.generate_mips = false;
+    binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_pfm({1, 1, {.75F, .25F, .5F, 1.F}})});
+    check_peak("float", mapped, .25);
+    binding.image = test::texel({191, 64, 127, 255});
+    check_peak("unorm8", mapped, 64. / 255.);
     // Both assets resolve r=128/255 from gloss and m=0. At normal
     // incidence, black isolates the dielectric specular peak. The colored
     // receiver adds only Lambert times the two interface transmissions.

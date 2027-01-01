@@ -217,9 +217,12 @@ open_material = [perform("command.126"), perform("content.asset_search", "set-va
                  perform("content.asset." + material["id"])]
 model = "asset_inspector.scattering_model"
 longitudinal = "asset_inspector.material.hair_beta_m"
+recessed = "asset_inspector.material.recessed_displacement"
 execute(case, project, "author", [
     *open_material,
+    f"assert\t{recessed}\tvalue\tOff", perform(recessed),
     perform(model), perform("asset.scattering_model.hair"),
+    f"assert-missing\t{recessed}",
     f"assert-missing\t{FIELD}",
     perform("asset_inspector.material.hair_absorption", "set-value", "0.5, 1, 2"),
     f"edit-activate\t{longitudinal}\t0.21\tstatus.save",
@@ -228,12 +231,14 @@ execute(case, project, "author", [
 saved = read(material_path)
 parameters = saved["payload"]["parameters"]
 assert saved["id"] == material["id"] and parameters["hair"] is True, saved
+assert parameters["recessed_displacement"] is True, saved
 assert parameters["hair_absorption"] == [0.5, 1, 2] and math.isclose(parameters["hair_beta_m"], 0.21, abs_tol=1e-6), saved
 execute(case, project, "reopen", [
     *open_material,
     f"assert\t{longitudinal}\tvalue\t0.21",
     perform(model), perform("asset.scattering_model.surface"),
     f"assert-missing\t{longitudinal}",
+    f"assert\t{recessed}\tvalue\tOn",
     f"assert\t{FIELD}\tvalue\t0.5",
     perform(model), perform("asset.scattering_model.hair"),
     f"assert\t{longitudinal}\tvalue\t0.21",

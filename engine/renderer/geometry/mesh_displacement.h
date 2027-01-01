@@ -23,6 +23,7 @@ private:
         assets::TextureBinding                   height;
         float                                    scale_m;
         unsigned                                 steps;
+        bool                                     recessed;
         std::array<float, 9>                     linear_transform;
 
         bool operator==(Key const&) const = default;

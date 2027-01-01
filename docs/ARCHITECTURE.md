@@ -1452,7 +1452,15 @@ the entire probe cache. Full snapshot extraction remains authoritative.
 The material's **Displacement steps** defaults to zero for ordinary bump
 shading. At 1–6 steps each static triangle splits into four per step.
 The renderer samples **Height map** at the transformed UV and applies
-**Bump height** in world metres. It rebuilds bounds and shading frames
+**Bump height** in world metres. By default it multiplies the full signed
+sample by that scale. Enable **Recessed displacement** to match the
+height comparison's convention without translating the mesh. This
+clamps the filtered sample to [0,1] and puts white at the original
+surface and black one full height below it. Negative scale exchanges
+black and white. It uses the decoded source at subdivision vertices,
+so resident filtering and a coarse mesh can still disagree.
+
+The renderer rebuilds bounds and shading frames
 before selecting detail, so camera, shadow and reference rays see the same
 displacement. Coincident vertices within a section move together. Separate
 sections can still open seams. Unsupported meshes and requests exceeding
@@ -2586,8 +2594,11 @@ point, including the space below the plane. The [triangle test](../engine/render
 ignores only a crossing matching the receiver row, plane and height UV.
 Other triangles on the same placement can still block it.
 
-This comparison assumes a locally planar, continuous chart. Coincident
-surfaces with the same chart are indistinguishable. Shadows Off keeps
+This comparison assumes a locally planar, continuous chart. A mirrored
+chart across a seam can look like a blocker. Coincident surfaces with
+the same chart are indistinguishable. Use mesh displacement when the
+connection crosses charts or when the silhouette or a shadow cast on
+another surface needs to move. Shadows Off keeps
 the lighting position and skips both blocker tests. Conventional maps
 can hide another caster behind the plane, so the comparison requires
 software shadows or Shadows Off. Camera-depth light lists and local

@@ -1196,7 +1196,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     bool const hair = authored.surface.hair;
     auto const section_for = [hair](unsigned const index) -> std::optional<unsigned> {
         auto const property = static_cast<MaterialProperty>(index);
-        if (property == MaterialProperty::DisplacementSteps) {
+        if (property == MaterialProperty::DisplacementSteps || property == MaterialProperty::RecessedDisplacement) {
             return hair ? std::nullopt : std::optional{0U};
         }
         if (property >= MaterialProperty::Hair) {
@@ -2013,6 +2013,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 } else if (property_id == MaterialProperty::DisplacementSteps) {
                     coverage_hint = L"Subdivide static triangles and move them using Height map and Bump height. "
                                     L"Use 0 for bump shading or 1–6 steps. Oversized meshes keep bump shading.";
+                } else if (property_id == MaterialProperty::RecessedDisplacement) {
+                    coverage_hint = L"With subdivision, keep the top of the 0–1 height range on the mesh and recess lower values. "
+                                    L"Negative Bump height reverses the map.";
                 } else if (property_id == MaterialProperty::InterfaceIor) {
                     coverage_hint =
                         L"Inside IOR divided by outside IOR. The outward geometric normal points outside. Zero uses the standard material optics.";

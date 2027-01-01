@@ -32,7 +32,8 @@ static_assert(static_cast<unsigned>(assets::MaterialProperty::BumpScale) == 63U)
 static_assert(static_cast<unsigned>(assets::MaterialProperty::InterfaceIor) == 64U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::Hair) == 74U);
 static_assert(static_cast<unsigned>(assets::MaterialProperty::DisplacementSteps) == 79U);
-static_assert(assets::material_property_count == 80U && assets::material_texture_count == 24U);
+static_assert(static_cast<unsigned>(assets::MaterialProperty::RecessedDisplacement) == 80U);
+static_assert(assets::material_property_count == 81U && assets::material_texture_count == 24U);
 
 using tajs::test::require;
 
@@ -82,15 +83,18 @@ void verify_native(std::filesystem::path const& directory) {
                                               .transform = {.offset = {.2F, -.4F}, .scale = {2, -3}, .rotation = .7F},
                                               .sampling = {.magnification = assets::TextureFilter::Nearest}};
     database.set_material_texture(parent, "bump_texture", binding);
+    EXPECT_FALSE(database.resolve_material(parent).recessed_displacement);
+    ASSERT_TRUE(database.set_material_parameter(parent, "recessed_displacement", "true"));
     require(database.set_material_parameter(parent, "displacement_steps", "3"), "Native displacement steps must be editable.");
     require_rejected([&] { database.set_material_parameter(parent, "displacement_steps", "1.5"); }, "Reject fractional subdivisions.");
     require_rejected([&] { database.set_material_parameter(parent, "displacement_steps", "7"); }, "Reject unbounded subdivisions.");
     require(database.set_material_parameter(parent, "bump_scale_m", "-25 cm"), "Signed metre bump edits must be accepted.");
     auto const child = database.create("Bump override", assets::MaterialInstanceAsset{.parent = parent});
+    EXPECT_TRUE(database.resolve_material(child).recessed_displacement);
+    ASSERT_TRUE(database.set_material_parameter(child, "recessed_displacement", "false"));
     require(database.set_material_parameter(child, "bump_scale_m", "-25 cm"), "An equal-value bump override must be authored.");
     database.set_material_parameter(parent, "bump_scale_m", "10 mm");
-    require(database.resolve_material(child).bump_scale == -.25F,
-            "The last material mask bit must pin its scalar without colliding with the last texture binding.");
+    require(database.resolve_material(child).bump_scale == -.25F, "The scale override must remain independent of the height binding.");
     database.set_material_texture(child, "bump_texture", assets::AssetTextureBinding{});
     require(!database.resolve_material(child).bump_texture.image, "An explicit empty height binding must suppress inheritance.");
 
@@ -100,13 +104,16 @@ void verify_native(std::filesystem::path const& directory) {
     }
     auto        reopened = assets::AssetDatabase::from_records(records);
     auto const* instance = reopened.find(child)->get<assets::MaterialInstanceAsset>();
-    require(instance && instance->overridden.count() == 2U && instance->overridden.test(62U) && instance->overridden.test(63U) &&
+    require(instance && instance->overridden.count() == 3U && instance->overridden.test(62U) && instance->overridden.test(63U) &&
+                instance->overridden.test(80U) && !reopened.resolve_material(child).recessed_displacement &&
                 reopened.resolve_material(child).bump_scale == -.25F && !reopened.resolve_material(child).bump_texture.image,
-            "Native material roundtrip must retain both upper mask bits, signed scale, and a cleared height map.");
+            "Native material roundtrip must retain the convention, signed scale, and cleared height map overrides.");
+    reopened.set_material_parameter(child, "recessed_displacement", std::nullopt);
     reopened.set_material_texture(child, "bump_texture", std::nullopt);
     reopened.set_material_parameter(child, "bump_scale_m", std::nullopt);
     auto const resolved = reopened.resolve_material(child);
-    require(resolved.displacement_steps == 3, "Displacement settings must roundtrip through native material inheritance.");
+    require(resolved.displacement_steps == 3 && resolved.recessed_displacement,
+            "Displacement settings must roundtrip through native material inheritance.");
     require(resolved.bump_scale == .01F && resolved.bump_texture.image && resolved.bump_texture.texcoord == 1U &&
                 resolved.bump_texture.transform == binding.transform && resolved.bump_texture.address_u == binding.address_u &&
                 resolved.bump_texture.address_v == binding.address_v && resolved.bump_texture.sampling == binding.sampling &&
@@ -904,6 +911,168 @@ Vector rgb(platform::LinearImage const& image, std::size_t p) {
     return {v[0], v[1], v[2]};
 }
 
+// An open sheet has no side walls. For N=-Z the relief top is z=0.
+// Only ordinary positive displacement needs a base translated to z=scale.
+// Duplicate seam vertices to preserve the two opposite tangent directions.
+TEST(RendererReliefGpu, DisplacementAndChartBoundaries) {
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned columns = 1024, rows = 9, mid = columns * (rows / 2);
+    viewer.resize(columns, rows);
+    enum class Panel { Analytic, Displaced, Connected, Recessed, Inverted };
+    for (bool ramp : {false, true}) {
+        for (auto kind : {Panel::Analytic, Panel::Displaced, Panel::Connected, Panel::Recessed, Panel::Inverted}) {
+            bool const relief = kind == Panel::Connected;
+            bool const recessed = kind == Panel::Recessed || kind == Panel::Inverted;
+            bool const displaced = kind == Panel::Displaced || recessed;
+            SCOPED_TRACE(std::format("ramp={} kind={}", ramp, int(kind)));
+            auto world = test::world();
+            connection_light(world, false);
+            auto& camera = world.camera;
+            camera.projection_kind = scene::CameraProjection::Orthographic;
+            camera.orthographic_width_m = 4;
+            camera.orthographic_height_m = 4.F * rows / columns;
+            auto& wall = world.sections.emplace_back(test::section(73));
+            auto  mesh = std::make_shared<assets::MeshAsset>();
+            mesh->min = {-1, -1, 0};
+            mesh->max = {1, 1, .5F};
+            mesh->texcoord_mask = 1;
+            auto const quad = sheet();
+            for (float side : {-1.F, 1.F}) {
+                auto const start = unsigned(mesh->vertices.size());
+                for (auto v : quad->vertices) {
+                    v.position.x = (side + v.position.x) * .5F;
+                    v.uv.x = 1 - std::abs(v.position.x);
+                    v.tangent = {-side, 0, 0, side};
+                    if (kind == Panel::Analytic) {
+                        v.position.z = .25F + (ramp ? .125F : 0.F) * std::abs(v.position.x);
+                        if (ramp) {
+                            auto const n = normalized({side * .125, 0, -1});
+                            v.normal = {float(n[0]), 0, float(n[2])};
+                        }
+                    }
+                    mesh->vertices.push_back(v);
+                }
+                for (auto i : quad->indices) {
+                    mesh->indices.push_back(start + i);
+                }
+            }
+            wall.mesh = mesh;
+            wall.authored_outward_normals = false;
+            auto& m = wall.material;
+            m.base_color = {1, 1, 1};
+            m.roughness = .5F;
+            m.metallic = 1;
+            m.double_sided = true;
+            if (kind != Panel::Analytic) {
+                float const edge = !ramp ? .5F : kind == Panel::Inverted ? .75F : .25F;
+                m.bump_texture = linear_map({2, 1, {edge, 0, 0, 1, .5F, 0, 0, 1}});
+                m.bump_texture.transform.scale = {.5F, 1};
+                m.bump_texture.transform.offset = {.25F, 0};
+                m.bump_scale = kind == Panel::Inverted ? -.5F : .5F;
+                m.recessed_displacement = recessed;
+                if (displaced) {
+                    m.displacement_steps = 3;
+                }
+                if (kind == Panel::Displaced) {
+                    test::set_translation(wall, {0, 0, .5F});
+                }
+            }
+            test::publish(viewer, world, true);
+            auto const work = viewer.mesh_displacement();
+            EXPECT_EQ(work.displaced_sections, displaced ? 1u : 0u);
+            EXPECT_EQ(work.displaced_triangles, displaced ? 256u : 0u);
+            // Rays through either chart stop before the raised sheet or
+            // intersect only the expected surface, never both.
+            for (float x : {-.5F, .5F}) {
+                auto const trace = [&](float z) { return viewer.trace_shadow_segment({x, 0, z - .01F}, {x, 0, z + .01F}).status; };
+                EXPECT_EQ(trace(0), relief ? ShadowSegmentStatus::Blocked : ShadowSegmentStatus::Clear);
+                EXPECT_EQ(trace(ramp ? .3125F : .25F), relief ? ShadowSegmentStatus::Clear : ShadowSegmentStatus::Blocked);
+            }
+            // Leave Connected selected on the recessed products. Published
+            // geometry must consume the height once, including at the seam.
+            auto const   mode = relief || recessed ? ReliefMode::Connected : ReliefMode::Current;
+            double const edge_z = ramp ? .375 : .25;
+            for (float sign : {-1.F, 1.F}) {
+                camera.position = {-3 * sign, 0, -4};
+                camera.yaw = std::atan(.75F * sign);
+                auto const hit = direct_capture(viewer, world, mode, false);
+                auto const depth = viewer.capture_linear(Output::Depth);
+                viewer.draw(camera, geometry_fixture_options(Output::WorldPosition));
+                ASSERT_TRUE(viewer.capture_surface_ids().pixels == hit.ids.pixels);
+                ASSERT_TRUE(viewer.capture_linear(Output::Depth).pixels == depth.pixels);
+                auto const positions = viewer.capture_linear(Output::WorldPosition);
+                unsigned   gained = 0, lost = 0;
+                double     peak = 0;
+                for (unsigned i = 0; i < columns; ++i) {
+                    double const u = 4. * (i + .5) / columns - 2;
+                    bool const   expected = std::abs(u + .6 * sign * edge_z) < .8;
+                    bool const   covered = hit.ids.pixels[mid + i] == 73;
+                    gained += covered && !expected;
+                    lost += !covered && expected;
+                    if (!covered)
+                        continue;
+                    auto const   p = rgb(positions, mid + i);
+                    double const z = relief ? 0. : .25 + (ramp ? .125 : 0.) * std::abs(p[0]);
+                    peak = std::max(peak, std::abs(p[2] - z));
+                }
+                std::cout << std::format("Contour ramp={} kind={} sign={} gained={} lost={} depth={} bytes={}\n", ramp, int(kind), sign,
+                                         gained, lost, peak, work.derived_bytes);
+                EXPECT_LT(peak, .0001);
+                if (relief) {
+                    EXPECT_GT(gained, 32u);
+                    EXPECT_GT(lost, 32u);
+                } else {
+                    EXPECT_LE(gained + lost, 2u);
+                }
+            }
+            camera.position = {0, 0, -4};
+            camera.yaw = 0;
+            auto const clear = direct_capture(viewer, world, mode, false);
+            auto const lit = direct_capture(viewer, world, mode, true);
+            unsigned   dark = 0;
+            for (unsigned i = mid + 256; i < mid + 768; ++i) {
+                ASSERT_EQ(clear.ids.pixels[i], 73u);
+                ASSERT_GT(clear.image.pixels[4 * i], .001F);
+                dark += lit.image.pixels[4 * i] < .5F * clear.image.pixels[4 * i];
+            }
+            std::cout << std::format("Seam ramp={} kind={} dark={}\n", ramp, int(kind), dark);
+            if (!relief)
+                EXPECT_EQ(dark, 0u);
+            // Hide the panel only from the camera. The distant receiver
+            // must still observe its silhouette along the sun direction.
+            wall.readers.camera = false;
+            auto& back = world.sections.emplace_back(test::section(74));
+            back.mesh = quad;
+            back.authored_outward_normals = false;
+            back.material.roughness = .5F;
+            back.material.metallic = 1;
+            back.material.base_color = {1, 1, 1};
+            test::set_scale(back, {3, 1, 1});
+            test::set_translation(back, {0, 0, 1.5F});
+            test::publish(viewer, world, true);
+            auto const open = direct_capture(viewer, world, mode, false);
+            auto const shadow = direct_capture(viewer, world, mode, true);
+            unsigned   extra = 0, missing = 0;
+            for (unsigned i = 0; i < columns; ++i) {
+                double const x = 4. * (i + .5) / columns - 2;
+                bool const   expected = std::abs(x + .75 * (1.5 - edge_z)) < 1;
+                ASSERT_EQ(shadow.ids.pixels[mid + i], 74u);
+                ASSERT_GT(open.image.pixels[4 * (mid + i)], .001F);
+                bool const blocked = shadow.image.pixels[4 * (mid + i)] < .5F * open.image.pixels[4 * (mid + i)];
+                extra += blocked && !expected;
+                missing += !blocked && expected;
+            }
+            std::cout << std::format("External ramp={} kind={} extra={} missing={}\n", ramp, int(kind), extra, missing);
+            if (relief) {
+                EXPECT_GT(extra + missing, 60u);
+            } else {
+                EXPECT_LE(extra + missing, 2u);
+            }
+        }
+    }
+}
+
 Vector difference(Vector a, Vector b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 double dot(Vector a, Vector b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 double length(Vector v) { return std::sqrt(dot(v, v)); }
@@ -911,7 +1080,7 @@ Vector xyz(DirectX::XMFLOAT3 v) { return {v.x, v.y, v.z}; }
 
 struct ReceiverSample {
     std::size_t pixel;
-    Vector      plane, inferred, displaced;
+    Vector      plane, inferred, displaced, sampled;
     Vector      view, bumped, smooth, geometric;
 };
 
@@ -959,8 +1128,14 @@ std::vector<ReceiverSample> receiver_samples(Renderer& viewer, scene::RenderWorl
     require(viewer.frame_plan().effective.normal_comparison.relief == ReliefMode::Shadowed &&
                 viewer.capture_surface_ids().pixels == plane_ids.pixels,
             "Expected metric lookup without changing geometry");
-    auto const                  shifted = viewer.capture_linear(Output::Lighting);
-    auto const                  normals = viewer.capture_linear(Output::Normals);
+    auto const shifted = viewer.capture_linear(Output::Lighting);
+    auto const normals = viewer.capture_linear(Output::Normals);
+    // Subtracting before quantization and filtering need not equal
+    // subtracting the sampled height. Observe both through the same lookup.
+    wall.material.emissive_texture = wall.material.bump_texture;
+    test::publish(viewer, mapped, true);
+    viewer.draw(camera, frame);
+    auto const                  heights_read = viewer.capture_linear(Output::Lighting);
     std::vector<ReceiverSample> samples;
     std::vector<double>         errors;
     double                      mean = 0, angle = 0, worst = 0, baseline = 0, unshifted = 0, projection = 0;
@@ -989,7 +1164,9 @@ std::vector<ReceiverSample> receiver_samples(Renderer& viewer, scene::RenderWorl
         angle += degrees;
         worst = std::max(worst, degrees);
         errors.push_back(error);
-        samples.push_back({p, plane, inferred, displaced, view, bumped, normal, normalized(rgb(faces, p))});
+        double const sampled_z = scale * (1. - heights_read.pixels[4 * p]);
+        Vector const sampled{plane[0] + view[0] * sampled_z / view[2], plane[1] + view[1] * sampled_z / view[2], sampled_z};
+        samples.push_back({p, plane, inferred, displaced, sampled, view, bumped, normal, normalized(rgb(faces, p))});
     }
     require(samples.size() > 10000, "Insufficient common receiver coverage");
     // Distinguish a disagreement between surfaces from a missed
@@ -1027,31 +1204,35 @@ struct LightRay {
     double limit;
 };
 
-bool blocks(LightRay ray, Vector center, Vector half) {
-    double lo = 0, hi = ray.limit;
+double interval(LightRay ray, Vector center, Vector half, double bias = 0) {
+    double lo = bias, hi = ray.limit - bias;
     for (unsigned a = 0; a < 3; ++a) {
         double const x = center[a] - ray.origin[a], d = ray.direction[a];
         if (d == 0) {
             if (std::abs(x) > half[a]) {
-                return false;
+                return -std::numeric_limits<double>::infinity();
             }
             continue;
         }
         lo = std::max(lo, x / d - half[a] / std::abs(d));
         hi = std::min(hi, x / d + half[a] / std::abs(d));
     }
-    return hi > lo;
+    return hi - lo;
 }
 
-bool external_blocker(LightRay ray, scene::RenderWorldSnapshot const& world) {
+bool blocks(LightRay ray, Vector center, Vector half) { return interval(ray, center, half) > 0; }
+
+double blocker_span(LightRay ray, scene::RenderWorldSnapshot const& world, double bias = 0, double expansion = 0) {
+    double span = -std::numeric_limits<double>::infinity();
     for (std::size_t i = 1; i < world.sections.size(); ++i) {
         auto const& m = world.sections[i].transform;
-        if (blocks(ray, {m._41, m._42, m._43}, {.5 * m._11, .5 * m._22, .5 * m._33})) {
-            return true;
-        }
+        auto const  half = .5 + expansion;
+        span = std::max(span, interval(ray, {m._41, m._42, m._43}, {half * m._11, half * m._22, half * m._33}, bias));
     }
-    return false;
+    return span;
 }
+
+bool external_blocker(LightRay ray, scene::RenderWorldSnapshot const& world) { return blocker_span(ray, world) > 0; }
 
 bool crosses_proxy(LightRay ray) {
     if (ray.direction[2] >= 0) {
@@ -1110,7 +1291,7 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
     Vector const          face{0, 0, -1};
     std::array<double, 7> errors{};
     double                signal = 0, baseline = 0, check = 0, connected = 0;
-    unsigned              tested = 0, missed = 0, displaced_miss = 0, original_miss = 0;
+    unsigned              tested = 0, sampled_miss = 0, missed = 0, displaced_miss = 0, original_miss = 0;
     unsigned              supported = 0, mesh_miss = 0, plane_miss = 0, wrong = 0, inferred_miss = 0, proxy = 0, otherwise_clear = 0;
     for (auto const& s : samples) {
         auto const p = s.pixel;
@@ -1143,10 +1324,28 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
                 if (views[2].receiver.image.pixels[4 * p] > 1e-5F) {
                     ++tested;
                     bool const blocked = dark(views[2]);
+                    auto const sampled_span = blocker_span(connection(light, s.sampled), world);
+                    if ((sampled_span > 0) != blocked) {
+                        // Keep the ideal result. For this bounded scene, also
+                        // bracket the segment by the declared endpoint bias
+                        // and the two barycentric edge tolerances of a box.
+                        auto const bias = std::clamp(world.camera.near_distance_m * .005, 1e-6, .00025);
+                        auto const ray = connection(light, s.sampled);
+                        if (blocked) {
+                            EXPECT_GT(blocker_span(ray, world, bias, 2e-6), 0.) << p;
+                        } else {
+                            EXPECT_LE(blocker_span(ray, world, bias), 0.) << p;
+                        }
+                    }
+                    sampled_miss += (sampled_span > 0) != blocked;
                     missed += estimated != blocked;
                     original_miss += dark(views[1]) != dark(views[0]);
                     displaced_miss += blocked != dark(views[0]);
-                    if ((blocked != estimated || blocked != dark(views[0])) && missed + displaced_miss <= 8) {
+                    if ((blocked != estimated || blocked != dark(views[0]) || (sampled_span > 0) != blocked) &&
+                        missed + displaced_miss + sampled_miss <= 8) {
+                        std::cout << std::format("Intervals p={} inferred={} sampled={} displaced={} red={}\n", p,
+                                                 blocker_span(rays[1], world), sampled_span, blocker_span(rays[2], world),
+                                                 views[2].receiver.image.pixels[4 * p]);
                         std::cout << std::format("Connection pixel={} plane={} inferred={} mesh={} connected={}\n", p, plane, estimated,
                                                  mesh, blocked);
                     }
@@ -1186,6 +1385,8 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
         EXPECT_LE(plane_miss, .005 * supported);
         EXPECT_GT(tested, .95 * supported);
         EXPECT_LE(missed, .005 * tested);
+        std::cout << "Sampled misses " << sampled_miss << '\n';
+        EXPECT_LE(sampled_miss, .005 * tested);
         EXPECT_LE(displaced_miss, .005 * tested);
     } else {
         EXPECT_LE(errors[1], .05) << "Inferred position with the mapped shading normal";
@@ -1196,8 +1397,40 @@ void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapsh
         errors[5], errors[6], supported, plane_miss, mesh_miss, wrong, inferred_miss, otherwise_clear, proxy);
 }
 
+// Move each disputed edge in world space. Keep the opposite decisions
+// far enough from the barycentric tolerance to demand an exact result.
+void check_contact(Renderer& viewer, scene::RenderWorldSnapshot world, std::vector<ReceiverSample> const& samples, bool stress) {
+    unsigned const p = stress ? 70818 : 69390;
+    auto const     sample = std::ranges::find(samples, p, &ReceiverSample::pixel);
+    ASSERT_NE(sample, samples.end());
+    world.lights = {world.lights[stress ? 1 : 3]};
+    auto const ray = connection(world.lights.front(), sample->sampled);
+    auto const bias = std::clamp(world.camera.near_distance_m * .005, 1e-6, .00025);
+    auto&      box = world.sections[stress ? 3 : 4];
+    ASSERT_EQ(box.id, stress ? 4u : 5u);
+    auto const y = box.transform._42;
+    for (float delta : {-.001F, -.00001F, .00001F, .001F}) {
+        box.transform._42 = y + delta;
+        test::publish(viewer, world, true);
+        auto const lit = direct_capture(viewer, world, ReliefMode::Connected, true);
+        ASSERT_EQ(lit.ids.pixels[p], world.sections.front().id);
+        double const value = lit.image.pixels[4 * p];
+        // The floor must extend beyond the excluded start of the ray.
+        // At 10 micrometres the other box has already cleared its edge.
+        bool const expected = blocker_span(ray, world, bias) > 0;
+        EXPECT_EQ(blocker_span(ray, world) > 0, delta > 0);
+        EXPECT_EQ(expected, delta > 0 && (!stress || delta > .0001F));
+        if (expected) {
+            EXPECT_LT(value, 1e-6) << p << " delta=" << delta;
+        } else {
+            EXPECT_GT(value, 1e-5) << p << " delta=" << delta;
+        }
+        std::cout << std::format("Contact p={} delta={} red={}\n", p, delta, value);
+    }
+}
+
 void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& plane, std::shared_ptr<assets::MeshAsset const> geometry,
-                         core::LinearImage const& crop, bool outside, unsigned pose) {
+                         core::LinearImage const& crop, bool outside, unsigned pose, bool stress) {
     auto  reference = plane;
     auto& panel = reference.sections.front();
     panel.mesh = std::move(geometry);
@@ -1205,7 +1438,10 @@ void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& pla
     panel.material.bump_scale = 0;
     SCOPED_TRACE(std::format("outside={} pose={}", outside, pose));
     auto const samples = receiver_samples(viewer, reference, plane, crop);
-    auto       mapped = plane;
+    if (outside && pose == 0) {
+        check_contact(viewer, plane, samples, stress);
+    }
+    auto mapped = plane;
     // Sum each emitter at each shadow setting before taking absolute
     // differences. A fully occluded light can have zero reference signal.
     std::array<std::vector<double>, 3> sums;
@@ -1435,13 +1671,13 @@ TEST(RendererReliefGpu, LabBenchmarkReceivers) {
                 }
                 if (scale == .6F) {
                     std::cout << "Tile central\n";
-                    isolate_connections(viewer, world, geometry, crop, outside, pose);
+                    isolate_connections(viewer, world, geometry, crop, outside, pose, false);
                     auto  alternate = world;
                     auto& map = alternate.sections.front().material.bump_texture;
                     map = linear_map(stress);
                     map.transform = binding.transform;
                     std::cout << "Tile stress\n";
-                    isolate_connections(viewer, alternate, measured_panel(stress, scale), stress, outside, pose);
+                    isolate_connections(viewer, alternate, measured_panel(stress, scale), stress, outside, pose, true);
                 }
             }
         }

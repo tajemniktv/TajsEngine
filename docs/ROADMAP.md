@@ -136,14 +136,26 @@ and the original plane could block the connection.
 kept real blockers on both sides of the plane and met the 5% screen in
 all 36 original views. The oblique opening still needed a separate check
 to catch a mismatch between the ray origin and the projected UV. Two
-external visibility decisions differed from independent segment math.
-Keep this comparison opt-in for raster lighting with software shadows
-or shadows off. A hard map lost the blocker behind the plane. Decide
-where displaced geometry is needed before extending the approximation
-across charts or to other readers. Glossy interreflection remains unverified.
+external visibility decisions differed from ideal segment math. The
+[contact checks](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8272638920)
+localized them to the ray start exclusion and a triangle edge. Keep
+the existing bias. Motion near those contacts remains unqualified.
+
+Use Connected relief only as an opt-in raster comparison on continuous
+charts with software shadows or shadows off. A hard map lost the blocker
+behind the plane. A mirrored chart falsely shadowed a lit recess. Use
+actual displacement when hits, silhouettes, chart crossings or shadows
+on other surfaces depend on the height. The aligned subdivided panels
+matched the analytic triangles in these checks.
+
+The tested roughness producers reached the predicted GGX peak after
+accounting for quantization. A combined coat, sheen and diffuse base
+matched independent sampling and integration at normal incidence.
+M1.5 can use these inputs with their declared frames, footprints and
+precision. Keep the mapped energy and reciprocity failures visible.
 Software primary rays still miss the ideal radiance target on tilted
-surfaces after guide quantization. Layered materials and other input
-producers remain open.
+surfaces after guide quantization. General layered energy conservation
+and glossy interreflection remain unverified.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

@@ -13,7 +13,7 @@ float3 direction(float cosine, float azimuth)
 void L3Layers(uint3 id : SV_DispatchThreadID)
 {
     const uint i = id.x;
-    if (i >= 64u + 60u * 65536u) return;
+    if (i >= 64u + 63u * 65536u) return;
     const float cosines[4] = {0.0784, 0.2116, 0.5329, 1.0};
     const bool angular = i < 64u;
     const uint cell = angular ? i : i - 64u;
@@ -34,6 +34,27 @@ void L3Layers(uint3 id : SV_DispatchThreadID)
     m.base_color = float3(1);
     m.roughness = 0.5;
     m.ior = 1.0;
+    if (row >= 60u)
+    {
+        // At normal incidence these give three equal proposal weights.
+        m.base_color = 0.02;
+        m.coat = 0.5;
+        m.coat_roughness = 0.5;
+        m.sheen_color = 0.1;
+        m.sheen_roughness = 1.0;
+        float3 outgoing, weight;
+        float pdf;
+        bool refracts;
+        const PathBoundary boundary = {};
+        const SurfaceLobes enabled = {true, true, true};
+        const float2 xi = float2(u, (float((cell / 256u) % 256u) + 0.5) / 256.0);
+        // Sweep each third of the proposal CDF, including both edges.
+        const float choice = (float(row - 60u) + (float(cell % 65536u) + 0.5) / 65536.0) / 3.0;
+        const bool valid = path_scatter_surface(m, boundary, m.normal, m.normal, choice, xi, 0.5,
+                outgoing, weight, refracts, pdf, enabled);
+        results[i] = valid ? float4(outgoing.x, outgoing.z, refracts ? -1.0 : weight.x, pdf) : float4(0);
+        return;
+    }
     if (row >= 53u)
     {
         m.base_color = 0.0;

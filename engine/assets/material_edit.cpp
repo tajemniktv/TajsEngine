@@ -100,6 +100,7 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::hair_beta_n,
     &SurfaceMaterial::hair_alpha_degrees,
     &SurfaceMaterial::displacement_steps,
+    &SurfaceMaterial::recessed_displacement,
 };
 
 template <typename T> bool equal(T const& left, T const& right) { return left == right; }
