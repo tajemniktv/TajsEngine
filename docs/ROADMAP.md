@@ -115,10 +115,16 @@ one. A [GPU probe with measured facets](https://github.com/tajemniktv/TajsEngine
 matched single-reflection power and sampling for the groove. Moving a
 flat strip from valley to crest changed explicit visibility while leaving
 the normals and areas unchanged. The probe could not distinguish them.
-Review what a material can supply about the footprint and occlusion
-before adopting a rule for normal maps. Software primary rays still miss
-the ideal radiance target on tilted surfaces after guide quantization.
-Layered materials and other input producers remain open.
+
+The [relief comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8269033901)
+found that the same visible and lit fractions can cover different points.
+Which roughness those points carry and where they project also changed
+the result. Compare approximations against known relief before selecting
+a representation. Keep resolved shadowing separate and account for light
+returned by nearby surfaces. Glossy interreflection remains unverified.
+Software primary rays still miss the ideal radiance target on tilted
+surfaces after guide quantization. Layered materials and other input
+producers remain open.
 
 Reuse [independent controls](DESIGN.md#reference-hierarchy) for transfer,
 geometry and shading. Review the first unexplained difference with the

@@ -138,3 +138,80 @@ void L3FacetSampling(uint3 id : SV_DispatchThreadID)
     results[2u * id.x] = float4(l, wall);
     results[2u * id.x + 1u] = float4(value, value.y > 0.0 ? value.x / value.y : 0.0, local);
 }
+
+// Sample a unit-depth cavity over its horizontal chart. Each wall has
+// unit slope. Convexity makes clearing the rim sufficient for visibility.
+// Offsets are horizontal travel per unit rise in the two directions.
+float4 relief_sample(float2 p, float2 size, float2 eye, float2 light, float roughness, out float local)
+{
+    const float2 edge = min(p, size - p);
+    const float depth = min(1.0, min(edge.x, edge.y));
+    float3 n = float3(0, 0, 1);
+    if (depth < 1.0)
+    {
+        if (edge.x < edge.y)
+            n.x = p.x < size.x * .5 ? 1.0 : -1.0;
+        else
+            n.y = p.y < size.y * .5 ? 1.0 : -1.0;
+    }
+    const float2 exit_eye = p + depth * eye;
+    const float2 exit_light = p + depth * light;
+    const bool seen = all(exit_eye >= 0.0) && all(exit_eye <= size);
+    const bool lit = all(exit_light >= 0.0) && all(exit_light <= size);
+    // Area and opening projection cancel the two normalizations.
+    const float projected = seen ? max(0.0, dot(n, float3(eye, 1))) : 0.0;
+    const float incident = lit ? max(0.0, dot(n, float3(light, 1))) : 0.0;
+    PbrSurface m = metal(normalize(n), roughness);
+    m.tangent = normalize(m.tangent);
+    local = pbr_evaluate_lobes(m, m.normal, normalize(float3(eye, 1)),
+        normalize(float3(light, 1))).metallic_reflection.x;
+    return float4(projected, incident, lit ? projected * local : 0.0, exit_eye.x);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void L3ReliefProfile(uint3 id : SV_DispatchThreadID)
+{
+    const uint count = 1024u;
+    const uint row = id.x / count;
+    if (row >= 4u)
+        return;
+
+    const float x = 8.0 * (float(id.x % count) + .5) / count;
+    const float split = row == 0u ? 4.0 : 3.0;
+    const float start = x < split ? 0.0 : split;
+    const float end = x < split ? split : 8.0;
+    const bool glossy = (row == 2u && x >= 5.0 && x < 6.0) || (row == 3u && x >= 1.0 && x < 2.0);
+    const float roughness = glossy ? .25 : .5;
+    float local;
+    float4 value = relief_sample(float2(x - start, 2), float2(end - start, 4),
+        float2(2, 0), float2(-2, 0), roughness, local);
+    value.w += start;
+    results[2u * id.x] = value;
+    results[2u * id.x + 1u] = float4(roughness, local, 0, 0);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void L3ReliefSquare(uint3 id : SV_DispatchThreadID)
+{
+    const uint side = 512u;
+    const uint row = id.x / (side * side);
+    if (row >= 6u)
+        return;
+    const float2 eyes[6] = {float2(2, 0), float2(0, 2), float2(0, 2), float2(2, 0), float2(0, 1.5), float2(0)};
+    const float2 lights[6] = {float2(0, 2), float2(2, 0), float2(-2, 0), float2(0, 1.5), float2(2, 0), float2(2, 2)};
+    const float2 cell = float2(id.x % side, (id.x / side) % side);
+    float4 sum = 0.0;
+    // Straddle the crease instead of assigning the diagonal to one wall.
+    for (uint j = 0; j < 2u; ++j)
+    {
+        const float2 p = (cell + float2(.5, .25 + j * .5)) * (4.0 / side);
+        float local;
+        float4 value = relief_sample(p, float2(4), eyes[row], lights[row], .5, local);
+        const bool floor_patch = all(abs(p - 2.0) < 1.0);
+        value.w = floor_patch && value.x > 0.0 && value.y > 0.0 ? 1.0 : 0.0;
+        sum += value;
+    }
+    results[id.x] = .5 * sum;
+}

@@ -4,6 +4,7 @@
 #include "tests/support/render_fixture.h"
 #include "engine/platform/pfm_image.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <format>
@@ -225,6 +226,256 @@ TEST(RendererMappedGeometryGpu, FacetDirections) {
                 EXPECT_NEAR(value[3], reverse.density, tolerance(reverse.density));
             }
         }
+    }
+}
+
+TEST(RendererMappedGeometryGpu, ReliefVisibility) {
+    // At depth one each rim cuts one unit off the floor. The two
+    // arrangements preserve area and each one-way fraction by normal.
+    constexpr VertexXZ equal[]{{0, 0}, {1, -1}, {3, -1}, {4, 0}, {5, -1}, {7, -1}, {8, 0}};
+    constexpr VertexXZ shifted[]{{0, 0}, {1, -1}, {2, -1}, {3, 0}, {4, -1}, {7, -1}, {8, 0}};
+    auto const         v = unit_xz(2, 1), l = across(v, -1);
+    constexpr unsigned count = 1024;
+    auto const         values = test::l3_probe("L3ReliefProfile", 8 * count);
+    // Opposed directions leave only [5,6] on the second floor in
+    // common. Rows 2 and 3 swap roughness there and on [1,2], which
+    // receives no joint illumination. Only the common patch contributes.
+    double glossy_response = 0, pooled = 0;
+    for (unsigned row = 0; row < 4; ++row) {
+        SCOPED_TRACE(row);
+        std::span<VertexXZ const> const profile = row == 0 ? std::span(equal) : std::span(shifted);
+        double const                    alpha = row == 2 ? .0625 : .25;
+        double const                    planar = response(flat, v, l, alpha);
+        double const                    expected = trace_profile(profile, v, l, alpha).projected;
+        std::array<double, 3>           eye{}, light{};
+        std::array<double, 13>          windows{};
+        double                          joint = 0, average = 0, misplaced = 0, floor_response = 0;
+        unsigned                        glossy = 0;
+        for (unsigned j = 0; j < count; ++j) {
+            double const   x = 8. * (j + .5) / count;
+            auto const&    sample = values.at(2 * (row * count + j));
+            auto const&    material = values.at(2 * (row * count + j) + 1);
+            auto const     edge = std::ranges::lower_bound(profile, x, {}, &VertexXZ::x);
+            double const   rise = edge->z - (edge - 1)->z;
+            unsigned const group = rise < 0 ? 0 : rise > 0 ? 2 : 1;
+            if (group == 1) {
+                glossy += material[0] == .25F;
+                floor_response += 2. * material[1] / count;
+            }
+            eye[group] += sample[0] / count;
+            light[group] += sample[1] / count;
+            bool const both = sample[0] > 0 && sample[1] > 0;
+            ASSERT_EQ(both, row != 0 && x > 5 && x < 6);
+            ASSERT_NEAR(sample[2], both ? planar : 0., both ? tolerance(planar) : 0.);
+            joint += both ? 1. / count : 0.;
+            average += sample[2] / count;
+            // Each window spans one unit at the opening.
+            for (unsigned i = 0; i < windows.size(); ++i) {
+                double const start = 4. + .25 * i;
+                if (sample[3] >= start && sample[3] < start + 1) {
+                    windows[i] += 8. * sample[2] / count;
+                }
+            }
+            if (x >= 7.) {
+                misplaced += 8. * sample[2] / count;
+            }
+        }
+        EXPECT_EQ(eye, (std::array<double, 3>{.75, .25, 0}));
+        EXPECT_EQ(light, (std::array<double, 3>{0, .25, .75}));
+        EXPECT_EQ(joint, row == 0 ? 0. : .125);
+        if (row == 0) {
+            double const a = 2 * eye[1], b = 2 * light[1];
+            EXPECT_GT(a * b - 2 * joint, .2);
+            EXPECT_GT(std::min(a, b) - 2 * joint, .4);
+        }
+        // Preserve the floor histogram but break the association of the
+        // local lobe with visibility. The same mean cannot fit both swaps.
+        EXPECT_EQ(glossy, row >= 2 ? count / 8 : 0u);
+        if (row == 2) {
+            glossy_response = average;
+            pooled = joint * floor_response;
+        } else if (row == 3) {
+            EXPECT_NEAR(joint * floor_response, pooled, 1e-6);
+            EXPECT_GT(glossy_response, pooled);
+            EXPECT_GT(pooled, average);
+        }
+        EXPECT_NEAR(average, expected, tolerance(expected));
+        for (unsigned i = 0; i < windows.size(); ++i) {
+            double const target = row == 0 ? 0. : std::max(0., .25 * i - 2.) * planar;
+            EXPECT_NEAR(windows[i], target, tolerance(target));
+        }
+        if (row != 0) {
+            EXPECT_GT(windows.back() - misplaced, .99 * planar);
+        }
+        std::cout << std::format("Relief row={} floor eye={} light={} joint={} mean={} last={} no_offset={} pooled={}\n", row, 2 * eye[1],
+                                 2 * light[1], 2 * joint, average, windows.back(), misplaced, joint * floor_response);
+    }
+}
+
+struct Travel {
+    double x, y;
+    double length() const { return std::sqrt(1 + x * x + y * y); }
+};
+
+struct Aperture {
+    double reflected{}, joint_floor{};
+};
+
+// Shoot rays down through the opening. Clip against z >= -1 and the
+// four supporting planes. The first intersection supplies the frame.
+// This integrates over the eye, unlike the GPU's horizontal chart.
+Aperture aperture_rays(Travel v, Travel l, unsigned side) {
+    double const view = v.length(), light = l.length();
+    double const vh = std::sqrt(.5 * (1 + (1 + v.x * l.x + v.y * l.y) / (view * light)));
+    Aperture     sum;
+    for (unsigned j = 0; j < side; ++j) {
+        for (unsigned i = 0; i < side; ++i) {
+            // Stagger the two axes to avoid ties along the creases.
+            double const x = 4. * (i + .5) / side, y = 4. * (j + .375) / side;
+            double       depth = 1;
+            Travel       slope{};
+            auto const   limit = [&](double distance, double rate, Travel wall) {
+                if (rate * depth > distance) {
+                    depth = distance / rate;
+                    slope = wall;
+                }
+            };
+            limit(x, 1 + v.x, {1, 0});
+            limit(4 - x, 1 - v.x, {-1, 0});
+            limit(y, 1 + v.y, {0, 1});
+            limit(4 - y, 1 - v.y, {0, -1});
+            // Test the segment to the light against the same four
+            // boundaries. Endpoints suffice inside this convex cavity.
+            double const dx = (l.x - v.x) * depth, dy = (l.y - v.y) * depth;
+            if (dx < -x || dx > 4 - x || dy < -y || dy > 4 - y) {
+                continue;
+            }
+            double const nv = (1 + slope.x * v.x + slope.y * v.y) / (view * slope.length());
+            double const nl = (1 + slope.x * l.x + slope.y * l.y) / (light * slope.length());
+            if (nl > 0) {
+                sum.reflected += nl * ggx_control(.25, nv, nl, vh).brdf;
+                sum.joint_floor += depth == 1 ? 1 : 0;
+            }
+        }
+    }
+    return {sum.reflected / (side * side), sum.joint_floor / (side * side)};
+}
+
+TEST(RendererMappedGeometryGpu, SquareRelief) {
+    constexpr Travel                    x{2, 0}, y{0, 2}, short_y{0, 1.5};
+    constexpr Travel                    eyes[]{x, y, y, x, short_y, {}}, lights[]{y, x, {-2, 0}, short_y, x, {2, 2}};
+    constexpr unsigned                  cells = 512 * 512;
+    auto const                          samples = test::l3_probe("L3ReliefSquare", std::size(eyes) * cells);
+    std::array<double, std::size(eyes)> bare{};
+    for (unsigned row = 0; row < bare.size(); ++row) {
+        SCOPED_TRACE(row);
+        auto const            coarse = aperture_rays(eyes[row], lights[row], 512);
+        auto const            ref = aperture_rays(eyes[row], lights[row], 1024);
+        std::array<double, 4> sum{};
+        for (unsigned i = 0; i < cells; ++i) {
+            auto const& value = samples.at(row * cells + i);
+            for (unsigned k = 0; k < 4; ++k) {
+                sum[k] += value[k] / cells;
+            }
+        }
+        EXPECT_NEAR(sum[0], 1., .003);
+        EXPECT_NEAR(sum[1], 1., .003);
+        EXPECT_NEAR(ref.joint_floor, coarse.joint_floor, .003);
+        EXPECT_NEAR(sum[3], ref.joint_floor, .003);
+        EXPECT_NEAR(ref.reflected, coarse.reflected, .005 * ref.reflected + .0001);
+        EXPECT_NEAR(sum[2], ref.reflected, .005 * ref.reflected + .0001);
+        bare[row] = sum[2] * lights[row].length();
+        if (row == 0) {
+            // Half the floor sees the eye. Ignoring the Y rim would
+            // leave all of that half lit, twice the joint area.
+            EXPECT_NEAR(sum[3], 1. / 16, .003);
+            EXPECT_GT(1. / 8 - sum[3], .05);
+        }
+        std::cout << std::format("Square row={} floor={} gpu={} reference={} bare={}\n", row, sum[3], sum[2], ref.reflected, bare[row]);
+    }
+    EXPECT_NEAR(bare[0], bare[1], .005 * bare[0] + .0001);
+    EXPECT_NEAR(bare[0], bare[2], .005 * bare[0] + .0001);
+    EXPECT_NEAR(bare[3], bare[4], .005 * bare[3] + .0001);
+}
+
+struct DiffuseBudget {
+    double first{}, second{}, escaped{}, absorbed{}, pending{};
+};
+
+// Diffuse exchange in the original infinitely long 3:4 groove under
+// uniform overhead illumination. By symmetry one row of strips represents
+// both walls. Each strip starts with an equal share of incident power.
+DiffuseBudget diffuse_groove(double albedo, unsigned strips) {
+    // In strip units the wall points are (-.8u,.6u) and (.8v,.6v).
+    // Integrating cosines / (pi * distance^2) along the extrusion gives
+    // .96^2 uv / (2 D^3) = -0.5 d^2 D / du dv for section distance D.
+    auto const          distance = [](double u, double v) { return std::sqrt(u * u + .56 * u * v + v * v); };
+    std::vector<double> transfer(strips * strips), escape(strips, 1.);
+    for (unsigned i = 0; i < strips; ++i) {
+        for (unsigned j = 0; j < strips; ++j) {
+            double const fraction = .5 * (distance(i + 1, j) + distance(i, j + 1) - distance(i, j) - distance(i + 1, j + 1));
+            EXPECT_GE(fraction, 0.);
+            transfer[i * strips + j] = fraction;
+            escape[i] -= fraction;
+        }
+        EXPECT_GT(escape[i], 0.);
+    }
+    DiffuseBudget       result;
+    std::vector<double> incident(strips, 1. / strips), next(strips);
+    for (unsigned bounce = 0; bounce < 32; ++bounce) {
+        std::ranges::fill(next, 0.);
+        double exits = 0;
+        for (unsigned i = 0; i < strips; ++i) {
+            result.absorbed += (1 - albedo) * incident[i];
+            double const flux = albedo * incident[i];
+            exits += flux * escape[i];
+            for (unsigned j = 0; j < strips; ++j) {
+                next[j] += flux * transfer[i * strips + j];
+            }
+        }
+        if (bounce == 0) {
+            result.first = exits;
+        } else if (bounce == 1) {
+            result.second = exits;
+        }
+        result.escaped += exits;
+        incident.swap(next);
+    }
+    for (auto flux : incident) {
+        result.pending += flux;
+    }
+    return result;
+}
+
+TEST(RendererMappedGeometry, DiffuseInterreflection) {
+    // Independently integrate the cosine-weighted sector subtended by
+    // the opposite wall. At fractional distance u from the valley, its
+    // limits are the downward tangent and the direction to the far crest.
+    double             second = 0;
+    constexpr unsigned cells = 8192;
+    for (unsigned i = 0; i < cells; ++i) {
+        double const u = (i + .5) / cells;
+        double const dx = 4 * (1 + u), dz = 3 * (1 - u);
+        double const hit = .5 * (1 - (.8 * dx - .6 * dz) / std::hypot(dx, dz));
+        // Reciprocity gives the same fraction of uniform first-bounce
+        // illumination received here. The rest of the sky permits exit.
+        second += hit * (1 - hit) / cells;
+    }
+    for (double rho : {0., .8, 1.}) {
+        auto const coarse = diffuse_groove(rho, 64), fine = diffuse_groove(rho, 128);
+        EXPECT_NEAR(fine.first, .8 * rho, 1e-9);
+        EXPECT_NEAR(fine.second, rho * rho * second, .0001);
+        EXPECT_NEAR(fine.escaped, coarse.escaped, .0001);
+        EXPECT_NEAR(fine.escaped + fine.absorbed + fine.pending, 1., 1e-9);
+        EXPECT_LT(fine.pending, 1e-9);
+        if (rho == 0 || rho == 1) {
+            EXPECT_NEAR(fine.escaped, rho, 1e-9);
+        } else {
+            EXPECT_GT(fine.escaped, fine.first + fine.second);
+            EXPECT_LT(fine.escaped, rho);
+        }
+        std::cout << std::format("Diffuse rho={} first={} second={} escaped={} absorbed={} pending={}\n", rho, fine.first, fine.second,
+                                 fine.escaped, fine.absorbed, fine.pending);
     }
 }
 
