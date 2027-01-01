@@ -140,17 +140,63 @@ open independently. The review selects no new rendering defaults.
 
 ### M2 — Coherent rendering
 
-Start with the reopened masked panel and a measured opaque backing.
-Verify the winning placement, depth, sampled inputs and shadow segment
-before comparing scene-linear contributions. Include a hole and a
-covered sample so a wrong receiver cannot pass on color alone.
+**When an author changes one rendering choice, can we explain which
+surface the camera saw, where its light came from and why the work
+changed?** Follow one operation from the editor through a matched capture.
+Keep the [plan, controls and evidence on #322](https://github.com/tajemniktv/TajsEngine/issues/322).
 
-On a verified M1 surface, hold primary visibility fixed while changing
-lighting, then reverse the comparison. Exercise [contribution switches](DESIGN.md#light-transport),
-fallbacks and a limited resource budget. Finish when each supported pair
-explains its actual providers, accounts for light once and preserves the
-work other readers need. Check the raw sum against matching terms.
-Demonstrate that unsupported combinations report the missing requirement.
+Reopen the [M1 panel](https://github.com/tajemniktv/TajsEngine/issues/321#issuecomment-8273454557)
+with an opaque backing visible through the mask. Change lighting with the
+camera hit held fixed. Then change primary visibility with lighting held
+fixed. Inspect a contribution, deny a resource, restore it and return to
+Final. Preserve the author's settings throughout.
+
+#### M2.1 — Match the camera observation
+
+Start with four [Final requests](DESIGN.md#what-a-view-requests) on the
+same World revision, camera, sample grid and resident inputs.
+
+| First hit | Composable Lighting | Path Transport |
+|---|---|---|
+| Raster visibility buffer | Shade the resolved surface | Start TajsPT at the raster hit |
+| Software camera ray | Shade the ray hit | Trace the primary and continue in TajsPT |
+
+Check a covered sample, a hole exposing the backing and a camera miss.
+Verify identity, side, depth, sampled material and light connection before
+comparing radiance. Use a flat dielectric and a known directional light
+to predict diffuse and specular separately. Restore the authored maps
+to expose differences in footprint and filtering. Record what actually
+ran for every cell. A fallback supplies evidence for its own method only.
+
+#### M2.2–M2.5 — Follow the light and the work
+
+| Investigation | Decision and distinguishing check |
+|---|---|
+| **M2.2 · Contribution accounting** | Can the [declared terms](DESIGN.md#light-transport) reconstruct the raw scene-linear result at matched samples? Count unlit color once. Hide an emitter from the camera while retaining its reflection. Keep the lamp's contribution at a later bounce when disabling first-hit direct light. Catch a duplicated environment share and an omitted lobe. |
+| **M2.3 · Visibility and indirect coverage** | Which connections are blocked, covered or missing? Move an off-camera shutter, then place it beyond the light. Compare the segment, shadow factor and direct response. Move a reflected wall off screen, turn it black and remove it. A covered black hit must suppress the corresponding environment share. [Ambient visibility](DESIGN.md#tajsgi) applies only to unresolved diffuse environment light. |
+| **M2.4 · Fallback and recovery** | What survives when a ray scene is pending or a work budget is cut? Record the first affected frame and the substitute. Compare the settled result with a fresh run. Preserve recovery requests and shared inputs. Use counters to verify that exclusive work stops after its last reader leaves. Report the missing requirement for rejected combinations. |
+| **M2.5 · Views and history** | Can the author reproduce the result? Inspect a diagnostic and Path Reference in a second view, then return to Final. Preserve the first view and saved intent. Edit the shared mask and lighting separately. Check [history validity](DESIGN.md#history-acceptance-and-publication) for each affected reader and compare the editor's effective choices with a [matched capture](DESIGN.md#snapshots-and-captures). |
+
+[Path Reference](DESIGN.md#reference-hierarchy) requests the full supported
+set and shares TajsPT. Compare only matching terms and use independent
+controls for shared code. The [current planner](ARCHITECTURE.md#supported-rendering-combinations)
+assigns the enabled set to one evaluator. Keep a partial assignment
+unsupported until it has disjoint ownership and a working composition.
+
+#### M2.6 — Integrated review
+
+**Finish M2** when each supported pair has reproducible evidence on one
+revision for the observed surface, effective providers, raw sum, executed
+work and recovery. Repeat the operation in a representative authored Scene
+with an offscreen contributor. Set [error and uncertainty limits](DESIGN.md#conformance-and-uncertainty)
+before measuring. Require negative controls to fail at the intended stage.
+Report missing terms and unsupported inputs explicitly. Keep unexplained
+differences open and rerun affected readers after each fix.
+
+Use the review to decide which combinations can support later work and
+which paths can be retired. Controlled denial leaves the [GPU allocation
+investigation](https://github.com/tajemniktv/TajsEngine/issues/315) open.
+Broader dynamic lighting and performance targets remain in M4 and M6.
 
 ## Later
 
