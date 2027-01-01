@@ -471,23 +471,28 @@ TEST(RendererReliefGpu, OpeningAndRoughness) {
 // A pinned, unrescaled R crop. The source scene's object and UV metrics
 // are not those of this benchmark wall. Sweep physical scales explicitly.
 constexpr unsigned grid = 65;
-core::LinearImage crop_height(std::filesystem::path const& path) {
-    std::ifstream             stream(path, std::ios::binary);
-    std::vector<std::uint8_t> bytes(std::filesystem::file_size(path));
-    require(bool(stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))),
-            "Read the Lab displacement image");
-    auto const source = platform::decode_texture_unorm(bytes);
-    require(source.width == 4096 && source.height == 4096, "Unexpected Lab height dimensions");
+core::LinearImage crop_height(core::LinearImage const& source, bool stress) {
+    // The second tile maximizes the sum of absolute mixed differences
+    // on a 64-pixel grid. Only twelve cells differ even there.
+    unsigned const    left = stress ? 64 : 2016, top = stress ? 512 : 2016;
     core::LinearImage crop{grid, grid, {}};
     std::uint64_t     signature = 14695981039346656037ULL;
     for (unsigned y = 0; y < grid; ++y) {
         for (unsigned x = 0; x < grid; ++x) {
-            float const h = source.pixels[4 * ((2016 + y) * source.width + 2016 + x)];
+            float const h = source.pixels[4 * ((top + y) * source.width + left + x)];
             signature = (signature ^ static_cast<unsigned>(std::lround(h * 65535))) * 1099511628211ULL;
             crop.pixels.append_range(std::array{h, h, h, 1.F});
         }
     }
-    require(signature == 0xfe2898e63948d7d0ULL, "Lab height crop changed");
+    // Two WIC gray-to-RGBA samples at (111,512..513) decode as 13506
+    // instead of the source 13507. Pin both known sequences, and use
+    // exactly the same decoded crop on each side of the experiment.
+    if (stress) {
+        std::cout << std::format("Stress decoded {:x}\n", signature);
+        require(signature == 0xed913bb633098bdaULL || signature == 0x90751502b52d4310ULL, "Lab stress crop changed");
+    } else {
+        require(signature == 0xfe2898e63948d7d0ULL, "Lab height crop changed");
+    }
     return crop;
 }
 
@@ -547,14 +552,96 @@ ReliefCapture direct_capture(Renderer& viewer, scene::RenderWorldSnapshot const&
     return {viewer.capture_linear(Output::DirectSpecular), viewer.capture_surface_ids()};
 }
 
-// Orthographic V=N. The recessed chart has no slope or material variation.
+// Orthographic view along -Z. The recessed chart has no material variation.
 // The only possible change to unoccluded light is its connection to the hit.
-double clear_specular(bool spot, double x, double z) {
+double clear_specular(bool spot, double x, double z, double nx = 0.) {
     double const d2 = (3 - x) * (3 - x) + (4 + z) * (4 + z);
     double const cosine = spot ? (4 + z) / std::sqrt(d2) : .8;
     double const t = std::clamp((cosine - .5) / (std::sqrt(.75) - .5), 0., 1.);
     double const incident = spot ? 8 * t * t * (3 - 2 * t) / d2 : 1.;
-    return incident * cosine * test::reflection::ggx_control(.25, 1, cosine, std::sqrt((1 + cosine) / 2)).brdf;
+    double const nv = std::sqrt(1 - nx * nx);
+    double const nl = nv * cosine + nx * std::sqrt(1 - cosine * cosine);
+    return incident * nl * test::reflection::ggx_control(.25, nv, nl, std::sqrt((1 + cosine) / 2)).brdf;
+}
+
+void connection_light(scene::RenderWorldSnapshot& world, bool spot) {
+    auto& light = world.lights.front();
+    light.entity = 90;
+    light.position = {3, 0, -4};
+    light.properties.color = {1, 1, 1};
+    light.properties.inner_degrees = 30;
+    light.properties.outer_degrees = 60;
+    light.properties.range = 10;
+    light.properties.shadows = true;
+    light.kind = spot ? scene::LightKind::Spot : scene::LightKind::Directional;
+    light.properties.direction = spot ? DirectX::XMFLOAT3{0, 0, 1} : DirectX::XMFLOAT3{3, 0, -4};
+    light.properties.intensity = spot ? 8.F : 1.F;
+}
+
+// Cross position with an authored shading direction. All vertices stay
+// coplanar, so the geometric normal and geometric side never follow the tilt.
+TEST(RendererReliefGpu, PositionAndShadingNormal) {
+    graphics::Device device(test::validation());
+    Renderer         viewer(device, test::shader_assets());
+    viewer.resize(33, 33);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = world.camera.orthographic_height_m = 1;
+    auto& wall = world.sections.emplace_back(test::section(73));
+    wall.authored_outward_normals = false;
+    wall.material.base_color = {1, 1, 1};
+    wall.material.metallic = 1;
+    wall.material.roughness = .5F;
+    for (bool spot : {true, false}) {
+        connection_light(world, spot);
+        std::array<double, 4> sample{};
+        for (unsigned i = 0; i < 4; ++i) {
+            double const z = (i & 1u) ? .6 : 0;
+            double const nx = (i & 2u) ? .3 : 0;
+            auto         mesh = std::make_shared<assets::MeshAsset>(*sheet());
+            for (auto& vertex : mesh->vertices) {
+                vertex.normal = {float(nx), 0, -float(std::sqrt(1 - nx * nx))};
+            }
+            wall.mesh = mesh;
+            test::set_translation(wall, {0, 0, float(z)});
+            test::publish(viewer, world, true);
+            auto const         result = direct_capture(viewer, world, ReliefMode::Current, false);
+            constexpr unsigned center = 33 * 33 / 2;
+            ASSERT_EQ(result.ids.pixels[center], 73u);
+            auto const expected = clear_specular(spot, 0, z, nx);
+            sample[i] = result.image.pixels[4 * center];
+            for (unsigned c = 0; c < 3; ++c) {
+                EXPECT_NEAR(result.image.pixels[4 * center + c], expected, .005 * expected + 1e-5);
+            }
+        }
+        for (unsigned i : {0u, 2u}) {
+            if (spot) {
+                EXPECT_GT(std::abs(sample[i + 1] - sample[i]), .01 * sample[i]);
+            } else {
+                EXPECT_NEAR(sample[i + 1], sample[i], 1e-5);
+            }
+        }
+        EXPECT_GT(std::abs(sample[2] - sample[0]), .1 * sample[0]);
+        // Keep the last recessed sample visible to the camera. A retained,
+        // two-sided plane between it and the light is a different caster.
+        auto  retained = world;
+        auto& proxy = retained.sections.emplace_back(test::section(74));
+        proxy.mesh = sheet();
+        proxy.readers.camera = false;
+        proxy.authored_outward_normals = false;
+        proxy.material.double_sided = true;
+        for (bool casts : {false, true, false}) {
+            proxy.casts_shadows = casts;
+            test::publish(viewer, retained, true);
+            auto const         lit = direct_capture(viewer, retained, ReliefMode::Current, true);
+            constexpr unsigned center = 33 * 33 / 2;
+            ASSERT_EQ(lit.ids.pixels[center], 73u);
+            EXPECT_NEAR(lit.image.pixels[4 * center], casts ? 0. : sample[3], 1e-5);
+        }
+        std::cout << std::format("Cross spot={} flat={} recessed={} tilted={} both={} interaction={}\n", spot, sample[0], sample[1],
+                                 sample[2], sample[3], sample[3] - sample[2] - sample[1] + sample[0]);
+    }
 }
 
 TEST(RendererReliefGpu, RecessedLightConnection) {
@@ -579,21 +666,11 @@ TEST(RendererReliefGpu, RecessedLightConnection) {
     wall.material.metallic = 1;
     wall.material.roughness = .5F;
     auto const black = linear_map({2, 2, std::vector<float>(16, 0)});
-    auto&      light = world.lights.front();
-    light.entity = 90;
-    light.properties.color = {1, 1, 1};
-    light.properties.shadows = true;
-    light.properties.range = 10;
-    light.properties.inner_degrees = 30;
-    light.properties.outer_degrees = 60;
-    light.position = {3, 0, -4};
     struct Stop {
         float x, z;
     };
     for (bool spot : {true, false}) {
-        light.kind = spot ? scene::LightKind::Spot : scene::LightKind::Directional;
-        light.properties.direction = spot ? DirectX::XMFLOAT3{0, 0, 1} : DirectX::XMFLOAT3{3, 0, -4};
-        light.properties.intensity = spot ? 8.F : 1.F;
+        connection_light(world, spot);
         // Use the ordinary evaluator for both geometry and the unshifted plane.
         for (unsigned index = 0; index <= relief_modes.size(); ++index) {
             bool const  displaced = index == relief_modes.size();
@@ -677,14 +754,294 @@ ConnectionImages light_connections(Renderer& viewer, scene::RenderWorldSnapshot 
     return {std::move(clear), std::move(receiver), std::move(all)};
 }
 
+Vector rgb(platform::LinearImage const& image, std::size_t p) {
+    auto const* v = image.pixels.data() + 4 * p;
+    return {v[0], v[1], v[2]};
+}
+
+Vector difference(Vector a, Vector b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+double dot(Vector a, Vector b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+double length(Vector v) { return std::sqrt(dot(v, v)); }
+Vector xyz(DirectX::XMFLOAT3 v) { return {v.x, v.y, v.z}; }
+
+struct ReceiverSample {
+    std::size_t pixel;
+    Vector      plane, inferred, displaced;
+    Vector      view, bumped, smooth, geometric;
+};
+
+// Emit chart coordinates and normalized recess through the real material
+// lookup. This observes the sampled height, not the marcher's internal t.
+std::vector<ReceiverSample> receiver_samples(Renderer& viewer, scene::RenderWorldSnapshot const& reference,
+                                             scene::RenderWorldSnapshot mapped, core::LinearImage const& crop) {
+    auto const& camera = mapped.camera;
+    auto const  eye = xyz(camera.position);
+    auto&       wall = mapped.sections.front();
+    auto const  scale = wall.material.bump_scale;
+    test::publish(viewer, reference, true);
+    auto const attribute = [&](Output output) {
+        viewer.draw(camera, geometry_fixture_options(output));
+        return viewer.capture_linear(output);
+    };
+    auto const positions = attribute(Output::WorldPosition);
+    auto const faces = attribute(Output::GeometricNormal);
+    auto const mesh_ids = viewer.capture_surface_ids();
+    auto       frame = geometry_fixture_options(Output::WorldPosition);
+    frame.output = Output::Lighting;
+    frame.capture_guides = true;
+    frame.surface_emission = true;
+    viewer.draw(camera, frame);
+    auto const smooth = viewer.capture_linear(Output::Normals);
+    auto       diagnostic = crop;
+    for (unsigned y = 0; y < grid; ++y) {
+        for (unsigned x = 0; x < grid; ++x) {
+            auto const k = 4 * (y * grid + x);
+            diagnostic.pixels[k] = float(x) / (grid - 1);
+            diagnostic.pixels[k + 1] = float(y) / (grid - 1);
+            diagnostic.pixels[k + 2] = 1 - crop.pixels[k];
+        }
+    }
+    wall.material.emission = {1, 1, 1};
+    wall.material.emissive_texture = linear_map(diagnostic);
+    wall.material.emissive_texture.transform = wall.material.bump_texture.transform;
+    test::publish(viewer, mapped, true);
+    auto const planes = attribute(Output::WorldPosition);
+    viewer.draw(camera, frame);
+    auto const original = viewer.capture_linear(Output::Lighting);
+    auto const plane_ids = viewer.capture_surface_ids();
+    frame.normal_comparison.relief = ReliefMode::Shadowed;
+    viewer.draw(camera, frame);
+    require(viewer.frame_plan().effective.normal_comparison.relief == ReliefMode::Shadowed &&
+                viewer.capture_surface_ids().pixels == plane_ids.pixels,
+            "Expected metric lookup without changing geometry");
+    auto const                  shifted = viewer.capture_linear(Output::Lighting);
+    auto const                  normals = viewer.capture_linear(Output::Normals);
+    std::vector<ReceiverSample> samples;
+    std::vector<double>         errors;
+    double                      mean = 0, angle = 0, worst = 0, baseline = 0, unshifted = 0, projection = 0;
+    unsigned                    exits = 0;
+    for (std::size_t p = 0; p < plane_ids.pixels.size(); ++p) {
+        if (plane_ids.pixels[p] != wall.id || mesh_ids.pixels[p] != wall.id) {
+            continue;
+        }
+        auto const plane = rgb(planes, p), displaced = rgb(positions, p);
+        auto const view = normalized(difference(eye, plane));
+        auto const uv = rgb(original, p), hit = rgb(shifted, p);
+        unshifted = std::max(unshifted, std::hypot(10 * uv[0] - 5 - plane[0], 5 * uv[1] - 2.5 - plane[1]));
+        double const z = scale * hit[2];
+        Vector const inferred{plane[0] + view[0] * z / view[2], plane[1] + view[1] * z / view[2], z};
+        bool const   outside = std::abs(inferred[0]) > 5 || std::abs(inferred[1]) > 2.5;
+        exits += outside;
+        if (!outside) {
+            projection = std::max(projection, std::hypot(10 * hit[0] - 5 - inferred[0], 5 * hit[1] - 2.5 - inferred[1]));
+        }
+        auto const   bumped = normalized(rgb(normals, p)), normal = normalized(rgb(smooth, p));
+        double const degrees = std::acos(std::clamp(dot(bumped, normal), -1., 1.)) * 180 / std::numbers::pi;
+        double const error = length(difference(displaced, inferred));
+        require(std::isfinite(error) && std::isfinite(degrees) && z >= 0 && z <= scale, "Invalid receiver sample");
+        mean += error;
+        baseline += length(difference(displaced, plane));
+        angle += degrees;
+        worst = std::max(worst, degrees);
+        errors.push_back(error);
+        samples.push_back({p, plane, inferred, displaced, view, bumped, normal, normalized(rgb(faces, p))});
+    }
+    require(samples.size() > 10000, "Insufficient common receiver coverage");
+    // Distinguish a disagreement between surfaces from a missed
+    // intersection. Evaluate both interpolants at the very same XY.
+    auto const heights = [&](Vector point) {
+        double const   x = std::clamp((point[0] / 10 + .5) * (grid - 1), 0., double(grid - 1));
+        double const   y = std::clamp((point[1] / 5 + .5) * (grid - 1), 0., double(grid - 1));
+        unsigned const i = std::min(unsigned(x), grid - 2), j = std::min(unsigned(y), grid - 2);
+        double const   u = x - i, v = y - j;
+        auto const     at = [&](unsigned a, unsigned b) { return scale * (1. - crop.pixels[4 * ((j + b) * grid + i + a)]); };
+        double const   a = at(0, 0), b = at(1, 0), c = at(0, 1), d = at(1, 1);
+        double const   triangle = u + v <= 1 ? (1 - u - v) * a + u * b + v * c : (u + v - 1) * d + (1 - u) * c + (1 - v) * b;
+        return std::pair{triangle, std::lerp(std::lerp(a, b, u), std::lerp(c, d, u), v)};
+    };
+    auto const& peak = samples[std::ranges::max_element(errors) - errors.begin()];
+    auto const [triangle, bilinear] = heights(peak.displaced);
+    std::cout << std::format("Peak x={} y={} triangle_residual={} bilinear_gap={} inferred_residual={}\n", peak.pixel % positions.width,
+                             peak.pixel / positions.width, triangle - peak.displaced[2], bilinear - triangle,
+                             heights(peak.inferred).second - peak.inferred[2]);
+    std::ranges::sort(errors);
+    auto const n = samples.size();
+    EXPECT_LT(unshifted, .001);
+    EXPECT_LT(mean / n, .001);
+    EXPECT_GT(baseline / n, .01);
+    std::cout << std::format(
+        "Receiver n={} plane_m={} inferred_m={} p99_m={} max_m={} mean_deg={} max_deg={} unshifted_m={} projection_m={} exits={}\n", n,
+        baseline / n, mean / n, errors[99 * n / 100], errors.back(), angle / n, worst, unshifted, projection, exits);
+    return samples;
+}
+
+// The benchmark uses opaque, axis-aligned unit boxes. Intersect their
+// analytic slabs with the open light segment, excluding the wall itself.
+struct LightRay {
+    Vector origin, direction;
+    double limit;
+};
+
+bool blocks(LightRay ray, Vector center, Vector half) {
+    double lo = 0, hi = ray.limit;
+    for (unsigned a = 0; a < 3; ++a) {
+        double const x = center[a] - ray.origin[a], d = ray.direction[a];
+        if (d == 0) {
+            if (std::abs(x) > half[a]) {
+                return false;
+            }
+            continue;
+        }
+        lo = std::max(lo, x / d - half[a] / std::abs(d));
+        hi = std::min(hi, x / d + half[a] / std::abs(d));
+    }
+    return hi > lo;
+}
+
+bool external_blocker(LightRay ray, scene::RenderWorldSnapshot const& world) {
+    for (std::size_t i = 1; i < world.sections.size(); ++i) {
+        auto const& m = world.sections[i].transform;
+        if (blocks(ray, {m._41, m._42, m._43}, {.5 * m._11, .5 * m._22, .5 * m._33})) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool crosses_proxy(LightRay ray) {
+    if (ray.direction[2] >= 0) {
+        return false;
+    }
+    double const t = -ray.origin[2] / ray.direction[2];
+    return t > 0 && t < ray.limit && std::abs(ray.origin[0] + t * ray.direction[0]) < 5 &&
+           std::abs(ray.origin[1] + t * ray.direction[1]) < 2.5;
+}
+LightRay connection(scene::EvaluatedLight const& light, Vector point) {
+    if (light.kind == scene::LightKind::Directional) {
+        return {point, normalized(xyz(light.properties.direction)), std::numeric_limits<double>::infinity()};
+    }
+    auto const delta = difference(xyz(light.position), point);
+    return {point, normalized(delta), length(delta)};
+}
+
+// The independent reference is restricted to this isotropic, opaque
+// metallic-roughness wall and the benchmark's sun and finite spots.
+Vector highlight(LightRay ray, Vector view, Vector normal, Vector geometric, scene::EvaluatedLight const& light,
+                 assets::SurfaceMaterial const& material) {
+    auto const&  l = light.properties;
+    double const nv = dot(normal, view), nl = dot(normal, ray.direction);
+    if (nv <= 0 || nl <= 0 || dot(geometric, ray.direction) <= 0) {
+        return {};
+    }
+    double energy = l.intensity;
+    if (light.kind == scene::LightKind::Spot) {
+        if (ray.limit >= l.range) {
+            return {};
+        }
+        auto const   rad = std::numbers::pi / 180;
+        double const outer = std::cos(l.outer_degrees * rad);
+        double const t = std::clamp((-dot(xyz(l.direction), ray.direction) - outer) / (std::cos(l.inner_degrees * rad) - outer), 0., 1.);
+        energy *= t * t * (3 - 2 * t) / (ray.limit * ray.limit);
+    }
+    auto const color = xyz(l.color);
+    energy /= dot(color, {.2126, .7152, .0722});
+    double const vh = std::sqrt((1 + dot(view, ray.direction)) * .5);
+    double const alpha = double(material.roughness) * material.roughness;
+    double const projected = nl * test::reflection::ggx_control(alpha, nv, nl, vh).brdf;
+    auto const   base = xyz(material.base_color);
+    Vector       result{};
+    for (unsigned c = 0; c < 3; ++c) {
+        double const f0 = std::lerp(.04, base[c], material.metallic);
+        result[c] = energy * color[c] * projected * std::lerp(f0, 1., std::pow(1 - vh, 5));
+    }
+    return result;
+}
+
+// Hold the view ray and geometric side fixed across all six position
+// and shading combinations. Exchange the geometric side last.
+void replay(std::vector<ReceiverSample> const& samples, scene::RenderWorldSnapshot const& world,
+            std::array<ConnectionImages, 2> const& views, bool outside, unsigned pose) {
+    auto const&           material = world.sections.front().material;
+    Vector const          face{0, 0, -1};
+    std::array<double, 7> errors{};
+    double                signal = 0, baseline = 0, check = 0;
+    unsigned              supported = 0, mesh_miss = 0, plane_miss = 0, wrong = 0, inferred_miss = 0, proxy = 0, otherwise_clear = 0;
+    for (auto const& s : samples) {
+        auto const p = s.pixel;
+        require(views[0].clear.ids.pixels[p] == world.sections.front().id && views[1].clear.ids.pixels[p] == world.sections.front().id,
+                "Receiver changed between diagnostic and lighting");
+        std::array<Vector, 7> values{};
+        for (auto const& light : world.lights) {
+            std::array const rays{connection(light, s.plane), connection(light, s.inferred), connection(light, s.displaced)};
+            auto const       response = [&](LightRay ray, Vector n, Vector g) { return highlight(ray, s.view, n, g, light, material); };
+            std::array const h{response(rays[0], s.bumped, face),       response(rays[1], s.bumped, face),
+                               response(rays[2], s.bumped, face),       response(rays[0], s.smooth, face),
+                               response(rays[1], s.smooth, face),       response(rays[2], s.smooth, face),
+                               response(rays[2], s.smooth, s.geometric)};
+            for (unsigned k = 0; k < values.size(); ++k) {
+                for (unsigned c = 0; c < 3; ++c) {
+                    values[k][c] += h[k][c];
+                }
+            }
+            if (world.lights.size() == 1 && views[0].receiver.image.pixels[4 * p] > 1e-5F &&
+                views[1].receiver.image.pixels[4 * p] > 1e-5F) {
+                ++supported;
+                bool const plane = external_blocker(rays[0], world);
+                bool const estimated = external_blocker(rays[1], world);
+                bool const mesh = external_blocker(rays[2], world);
+                auto const dark = [&](ConnectionImages const& v) {
+                    return v.all.image.pixels[4 * p] < .5F * v.receiver.image.pixels[4 * p];
+                };
+                mesh_miss += mesh != dark(views[0]);
+                plane_miss += plane != dark(views[1]);
+                wrong += plane != mesh;
+                inferred_miss += estimated != mesh;
+                otherwise_clear += !estimated;
+                proxy += !estimated && crosses_proxy(rays[1]);
+            }
+        }
+        auto const actual = rgb(views[0].clear.image, p);
+        auto const mapped = rgb(views[1].clear.image, p);
+        for (unsigned c = 0; c < 3; ++c) {
+            signal += actual[c];
+            baseline += mapped[c];
+            check += std::abs(values[0][c] - mapped[c]);
+            for (unsigned k = 0; k < values.size(); ++k) {
+                errors[k] += std::abs(values[k][c] - actual[c]);
+            }
+        }
+    }
+    require(signal > 0 && baseline > 0, "Cannot normalize a dark replay");
+    for (auto& err : errors) {
+        err /= signal;
+        require(std::isfinite(err), "Invalid crossed response");
+    }
+    auto const light = world.lights.size() == 1 ? world.lights.front().entity : 0u;
+    EXPECT_LE(check / baseline, .005);
+    EXPECT_LE(errors.back(), .005);
+    if (world.lights.size() == 1) {
+        EXPECT_GT(supported, 0u);
+        EXPECT_LE(mesh_miss, .005 * supported);
+        EXPECT_LE(plane_miss, .005 * supported);
+    } else {
+        EXPECT_LE(errors[1], .05) << "Inferred position with the mapped shading normal";
+    }
+    std::cout << std::format(
+        "Replay outside={} pose={} light={} signal={} check={} plane={} inferred={} moved={} smooth={} inferred_smooth={} both={} mesh={} supported={} plane_miss={} mesh_miss={} wrong={} inferred_miss={} clear={} proxy={}\n",
+        outside, pose, light, signal / (3 * samples.size()), check / baseline, errors[0], errors[1], errors[2], errors[3], errors[4],
+        errors[5], errors[6], supported, plane_miss, mesh_miss, wrong, inferred_miss, otherwise_clear, proxy);
+}
+
 void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& plane, std::shared_ptr<assets::MeshAsset const> geometry,
-                         bool outside, unsigned pose) {
+                         core::LinearImage const& crop, bool outside, unsigned pose) {
     auto  reference = plane;
     auto& panel = reference.sections.front();
     panel.mesh = std::move(geometry);
     panel.material.bump_texture = {};
     panel.material.bump_scale = 0;
-    auto mapped = plane;
+    SCOPED_TRACE(std::format("outside={} pose={}", outside, pose));
+    auto const samples = receiver_samples(viewer, reference, plane, crop);
+    auto       mapped = plane;
     // Sum each emitter at each shadow setting before taking absolute
     // differences. A fully occluded light can have zero reference signal.
     std::array<std::vector<double>, 2> sums;
@@ -701,6 +1058,7 @@ void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& pla
         reference.lights = mapped.lights;
         std::array const views{light_connections(viewer, reference, ReliefMode::Current),
                                light_connections(viewer, mapped, ReliefMode::Shadowed)};
+        replay(samples, mapped, views, outside, pose);
         for (unsigned v = 0; v < 2; ++v) {
             auto const& view = views[v];
             if (i == 0) {
@@ -778,13 +1136,24 @@ void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& pla
 }
 
 TEST(RendererReliefGpu, LabBenchmarkReceivers) {
+    // The same slab intersects a sun ray but lies beyond the spot.
+    EXPECT_FALSE(blocks({{0, 0, 0}, {0, 0, -1}, 4}, {0, 0, -5}, {1, 1, .25}));
+    EXPECT_TRUE(blocks({{0, 0, 0}, {0, 0, -1}, 10}, {0, 0, -5}, {1, 1, .25}));
     auto const source =
         test::fixtures().parent_path().parent_path() / "projects/Lab/Content/Source/HiddenAlley/textures/hidden_alley_facade_01_disp.png";
     if (!std::filesystem::exists(source)) {
         GTEST_SKIP() << "Local Hidden Alley height image unavailable";
     }
-    auto const crop = crop_height(source);
-    auto       binding = linear_map(crop);
+    auto const [crop, stress] = [&] {
+        std::ifstream             stream(source, std::ios::binary);
+        std::vector<std::uint8_t> bytes(std::filesystem::file_size(source));
+        require(bool(stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))),
+                "Read the Lab displacement image");
+        auto const decoded = platform::decode_texture_unorm(bytes);
+        require(decoded.width == 4096 && decoded.height == 4096, "Unexpected Lab height dimensions");
+        return std::pair{crop_height(decoded, false), crop_height(decoded, true)};
+    }();
+    auto binding = linear_map(crop);
     binding.transform.scale = {float(grid - 1) / grid, float(grid - 1) / grid};
     binding.transform.offset = {.5F / grid, .5F / grid};
     test::TestDirectory evidence;
@@ -870,7 +1239,14 @@ TEST(RendererReliefGpu, LabBenchmarkReceivers) {
                     EXPECT_TRUE(capture(ReliefMode::Current, "return").image.pixels == baseline.image.pixels);
                 }
                 if (scale == .6F) {
-                    isolate_connections(viewer, world, geometry, outside, pose);
+                    std::cout << "Tile central\n";
+                    isolate_connections(viewer, world, geometry, crop, outside, pose);
+                    auto  alternate = world;
+                    auto& map = alternate.sections.front().material.bump_texture;
+                    map = linear_map(stress);
+                    map.transform = binding.transform;
+                    std::cout << "Tile stress\n";
+                    isolate_connections(viewer, alternate, measured_panel(stress, scale), stress, outside, pose);
                 }
             }
         }

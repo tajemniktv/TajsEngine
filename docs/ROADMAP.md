@@ -127,9 +127,12 @@ screen in 13 of 36 benchmark comparisons. Keep it opt-in.
 The [light connection comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271060388)
 found an error under a spot light even with shadows off on a flat recess.
 The shadow rays matched the supplied points, but the planar and displaced
-receivers saw different blockers. Compare position and shading frame
-independently before changing the connection used for lighting and
-visibility. Glossy interreflection remains unverified.
+receivers saw different blockers. In the [independent replay](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271271315),
+changing the position alone brought all twelve unshadowed views below
+5% error. The inferred point still missed a displaced hit by 24.6 mm,
+and the original plane could block the connection. Compare how a ray
+leaves local relief and reaches external casters against explicit geometry
+before extending the approximation. Glossy interreflection remains unverified.
 Software primary rays still miss the ideal radiance target on tilted
 surfaces after guide quantization. Layered materials and other input
 producers remain open.
