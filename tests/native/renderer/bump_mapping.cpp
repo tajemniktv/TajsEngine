@@ -523,6 +523,260 @@ struct ReliefCapture {
     SurfaceIdImage        ids;
 };
 
+// Keep light evaluation separate from the decision to block a connection.
+ReliefCapture direct_capture(Renderer& viewer, scene::RenderWorldSnapshot const& world, ReliefMode mode, bool shadows) {
+    FrameOptions frame{.technique = shadows ? Technique::RayTraced : Technique::Off, .ambient_occlusion = false};
+    frame.environment_lighting = frame.visible_background = frame.surface_emission = false;
+    frame.transmission = frame.participating_media = false;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.normal_comparison.relief = mode;
+    select_frame_output(frame, Output::DirectSpecular);
+    viewer.draw(world.camera, frame);
+    auto const& plan = viewer.frame_plan();
+    require(plan.available() && test::visibility_buffer.matches(plan) && plan.effective.normal_comparison.relief == mode &&
+                plan.visibility.effective == (shadows ? FrameProvider::RayTracedShadows : FrameProvider::UnoccludedLights),
+            "Expected raster direct specular with the selected visibility provider");
+    bool const sun = world.lights.front().kind == scene::LightKind::Directional;
+    EXPECT_EQ(plan.executes(Stage::Visibility), shadows && sun);
+    EXPECT_EQ(plan.trace_local_shadows, shadows && (!sun || world.lights.size() > 1));
+    EXPECT_FALSE(plan.executes(Stage::Shadow) || plan.executes(Stage::LocalShadows));
+    if (!shadows) {
+        EXPECT_FALSE(plan.executes(Stage::LocalShadowMask));
+    }
+    return {viewer.capture_linear(Output::DirectSpecular), viewer.capture_surface_ids()};
+}
+
+// Orthographic V=N. The recessed chart has no slope or material variation.
+// The only possible change to unoccluded light is its connection to the hit.
+double clear_specular(bool spot, double x, double z) {
+    double const d2 = (3 - x) * (3 - x) + (4 + z) * (4 + z);
+    double const cosine = spot ? (4 + z) / std::sqrt(d2) : .8;
+    double const t = std::clamp((cosine - .5) / (std::sqrt(.75) - .5), 0., 1.);
+    double const incident = spot ? 8 * t * t * (3 - 2 * t) / d2 : 1.;
+    return incident * cosine * test::reflection::ggx_control(.25, 1, cosine, std::sqrt((1 + cosine) / 2)).brdf;
+}
+
+TEST(RendererReliefGpu, RecessedLightConnection) {
+    graphics::Device   device(test::validation());
+    Renderer           viewer(device, test::shader_assets());
+    constexpr unsigned columns = 1024, rows = 9;
+    viewer.resize(columns, rows);
+    auto  world = test::world();
+    auto& camera = world.camera;
+    camera.position = {0, 0, -6};
+    camera.projection_kind = scene::CameraProjection::Orthographic;
+    camera.orthographic_width_m = 2;
+    camera.orthographic_height_m = 2.F * rows / columns;
+    world.sections = {test::section(73), test::section(74)};
+    auto& wall = world.sections[0];
+    auto& shutter = world.sections[1];
+    wall.mesh = shutter.mesh = sheet();
+    wall.authored_outward_normals = shutter.authored_outward_normals = false;
+    shutter.material.double_sided = true;
+    test::set_scale(shutter, {.12F, 1, 1});
+    wall.material.base_color = {1, 1, 1};
+    wall.material.metallic = 1;
+    wall.material.roughness = .5F;
+    auto const black = linear_map({2, 2, std::vector<float>(16, 0)});
+    auto&      light = world.lights.front();
+    light.entity = 90;
+    light.properties.color = {1, 1, 1};
+    light.properties.shadows = true;
+    light.properties.range = 10;
+    light.properties.inner_degrees = 30;
+    light.properties.outer_degrees = 60;
+    light.position = {3, 0, -4};
+    struct Stop {
+        float x, z;
+    };
+    for (bool spot : {true, false}) {
+        light.kind = spot ? scene::LightKind::Spot : scene::LightKind::Directional;
+        light.properties.direction = spot ? DirectX::XMFLOAT3{0, 0, 1} : DirectX::XMFLOAT3{3, 0, -4};
+        light.properties.intensity = spot ? 8.F : 1.F;
+        // Use the ordinary evaluator for both geometry and the unshifted plane.
+        for (unsigned index = 0; index <= relief_modes.size(); ++index) {
+            bool const  displaced = index == relief_modes.size();
+            auto const  mode = displaced ? ReliefMode::Current : relief_modes[index];
+            float const z = displaced ? .6F : 0.F;
+            test::set_translation(wall, {0, 0, z});
+            wall.material.bump_texture = displaced ? assets::TextureBinding{} : black;
+            wall.material.bump_scale = displaced ? 0.F : .6F;
+            test::set_translation(shutter, {5, 0, -2});
+            test::publish(viewer, world, true);
+            auto const clear = direct_capture(viewer, world, mode, false);
+            auto const label = displaced ? "geometry" : relief_names[static_cast<unsigned>(mode)];
+            for (auto stop : {Stop{1.5F, -2}, Stop{1.8F, -2}, Stop{3.75F, -5}, Stop{5, -2}}) {
+                SCOPED_TRACE(std::format("spot={} {} x={} z={}", spot, label, stop.x, stop.z));
+                test::set_translation(shutter, {stop.x, 0, stop.z});
+                test::publish(viewer, world, true);
+                auto const lit = direct_capture(viewer, world, mode, true);
+                ASSERT_TRUE(lit.ids.pixels == clear.ids.pixels);
+                unsigned blocked = 0, wrong = 0, clear_misses = 0, left = 0, right = 0;
+                double   total = 0, error = 0;
+                for (unsigned i = 0; i < columns; ++i) {
+                    double const   x = (i + .5) * 2 / columns - 1;
+                    unsigned const p = columns * (rows / 2) + i;
+                    ASSERT_EQ(clear.ids.pixels[p], 73u);
+                    double const expected = clear_specular(spot, x, z);
+                    double const target = clear_specular(spot, x, .6);
+                    double const value = clear.image.pixels[4 * p];
+                    total += target;
+                    error += std::abs(value - target);
+                    clear_misses += std::abs(value - target) > .005 * target + 1e-5;
+                    bool const dark = lit.image.pixels[4 * p] < expected * .5;
+                    auto const intercept = [&](double depth) { return x + (depth - stop.z) * (spot ? (3 - x) / (4 + depth) : .75); };
+                    auto const covered = [&](double depth) { return (!spot || stop.z > -4) && std::abs(intercept(depth) - stop.x) < .12; };
+                    blocked += dark;
+                    wrong += dark != covered(.6);
+                    if (dark != covered(z)) {
+                        // Width of two camera pixels projected to the shutter.
+                        double const width = 4. / columns * (spot ? (4 + stop.z) / (4 + z) : 1.);
+                        ASSERT_LE(std::abs(std::abs(intercept(z) - stop.x) - .12), width) << i;
+                        ++(intercept(z) < stop.x ? left : right);
+                    }
+                    for (unsigned c = 0; c < 3; ++c) {
+                        ASSERT_NEAR(clear.image.pixels[4 * p + c], expected, .005 * expected + 1e-5) << i;
+                        double const response = dark ? 0. : expected;
+                        ASSERT_NEAR(lit.image.pixels[4 * p + c], response, .005 * response + 1e-5) << i;
+                    }
+                }
+                EXPECT_LE(left, 2u);
+                EXPECT_LE(right, 2u);
+                if (!displaced && stop.x < 2) {
+                    EXPECT_GT(wrong, 100u);
+                }
+                if (!displaced && spot) {
+                    EXPECT_GT(clear_misses, 100u);
+                }
+                std::cout << std::format(
+                    "Connection spot={} surface={} shutter={} clear_relative={} clear_misses={} blocked={} edge_misses={} displaced_misses={} mask={} inline={}\n",
+                    spot, label, stop.x, error / total, clear_misses, blocked, left + right, wrong,
+                    viewer.frame_plan().executes(Stage::LocalShadowMask), viewer.frame_plan().inline_local_shadows());
+            }
+        }
+    }
+}
+
+// Hold the camera population fixed. First allow only the receiver to
+// cast, then measure what external casters remove from the remaining light.
+struct ConnectionImages {
+    ReliefCapture clear, receiver, all;
+};
+
+ConnectionImages light_connections(Renderer& viewer, scene::RenderWorldSnapshot world, ReliefMode mode) {
+    test::publish(viewer, world, true);
+    auto clear = direct_capture(viewer, world, mode, false);
+    auto all = direct_capture(viewer, world, mode, true);
+    for (std::size_t i = 1; i < world.sections.size(); ++i) {
+        world.sections[i].casts_shadows = false;
+    }
+    test::publish(viewer, world, true);
+    auto receiver = direct_capture(viewer, world, mode, true);
+    require(clear.ids.pixels == receiver.ids.pixels && clear.ids.pixels == all.ids.pixels, "Shadow participation changed a camera hit");
+    return {std::move(clear), std::move(receiver), std::move(all)};
+}
+
+void isolate_connections(Renderer& viewer, scene::RenderWorldSnapshot const& plane, std::shared_ptr<assets::MeshAsset const> geometry,
+                         bool outside, unsigned pose) {
+    auto  reference = plane;
+    auto& panel = reference.sections.front();
+    panel.mesh = std::move(geometry);
+    panel.material.bump_texture = {};
+    panel.material.bump_scale = 0;
+    auto mapped = plane;
+    // Sum each emitter at each shadow setting before taking absolute
+    // differences. A fully occluded light can have zero reference signal.
+    std::array<std::vector<double>, 2> sums;
+    std::array<SurfaceIdImage, 2>      ids;
+    for (std::size_t i = 0; i <= plane.lights.size(); ++i) {
+        bool const combined = i == plane.lights.size();
+        auto const light = combined ? 0u : plane.lights[i].entity;
+        SCOPED_TRACE(std::format("outside={} pose={} light={}", outside, pose, light));
+        if (combined) {
+            mapped.lights = plane.lights;
+        } else {
+            mapped.lights = {plane.lights[i]};
+        }
+        reference.lights = mapped.lights;
+        std::array const views{light_connections(viewer, reference, ReliefMode::Current),
+                               light_connections(viewer, mapped, ReliefMode::Shadowed)};
+        for (unsigned v = 0; v < 2; ++v) {
+            auto const& view = views[v];
+            if (i == 0) {
+                ids[v] = view.all.ids;
+                sums[v].resize(view.all.image.pixels.size() * 3);
+            }
+            ASSERT_TRUE(ids[v].pixels == view.all.ids.pixels);
+            std::size_t index = 0;
+            for (auto image : {&view.clear, &view.receiver, &view.all}) {
+                for (std::size_t p = 0; p < ids[v].pixels.size(); ++p) {
+                    if (ids[v].pixels[p] != panel.id) {
+                        continue;
+                    }
+                    for (unsigned c = 0; c < 3; ++c) {
+                        double const value = image->image.pixels[4 * p + c];
+                        require(std::isfinite(value) && value >= 0, "Nonfinite or negative direct light");
+                        auto& sum = sums[v][index++];
+                        if (combined) {
+                            if (std::abs(value - sum) > .005 * sum + 1e-5) {
+                                FAIL() << "Emitter sum " << sum << " vs " << value << " at pixel " << p << " surface " << v;
+                            }
+                        } else {
+                            sum += value;
+                        }
+                    }
+                }
+            }
+        }
+        unsigned count = 0, supported = 0, leaked = 0, lost = 0;
+        double   signal = 0, clear = 0, self = 0, external = 0, total = 0;
+        for (std::size_t p = 0; p < ids[0].pixels.size(); ++p) {
+            if (ids[0].pixels[p] != panel.id || ids[1].pixels[p] != panel.id) {
+                continue;
+            }
+            ++count;
+            auto const& a = views[0];
+            auto const& b = views[1];
+            // One hard light only. Both surfaces must have a measurable
+            // pre-blocker response to infer visibility from radiance.
+            if (!combined && a.receiver.image.pixels[4 * p] > 1e-5F && b.receiver.image.pixels[4 * p] > 1e-5F) {
+                ++supported;
+                auto const reaches = [p](ConnectionImages const& v) {
+                    double const ratio = v.all.image.pixels[4 * p] / v.receiver.image.pixels[4 * p];
+                    require(ratio <= .005 || std::abs(ratio - 1) <= .005, "Expected binary external visibility for one hard light");
+                    return ratio > .5;
+                };
+                bool const visible = reaches(a);
+                bool const estimated = reaches(b);
+                leaked += estimated && !visible;
+                lost += visible && !estimated;
+            }
+            for (unsigned c = 0; c < 3; ++c) {
+                auto const   k = 4 * p + c;
+                double const unoccluded = double(b.clear.image.pixels[k]) - a.clear.image.pixels[k];
+                double const receiver = double(b.receiver.image.pixels[k]) - a.receiver.image.pixels[k];
+                double const final = double(b.all.image.pixels[k]) - a.all.image.pixels[k];
+                signal += a.all.image.pixels[k];
+                clear += std::abs(unoccluded);
+                self += std::abs(receiver - unoccluded);
+                external += std::abs(final - receiver);
+                total += std::abs(final);
+            }
+        }
+        ASSERT_GT(count, 10000u);
+        if (combined) {
+            EXPECT_GT(signal, 0.);
+        } else {
+            EXPECT_GT(supported, 0u);
+        }
+        double const n = 3. * count;
+        std::cout << std::format(
+            "Isolate outside={} pose={} light={} pixels={} signal={} clear={} self={} external={} mae={} supported={} leaked={} lost={}\n",
+            outside, pose, light, count, signal / n, clear / n, self / n, external / n, total / n, supported, leaked, lost);
+    }
+}
+
 TEST(RendererReliefGpu, LabBenchmarkReceivers) {
     auto const source =
         test::fixtures().parent_path().parent_path() / "projects/Lab/Content/Source/HiddenAlley/textures/hidden_alley_facade_01_disp.png";
@@ -614,6 +868,9 @@ TEST(RendererReliefGpu, LabBenchmarkReceivers) {
                     }
                     EXPECT_TRUE(changed);
                     EXPECT_TRUE(capture(ReliefMode::Current, "return").image.pixels == baseline.image.pixels);
+                }
+                if (scale == .6F) {
+                    isolate_connections(viewer, world, geometry, outside, pose);
                 }
             }
         }

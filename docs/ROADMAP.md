@@ -122,9 +122,14 @@ Which roughness those points carry and where they project also changed
 the result. The [raster height experiment](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8270901838)
 needed a light query at the camera crossing to recover the tested
 openings within two columns per boundary. It still missed the 5% error
-screen in 13 of 36 benchmark comparisons. Keep it opt-in. Separate local
-lighting and external occlusion from lookup error against displaced
-geometry before extending the model. Glossy interreflection remains unverified.
+screen in 13 of 36 benchmark comparisons. Keep it opt-in.
+
+The [light connection comparison](https://github.com/tajemniktv/TajsEngine/issues/320#issuecomment-8271060388)
+found an error under a spot light even with shadows off on a flat recess.
+The shadow rays matched the supplied points, but the planar and displaced
+receivers saw different blockers. Compare position and shading frame
+independently before changing the connection used for lighting and
+visibility. Glossy interreflection remains unverified.
 Software primary rays still miss the ideal radiance target on tilted
 surfaces after guide quantization. Layered materials and other input
 producers remain open.
