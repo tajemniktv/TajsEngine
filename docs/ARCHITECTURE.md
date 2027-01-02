@@ -2700,9 +2700,10 @@ reflection or probe still evaluates the secondary receiver's own lobes,
 emission and analytic lighting. Incident environment remains a shared
 input. Glossy hits follow the requested shadow policy even if the primary
 receiver needs no shadow map. Probes always test direct visibility.
-Screen estimates use the visible surface's lighting buffers. A separate
-source can retain hidden emission, but missing direct lobes and off-screen
-light paths cannot be recovered from those buffers.
+Screen estimates use the visible surface's lighting buffers. Their
+receivers can still require direct lighting and shadow visibility when
+the corresponding camera contributions are hidden. Occluded and
+off-screen hits remain unavailable to these estimators.
 
 Primary and secondary composable hits share the direct response and
 approximate absorption through a slab. Both scale mesh-space
@@ -3002,9 +3003,13 @@ queries. Physics uses its own collision shapes.
 
 Screen-space diffuse gathers current opaque direct diffuse and emission.
 It replaces covered directions and never reads its own result. Screen
-reflections read pre-composition radiance. Only a screen tracer with hidden
-camera emission needs a separate source containing that emission. Both
-sources exclude reconstruction and presentation.
+reflections read pre-composition radiance. Shared surface shading selects
+camera and source lobes from the same evaluated response. When camera
+controls hide emission, direct lobes, transmission or diffuse environment
+response, screen reflections can read a separate source with those terms
+intact. It retains the slab approximation and authored occlusion. Ambient
+visibility only attenuates eligible residual diffuse environment light.
+Both sources exclude reconstruction and presentation.
 
 Screen refraction transmits the visible opaque surface image. It respects
 hidden surface emission on that image and cannot recover off-screen or
@@ -3095,6 +3100,11 @@ frame takes only the remaining samples.
 Raster-assisted paths share one jittered first hit per batch, so raising the
 batch size can reduce silhouette coverage at the same accumulated sample count.
 Independent software camera rays sample each path separately.
+Raster-assisted TajsPT reads filtered roughness from the guide and samples
+metallic and base color again at the resident base. Under minification
+even channels in one packed texture can describe different footprints.
+The path reader requires full material residency. Changing streaming
+budgets cannot resolve this discrepancy.
 
 Hardware and software hits use one
 [guide writer](../engine/renderer/frame/primary-targets.slang). It preserves

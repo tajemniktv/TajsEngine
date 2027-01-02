@@ -23,7 +23,7 @@ uint2 local_blockers(Surface input, float3 normal)
     const GpuMaterialLayers layers = surface_layers(input);
     if (material_is_unlit(layers))
         return 0u;
-    const bool back = material_uses_hair(layers) ? direct_specular_enabled() : back_transmission != 0u;
+    const bool back = material_uses_hair(layers) ? (direct_specular_enabled() || separate_reflection_source()) : back_transmission != 0u;
     const float bias = world_ray_bias(input.world);
     const uint4 tile = receiver_tile(input.position.xy);
     DirectLightSampler samples = direct_light_sampler(input.world);

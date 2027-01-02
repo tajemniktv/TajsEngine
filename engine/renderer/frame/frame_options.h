@@ -358,11 +358,15 @@ struct FrameOptions {
                (!visible_background ? 1U << 13U : 0U) | (!transmission ? 1U << 14U : 0U) | (!participating_media ? 1U << 15U : 0U);
     }
     [[nodiscard]] constexpr bool allows_analytic_lighting(bool back_transmission = true) const {
-        return scene::has_analytic_receiver(direct_diffuse, direct_specular, transmission, back_transmission);
+        return (output == Output::Lighting && !path_transport &&
+                (uses_screen_diffuse() || specular_indirect == scene::SpecularIndirect::ScreenSpace)) ||
+               scene::has_analytic_receiver(direct_diffuse, direct_specular, transmission, back_transmission);
     }
     [[nodiscard]] constexpr bool has_reflections() const { return scene::uses_scene_reflections(specular_indirect); }
     [[nodiscard]] constexpr bool separate_reflection_source() const {
-        return !surface_emission && needs_specular_response() && specular_indirect == scene::SpecularIndirect::ScreenSpace;
+        return needs_specular_response() && specular_indirect == scene::SpecularIndirect::ScreenSpace &&
+               (!surface_emission || !direct_diffuse || !direct_specular || !transmission ||
+                (environment_lighting && diffuse_indirect == scene::DiffuseIndirect::Off));
     }
     [[nodiscard]] constexpr bool uses_probes() const { return scene::uses_diffuse_probes(diffuse_indirect); }
     [[nodiscard]] constexpr bool uses_screen_diffuse() const { return scene::uses_screen_diffuse(diffuse_indirect); }

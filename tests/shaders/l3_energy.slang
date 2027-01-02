@@ -45,8 +45,7 @@ void L3Energy(uint3 id : SV_DispatchThreadID)
     [unroll] for (uint sideIndex = 0; sideIndex < 2; ++sideIndex)
     {
         const float3 l = float3(xy, sideIndex == 0u ? z : -z);
-        float3 diffuse;
-        float3 direct = pbr_composable_direct(m, m.normal, v, l, enabled, diffuse);
+        float3 direct = pbr_composable_direct(m, m.normal, v, l, enabled).total();
         float3 path = path_evaluate_direct(m, boundary, m.normal, v, l, enabled);
         power[sideIndex * 2u] = direct.x;
         power[sideIndex * 2u + 1u] = path.x;

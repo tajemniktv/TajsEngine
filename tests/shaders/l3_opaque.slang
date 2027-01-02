@@ -143,16 +143,15 @@ void L3OpeningPower(uint3 id : SV_DispatchThreadID)
     m.ior = 1.5;
     m.roughness = id.x < elevations * azimuths ? .25 : .5;
     const SurfaceLobes enabled = {true, true, true};
-    float3 diffuse;
     float4 value = 0.0;
-    value.x = pbr_composable_direct(m, geometric, view, light, enabled, diffuse).x;
+    value.x = pbr_composable_direct(m, geometric, view, light, enabled).total().x;
     for (uint k = 0; k < 3u; ++k)
     {
         for (uint wall = 0; wall < 2u; ++wall)
         {
             const float3 mapped = float3(wall == 0u ? .6 : -.6, 0, .8);
             m.normal = pbr_shading_normal(mapped, geometric, view, policies[k]);
-            value[k + 1u] += .5 * pbr_composable_direct(m, geometric, view, light, enabled, diffuse).x;
+            value[k + 1u] += .5 * pbr_composable_direct(m, geometric, view, light, enabled).total().x;
         }
     }
     results[id.x] = value;

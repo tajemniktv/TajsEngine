@@ -124,8 +124,7 @@ constexpr unsigned pass_constant_count = 16;
 
 constexpr bool diffuse_inputs(FrameOptions const& frame) { return frame.uses_screen_diffuse() || frame.diffuse_view(); }
 
-// Only screen reflections that need hidden emitters require a distinct
-// radiance source. It follows the specular response in the MRT layout.
+// A screen source differing from camera radiance follows the specular response.
 constexpr unsigned diffuse_output = 1U;
 constexpr unsigned specular_output = 2U;
 constexpr unsigned reflection_source_output = 4U;

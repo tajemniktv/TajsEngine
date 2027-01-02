@@ -918,6 +918,110 @@ TEST(RendererIndirectRouteGpu, SourceProjectionFollowsReaderAndSurfaceChanges) {
     measure(GeometryQuality::Inactive, ReceiverSource::Map, false);
 }
 
+TEST(RendererIndirectRouteGpu, AuthoredSceneLightingBaseline) {
+    graphics::Device device(test::validation());
+    for (auto name : {"MaterialStudio.tscene", "Courtyard.tscene"}) {
+        SCOPED_TRACE(name);
+        auto const level = scene::open_scene(test::lab_level(name));
+        auto const world = scene::extract_render_world(level.document, level.assets);
+        ASSERT_GE(world.sections.size(), 10U);
+        ASSERT_FALSE(world.lights.empty());
+        Renderer view(device, test::shader_assets());
+        view.resize(160, 90);
+        static_cast<void>(test::publish(view, world, true));
+        platform::LinearImage initial;
+        for (auto mode : {"screen", "ray", "path", "return"}) {
+            SCOPED_TRACE(mode);
+            bool const   path = std::string_view(mode) == "path", ray = std::string_view(mode) == "ray";
+            FrameOptions frame{.technique = Technique::RayTraced, .ambient_occlusion = false};
+            frame.path_transport = path;
+            frame.reference_samples = 1;
+            frame.reference_bounces = 2;
+            frame.specular_indirect = ray || path ? scene::SpecularIndirect::RayTraced : scene::SpecularIndirect::ScreenSpace;
+            frame.diffuse_indirect = ray || path ? scene::DiffuseIndirect::Environment : scene::DiffuseIndirect::ScreenSpace;
+            view.reset_surface_history();
+            view.draw(world.camera, frame, FrameExecution::Wait);
+            auto const completed = view.latest_completed_frame();
+            ASSERT_TRUE(completed && completed->frame_id == view.last_recorded_frame_id());
+            auto const& plan = completed->plan;
+            ASSERT_TRUE(plan.available());
+            ASSERT_EQ(plan.primary.effective, FrameProvider::HardwareRaster);
+            ASSERT_EQ(plan.integrates_paths(), path);
+            if (path) {
+                EXPECT_EQ(completed->path_samples_generated, 1U);
+            } else {
+                EXPECT_EQ(plan.visibility.effective, FrameProvider::RayTracedShadows);
+                EXPECT_EQ(plan.diffuse.effective, ray ? FrameProvider::EnvironmentDiffuse : FrameProvider::ScreenSpaceDiffuse);
+                EXPECT_EQ(plan.specular.effective, ray ? FrameProvider::RayTracedReflections : FrameProvider::ScreenSpaceReflections);
+            }
+            auto const ids = view.capture_surface_ids();
+            auto const absent =
+                std::ranges::count_if(world.sections, [&](auto const& row) { return !std::ranges::contains(ids.pixels, row.id); });
+            auto const covered = std::ranges::count_if(ids.pixels, [](auto id) { return id != 0; });
+            EXPECT_GT(covered, 0);
+            auto const            image = view.capture_linear();
+            std::array<double, 3> sum{};
+            float                 peak = 0;
+            for (size_t i = 0; i < image.pixels.size(); ++i) {
+                if (i % 4 == 3)
+                    continue;
+                float const value = image.pixels[i];
+                ASSERT_TRUE(std::isfinite(value) && value >= 0);
+                sum[i % 4] += value;
+                peak = std::max(peak, value);
+            }
+            EXPECT_GT(peak, 0.F);
+            auto const& mips = view.material_mips();
+            std::cout << std::format(
+                "{} {} {} sections={} lights={} absent={} covered={} textures={} streamed={} visibility={} slots={} samples={} sum={},{},{} peak={}\n",
+                name, mode, completed->shader_variant(), world.sections.size(), world.lights.size(), absent, covered,
+                view.footprints().textures.size(), mips.streamed, plan.executes(Stage::Visibility), plan.indirect.reflection_slots,
+                completed->path_samples_generated, sum[0], sum[1], sum[2], peak);
+            if (std::string_view(mode) == "screen")
+                initial = image;
+            else if (std::string_view(mode) == "return")
+                test::require_close_images(
+                    image, initial, 3, [](float, float expected) { return .002F * std::abs(expected) + 1e-6F; },
+                    "Screen estimates after changing transport");
+            if (std::string_view(mode) != "return")
+                continue;
+            // Keep the receiver IDs fixed. Measure camera direct light, then
+            // remove a real source with the same camera contributions hidden.
+            frame.direct_diffuse = frame.direct_specular = false;
+            auto const delta = [&](platform::LinearImage const& before) {
+                view.reset_surface_history();
+                view.draw(world.camera, frame, FrameExecution::Wait);
+                EXPECT_EQ(view.capture_surface_ids().pixels, ids.pixels);
+                auto                  after = view.capture_linear();
+                std::array<double, 3> change{};
+                for (size_t i = 0; i < ids.pixels.size(); ++i)
+                    if (ids.pixels[i])
+                        for (unsigned c = 0; c < 3; ++c)
+                            change[c] += std::abs(double(before.pixels[4 * i + c]) - after.pixels[4 * i + c]);
+                std::cout << std::format("{} absolute receiver change {},{},{}\n", name, change[0], change[1], change[2]);
+                EXPECT_GT(change[0] + change[1] + change[2], .01);
+                return after;
+            };
+            auto       hidden = delta(image);
+            auto       dark = world;
+            bool const studio = std::string_view(name) == "MaterialStudio.tscene";
+            auto const source = std::ranges::find(dark.lights, studio ? 7U : 57U, &scene::EvaluatedLight::entity);
+            ASSERT_NE(source, dark.lights.end());
+            if (studio) {
+                using namespace DirectX;
+                XMFLOAT3 local;
+                XMStoreFloat3(&local, XMVector3TransformCoord(XMLoadFloat3(&source->position), world.camera.view()));
+                double const ndc = local.x / (local.z * std::tan(world.camera.vertical_fov_degrees * std::numbers::pi / 360) * 160 / 90);
+                ASSERT_GT(ndc, 1.);
+                std::cout << "Cross light projected x=" << ndc << '\n';
+            }
+            source->properties.intensity = 0;
+            static_cast<void>(test::publish(view, dark, true));
+            static_cast<void>(delta(hidden));
+        }
+    }
+}
+
 TEST(RendererIndirectRouteGpu, IndirectProvidersAndCoverage) {
     graphics::Device device(test::validation());
     if (!device.timestamp_frequency() || !graphics::graphics_diagnostics_options().gpu_timestamps) {

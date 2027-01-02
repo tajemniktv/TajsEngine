@@ -338,6 +338,60 @@ void boundaries(renderer::Renderer& viewer) {
         wanted[c] = white[c] * std::exp(-2 * std::array{.2, .4, .7}[c]);
     expect(reference(viewer, world), wanted, .00001,
            "Depth-one path must cross two independent null meshes and integrate the actual two-metre Beer distance");
+    // The first intersection is a null boundary, not the owner of the
+    // radiance. Check an endpoint, then a free flight before a sky miss.
+    auto sample = [&](renderer::FrameOptions f, renderer::TransportTerm term) {
+        viewer.reset_surface_history();
+        viewer.draw(world.camera, f);
+        auto const done = viewer.latest_completed_frame();
+        test::check_path_sample(*done, viewer.capture_linear(), term);
+        require(done->path_inspection.has_value(), "Missing null-interface path sample");
+        auto const& hit = *done->path_inspection;
+        EXPECT_EQ(hit.state, renderer::PathSampleInspection::State::Hit);
+        EXPECT_NEAR(hit.position[2], -1., .00001);
+        return hit;
+    };
+    renderer::FrameOptions pick;
+    pick.primary_visibility = scene::PrimaryVisibility::SoftwareRay;
+    pick.path_transport = true;
+    pick.reference_samples = pick.reference_bounces = 1;
+    pick.path_pixel = std::array{extent / 2, extent / 2};
+    auto const sky = sample(pick, renderer::TransportTerm::Background);
+    for (unsigned c = 0; c < 3; ++c)
+        EXPECT_NEAR(sky.radiance[c], wanted[c], .00001);
+    assets::SurfaceMaterial endpoint;
+    endpoint.emission = {1, 2, 3};
+    auto glow = world;
+    glow.sections.push_back(slab_face(3, 2, false, endpoint));
+    test::publish(viewer, glow, true);
+    auto const lamp = sample(pick, renderer::TransportTerm::Emission);
+    for (unsigned c = 0; c < 3; ++c)
+        EXPECT_NEAR(lamp.radiance[c], (c + 1) * std::exp(-2 * std::array{.2, .4, .7}[c]), .00001);
+    auto scattering = world;
+    for (auto& face : scattering.sections) {
+        face.material.medium_inside_absorption = {};
+        face.material.medium_inside_scattering = {.5F, .5F, .5F};
+    }
+    test::publish(viewer, scattering, true);
+    pick.reference_bounces = 2;
+    pick.visible_background = false;
+    // With a black camera miss, only paths that scatter exactly once
+    // then escape to the uniform sky can be bright. Find one within a fixed budget.
+    bool escaped = false;
+    for (unsigned seed = 0; seed < 32 && !escaped; ++seed) {
+        pick.path_seed = seed;
+        auto const fog = sample(pick, renderer::TransportTerm::Media);
+        if (fog.radiance[0] <= 0)
+            continue;
+        escaped = true;
+        pick.visible_background = true;
+        auto const visible = sample(pick, renderer::TransportTerm::Media);
+        EXPECT_EQ(fog.radiance, visible.radiance);
+        pick.environment_lighting = false;
+        EXPECT_EQ(sample(pick, renderer::TransportTerm::Media).radiance, renderer::PathSampleInspection::RGB{});
+    }
+    EXPECT_TRUE(escaped);
+
     // The exit can be authored with the same normal as the entry and reversed
     // inside/outside names; it must not depend on mesh-instance stack matching.
     auto outside = medium;

@@ -18,6 +18,104 @@ namespace {
 using namespace tajs;
 using scene::LightKind;
 
+TEST(RendererL4DirectGpu, OffCameraShutterAndFiniteEndpoint) {
+    using namespace renderer;
+    graphics::Device   device(test::validation());
+    Renderer           view(device, test::shader_assets());
+    constexpr unsigned width = 101, height = 33;
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -8};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = width * .02F;
+    world.camera.orthographic_height_m = height * .02F;
+    world.camera.far_distance_m = 20;
+    auto receiver = test::section(1);
+    test::set_scale(receiver, {3, 2, 1});
+    test::set_translation(receiver, {0, 0, .5F});
+    receiver.material.base_color = {1, 1, 1};
+    receiver.material.specular_factor = 0;
+    receiver.bounds = test::bounds(receiver);
+    auto shutter = test::section(2);
+    test::set_scale(shutter, {.51F, 2, .002F});
+    world.sections = {receiver, shutter};
+    world.lights.front().properties.intensity = 0;
+    world.lights.front().properties.shadows = false;
+    for (bool local : {true, false}) {
+        world.lights.resize(local ? 2 : 1);
+        auto& lamp = world.lights.back();
+        lamp.entity = 3;
+        lamp.kind = local ? LightKind::Spot : LightKind::Directional;
+        lamp.position = {3, 0, -4};
+        lamp.properties.direction = local ? DirectX::XMFLOAT3{-.6F, 0, .8F} : DirectX::XMFLOAT3{.6F, 0, -.8F};
+        lamp.properties.shadows = true;
+        lamp.properties.color = {1, 1, 1};
+        lamp.properties.intensity = std::numbers::pi_v<float> * (local ? 25.F : 1.F);
+        lamp.properties.range = 12;
+        lamp.properties.inner_degrees = 24;
+        lamp.properties.outer_degrees = 30;
+        // Front face z=0. At z=-2 the central light connection crosses
+        // x=1.5. At z=-6 only the directional ray reaches x=4.5.
+        for (auto position : {DirectX::XMFLOAT3{3, 0, -2}, DirectX::XMFLOAT3{1.5F, 0, -2}, DirectX::XMFLOAT3{4.5F, 0, -6}}) {
+            test::set_translation(world.sections[1], position);
+            world.sections[1].bounds = test::bounds(world.sections[1]);
+            world.bounds = {{-1.5F, -1, -6.01F}, {5, 1, 1}};
+            test::publish(view, world, true);
+            for (auto method : {Technique::Off, Technique::Hard, Technique::RayTraced}) {
+                FrameOptions frame{.technique = method,
+                                   .ambient_occlusion = false,
+                                   .specular_indirect = scene::SpecularIndirect::Off,
+                                   .diffuse_indirect = scene::DiffuseIndirect::Off};
+                frame.environment_lighting = frame.visible_background = frame.surface_emission = frame.transmission =
+                    frame.direct_specular = false;
+                SCOPED_TRACE(std::format("local={} z={} x={} method={}", local, position.z, position.x, static_cast<int>(method)));
+                view.draw(world.camera, frame);
+                auto const& plan = view.frame_plan();
+                ASSERT_TRUE(plan.available());
+                ASSERT_EQ(plan.effective.technique, method);
+                if (method == Technique::Off) {
+                    for (auto stage : {Stage::Shadow, Stage::Visibility, Stage::LocalShadows, Stage::LocalShadowMask})
+                        EXPECT_FALSE(plan.pass(stage).required);
+                    EXPECT_FALSE(plan.trace_local_shadows);
+                }
+                auto const image = view.capture_linear();
+                auto const ids = view.capture_surface_ids();
+                ASSERT_EQ(std::ranges::count(ids.pixels, 2U), 0);
+                unsigned edges = 0, disagreements = 0;
+                for (unsigned x = 0; x < width; ++x) {
+                    auto const   index = width * (height / 2) + x;
+                    double const u = .02 * (double(x) - width / 2);
+                    double const depth = -position.z;
+                    double const dx = local ? 3. - u : 3.;
+                    double const at_shutter = u + dx * depth / 4.;
+                    double const gap = std::abs(at_shutter - position.x) - .255;
+                    bool const   blocked = method != Technique::Off && (!local || depth < 4) && gap < 0;
+                    double const r = std::hypot(dx, 4.);
+                    double const expected = blocked ? 0. : 4. / r * (local ? 25. / (r * r) : 1.);
+                    double const actual = image.pixels.at(4 * index);
+                    if (method == Technique::Hard && std::abs(gap) < .04 && (!local || depth < 4)) {
+                        ++edges;
+                        disagreements += (actual == 0) != blocked;
+                        continue;
+                    }
+                    ASSERT_NEAR(actual, expected, expected == 0 ? 0 : .002 * expected + 1e-6) << x;
+                }
+                if (method == Technique::Hard)
+                    std::cout << std::format("Map local={} z={} x={} boundary={} differences={}\n", local, position.z, position.x, edges,
+                                             disagreements);
+                if (method != Technique::Off) {
+                    frame.shadow_receiver = ShadowReceiverRequest{width / 2, height / 2, local ? 1U : 0U};
+                    view.draw(world.camera, frame);
+                    auto const evidence = view.shadow_receiver(*frame.shadow_receiver);
+                    ASSERT_TRUE(evidence && evidence->receiver);
+                    EXPECT_EQ(evidence->source, method == Technique::Hard ? ReceiverSource::Map : ReceiverSource::Ray);
+                    EXPECT_EQ(evidence->sample.visibility, position.x == 1.5F || (!local && position.z == -6) ? 0.F : 1.F);
+                }
+            }
+        }
+    }
+}
+
 TEST(RendererL4DirectGpu, AnalyticReceiverRadiance) {
     using namespace renderer;
     graphics::Device   device(test::validation());

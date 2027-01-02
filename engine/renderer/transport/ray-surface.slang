@@ -196,8 +196,7 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
     [loop] while (next_direct_light(samples, candidate))
     {
         const float3 direction = candidate.direction;
-        float3 diffuse;
-        const float3 response = pbr_composable_direct(material.pbr, material.geometric_normal, view, direction, enabled, diffuse);
+        const float3 response = pbr_composable_direct(material.pbr, material.geometric_normal, view, direction, enabled).total();
         if (!any(response > 0.0))
         {
             continue;

@@ -205,20 +205,6 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     plan.effective.normal_comparison = plan.integrates_paths() || plan.primary.effective == Provider::Unavailable
                                            ? NormalComparison{}
                                            : plan.requested.comparison_for(plan.requested.output);
-    if (needs.visibility) {
-        if (requested.output == Output::Visibility && !availability.has_shadow_casting_sun) {
-            // The directional diagnostic still exports a unit visibility image.
-            plan.effective.technique = Technique::Off;
-            plan.visibility = {shadow_provider(requested.technique), Provider::UnoccludedLights};
-        } else if (traces_shadows(requested.technique) && !ray_ready) {
-            plan.effective.technique = Technique::Hard;
-            if (!plan.effective.supports_relief(plan.effective.normal_comparison.relief))
-                plan.effective.normal_comparison.relief = ReliefMode::Current;
-            plan.visibility = fallback(shadow_provider(requested.technique), shadow_provider(plan.effective.technique));
-        } else {
-            plan.visibility = unchanged(shadow_provider(requested.technique));
-        }
-    }
     using enum scene::SpecularIndirect;
     auto& specular = plan.effective.specular_indirect;
     specular = requested.specular_indirect == Off ? Off : Environment;
@@ -268,7 +254,8 @@ void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailabilit
     // Only the untested environment lobe can consume a second visibility estimate.
     // Resolve the diffuse provider first, including its fallback from probes.
     plan.effective.ambient_occlusion = needs.lighting && !omit_gather && requested.environment_lighting && requested.ambient_occlusion &&
-                                       plan.diffuse.effective == Provider::EnvironmentDiffuse;
+                                       (plan.diffuse.effective == Provider::EnvironmentDiffuse ||
+                                        (specular == ScreenSpace && plan.diffuse.effective == Provider::DiffuseIndirectOff));
     if (needs.occlusion) {
         auto const estimator = requested.ray_ambient_occlusion ? Provider::RayTracedOcclusion : Provider::ScreenSpaceOcclusion;
         if (requested.output != Output::Occlusion && !plan.effective.ambient_occlusion) {
@@ -762,6 +749,13 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
     }
     if (requested.output == Output::Emission || requested.output == Output::Reflections)
         requested.surface_emission = true;
+    // A raw screen trace reads the lighting target directly. There is
+    // no simultaneous camera composition to mask its source.
+    if (requested.output == Output::Reflections && requested.specular_indirect != scene::SpecularIndirect::RayTraced) {
+        requested.direct_diffuse = requested.direct_specular = requested.transmission = true;
+        if (requested.diffuse_indirect == scene::DiffuseIndirect::Off)
+            requested.diffuse_indirect = scene::DiffuseIndirect::Environment;
+    }
     availability.has_medium_interfaces &= requested.participating_media;
     plan.effective = requested;
     auto const terms = transport_terms(requested);
@@ -826,26 +820,43 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         plan.published = plan.published | Product::RayScene;
     }
 
-    auto const       output = requested.output;
-    bool const       surface = plan.transport.surface != 0U;
-    bool const       raw_hits = output == Output::Reflections;
-    bool const       screen_source = raw_hits && requested.specular_indirect != scene::SpecularIndirect::RayTraced;
-    bool const       lighting = surface || screen_source;
-    FrameNeeds const needs{
+    auto const output = requested.output;
+    bool const surface = plan.transport.surface != 0U;
+    bool const raw_hits = output == Output::Reflections;
+    bool const screen_source = raw_hits && requested.specular_indirect != scene::SpecularIndirect::RayTraced;
+    bool const lighting = surface || screen_source;
+    FrameNeeds needs{
         .lighting = lighting,
-        .visibility = output == Output::Visibility || (lighting && plan.analytic_lighting_enabled() &&
-                                                       (availability.has_shadow_casting_sun || availability.has_local_shadow_lights)),
+        .visibility = false,
         // Preserve the request for diagnostics even when path transport owns visibility.
         .occlusion = output == Output::Occlusion || ((output == Output::Lighting || screen_source) && requested.ambient_occlusion),
         .reflections = raw_hits || (surface && requested.has_reflections() && !requested.diffuse_view()),
         .probes = output == Output::ProbeDiffuse || (lighting && requested.uses_probes()),
     };
+    choose_providers(plan, needs, availability, ray_ready);
+    // Only admitted screen readers can keep analytic visibility alive.
+    needs.visibility = output == Output::Visibility || (lighting && plan.analytic_lighting_enabled() &&
+                                                        (availability.has_shadow_casting_sun || availability.has_local_shadow_lights));
     if (lighting && !needs.visibility) {
         if (plan.analytic_lighting_enabled())
             plan.visibility = {shadow_provider(requested.technique), Provider::UnoccludedLights};
         plan.effective.technique = Technique::Off;
     }
-    choose_providers(plan, needs, availability, ray_ready);
+    if (needs.visibility) {
+        if (requested.output == Output::Visibility && !availability.has_shadow_casting_sun) {
+            // The directional diagnostic still exports a unit visibility image.
+            plan.effective.technique = Technique::Off;
+            plan.visibility = {shadow_provider(requested.technique), Provider::UnoccludedLights};
+        } else if (traces_shadows(requested.technique) && !ray_ready) {
+            plan.effective.technique = Technique::Hard;
+            if (!plan.effective.supports_relief(plan.effective.normal_comparison.relief))
+                plan.effective.normal_comparison.relief = ReliefMode::Current;
+            plan.visibility = fallback(shadow_provider(requested.technique), shadow_provider(plan.effective.technique));
+        } else {
+            plan.visibility = unchanged(shadow_provider(requested.technique));
+        }
+    }
+
     // Reservoir reuse can feed a winner into the next sample in the same batch.
     // Only independent samples may run concurrently in the compact queues.
     plan.effective.path_wavefront = plan.integrates_paths() && requested.path_wavefront && !plan.complex_path_transport &&

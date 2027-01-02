@@ -519,6 +519,40 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
     auto const reflected = receiver_energy(viewer, world, frame);
     EXPECT_GT(reflected[0], 1.);
     EXPECT_EQ(reflected[1] + reflected[2], 0.);
+    for (auto primary : test::primary_cases) {
+        auto source = frame;
+        primary.apply(source);
+        source.transmission = false;
+        test::publish(viewer, world, source.software_primary());
+        auto const control = receiver_energy(viewer, world, source);
+        EXPECT_GT(control[0], 1.);
+        for (bool specular : {true, false}) {
+            source.direct_diffuse = false;
+            source.direct_specular = specular;
+            auto const hidden = receiver_energy(viewer, world, source);
+            std::cout << std::format("Screen diffuse {} specular={} red={} hidden={}\n", primary.label, specular, control[0], hidden[0]);
+            EXPECT_NEAR(hidden[0], control[0], .002 * control[0] + 1e-6);
+            EXPECT_EQ(hidden[1] + hidden[2], 0.);
+        }
+        // A camera-hidden wall still needs its own visibility. The shutter
+        // is left of the orthographic frustum and intercepts all -X rays.
+        auto blocked = world;
+        blocked.lights.front().properties.shadows = true;
+        auto& shutter = blocked.sections.emplace_back(test::section(3));
+        test::set_scale(shutter, {.1F, 5, 4});
+        test::set_translation(shutter, {-3.5F, 0, 2});
+        test::publish(viewer, blocked, true);
+        source.technique = Technique::RayTraced;
+        EXPECT_EQ(receiver_energy(viewer, blocked, source)[0], 0.);
+        EXPECT_EQ(viewer.frame_plan().visibility.effective, FrameProvider::RayTracedShadows);
+        source.technique = Technique::Off;
+        EXPECT_NEAR(receiver_energy(viewer, blocked, source)[0], control[0], .002 * control[0] + 1e-6);
+        EXPECT_FALSE(viewer.frame_plan().pass(Stage::Visibility).required);
+        auto dark = world;
+        dark.lights.front().properties.intensity = 0;
+        test::publish(viewer, dark, source.software_primary());
+        EXPECT_EQ(receiver_energy(viewer, dark, source)[0], 0.);
+    }
     world.sections.back().material.metallic = 1.F;
     static_cast<void>(test::publish(viewer, world, false));
     EXPECT_EQ(receiver_energy(viewer, world, frame)[0], 0.);
@@ -547,5 +581,9 @@ TEST(RendererScreenDiffuseGpu, CurrentFrameBounce) {
         // Separate lighting variants may fuse operations differently.
         EXPECT_NEAR(offscreen[channel], environment[channel], 0.00002 * environment[channel]);
     }
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::Off;
+    EXPECT_EQ(receiver_energy(viewer, world, frame), (std::array<double, 3>{}));
+    EXPECT_FALSE(viewer.frame_plan().effective.uses_screen_diffuse());
 }
 } // namespace

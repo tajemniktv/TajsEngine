@@ -562,11 +562,13 @@ void inspect_path(Renderer& view, scene::Camera const& camera, FrameOptions fram
     EXPECT_EQ(hit.front_face, 1U);
     EXPECT_EQ(hit.source_triangle, software ? 1U : ~0U);
     auto const [dx, dy] = camera_offset(p.x, p.y, software);
-    EXPECT_NEAR(hit.position[0], (p.x + dx - 128) / 48, .0001);
-    EXPECT_NEAR(hit.position[1], (64. - p.y - dy) / 48, .0001);
+    double const wx = camera.position.x + (p.x + dx - 128) * camera.orthographic_width_m / 256;
+    double const wy = camera.position.y + (64. - p.y - dy) * camera.orthographic_height_m / 128;
+    EXPECT_NEAR(hit.position[0], wx, .0001);
+    EXPECT_NEAR(hit.position[1], wy, .0001);
     EXPECT_NEAR(hit.position[2], p.z, .0001);
-    EXPECT_NEAR(hit.uv[0], (p.x + dx - (p.x < 128 ? 16.64 : 143.36)) / 96, .0005);
-    EXPECT_NEAR(hit.uv[1], (p.y + dy - 23.2) / 81.6, .0005);
+    EXPECT_NEAR(hit.uv[0], (wx - (wx < 0 ? -1.32 : 1.32) + 1.) / 2, .0005);
+    EXPECT_NEAR(hit.uv[1], (.85 - wy) / 1.7, .0005);
     EXPECT_NEAR(hit.ior, 1.5, .001);
 }
 
@@ -926,6 +928,120 @@ double panel_roughness(Panel variant, unsigned x, double dx, bool software) {
     double const texel = (x + dx - 16.64) * 129 / 96 - .5;
     auto const   left = static_cast<unsigned>(std::floor(texel));
     return std::lerp(left % 4 ? 24. : 216., (left + 1) % 4 ? 24. : 216., texel - left);
+}
+
+// The same stripe phase drives linear G/B and sRGB red. Only G is
+// available in the raster guide. Predict both footprints independently.
+TEST(EditorImportedPanelGpu, CorrelatedMaterialFootprints) {
+    graphics::Device device(test::validation());
+    for (bool opposed : {false, true}) {
+        scene::RenderWorldSnapshot world;
+        ASSERT_NO_FATAL_FAILURE(reopened_panel(Panel::Odd, world));
+        light_panel(world);
+        auto packed = panel_image(Panel::Odd, 1);
+        auto color = packed;
+        for (size_t i = 0; i < packed.pixels.size(); i += 4) {
+            auto const g = packed.pixels[i + 1];
+            packed.pixels[i + 2] = color.pixels[i] = opposed ? 240 - g : g;
+            color.pixels[i + 1] = color.pixels[i + 2] = 128;
+        }
+        auto const encoded = [](core::RgbaImage const& image) {
+            auto asset = std::make_shared<assets::ImageAsset>();
+            asset->encoded = platform::encode_texture_png(image);
+            return asset;
+        };
+        auto const base = encoded(color), mr = encoded(packed);
+        for (auto& row : world.sections) {
+            auto& m = row.material;
+            m.normal_texture = m.emissive_texture = m.occlusion_texture = {};
+            m.alpha_cutoff = 0;
+            m.base_color = {1, 1, 1};
+            m.metallic = m.roughness = 1;
+            m.metallic_roughness_texture.image = mr;
+            m.base_color_texture.image = base;
+        }
+        Renderer view(device, test::shader_assets());
+        view.resize(256, 128);
+        auto frame = panel_frame();
+        test::visibility_buffer.apply(frame);
+        frame.ray_build.asynchronous = false;
+        frame.material_mip_upload_kib = 64;
+        frame.capture_guides = true;
+        view.set_interactive_world(world, frame);
+        // A prepare advances one product. The minimum resident mip can
+        // already be zero while the packed binding still sees mip one.
+        for (unsigned promoted = 0; promoted <= 2; ++promoted) {
+            view.draw(world.camera, frame);
+            auto const textures = view.footprints().textures;
+            ASSERT_EQ(view.material_mips().streamed, 2U);
+            auto const packed_view =
+                std::ranges::find_if(textures, [](auto const& t) { return t.stream && t.format == DXGI_FORMAT_R8G8B8A8_UNORM; });
+            auto const color_view =
+                std::ranges::find_if(textures, [](auto const& t) { return t.stream && t.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; });
+            ASSERT_NE(packed_view, textures.end());
+            ASSERT_NE(color_view, textures.end());
+            auto const base_mip = packed_view->stream->resident;
+            EXPECT_EQ(base_mip + color_view->stream->resident, 2 - promoted);
+            auto const guide = view.capture_linear(Output::Normals);
+            for (unsigned x : {17U, 21U}) {
+                double const code = base_mip ? (x == 17 ? 112.2533 : 52.36) : panel_roughness(Panel::Odd, x, .5, false);
+                double const actual = 255. * guide.pixels.at(4 * (256 * 38 + x) + 3);
+                std::cout << std::format("x={} colorMip={} packedMip={} G={} expected={}\n", x, color_view->stream->resident, base_mip,
+                                         actual, code);
+                EXPECT_NEAR(actual, code, 2.);
+            }
+            device.wait_idle();
+        }
+        frame.path_transport = true;
+        frame.capture_guides = false;
+        ASSERT_EQ(frame_publication(frame, true, true).full_material_reader, Stage::Reference);
+        view.set_interactive_world(world, frame);
+        unsigned const left = world.sections.front().transform._41 < 0 ? 0U : 1U;
+        auto const&    row = world.sections[left];
+        for (bool magnified : {false, true}) {
+            auto camera = world.camera;
+            if (magnified) {
+                // Keep the same two horizontal sample centers at twice the scale.
+                camera.orthographic_width_m *= .5F;
+                camera.orthographic_height_m *= .5F;
+                camera.position.x = (17.5F - 128) / 96;
+            }
+            for (bool wave : {false, true}) {
+                frame.path_wavefront = wave;
+                view.reset_surface_history();
+                view.draw(camera, frame);
+                ASSERT_TRUE(test::visibility_buffer.matches(view.frame_plan()));
+                EXPECT_EQ(view.material_mips().streamed, 0U);
+                auto const ordinary = view.capture_linear();
+                for (unsigned x : {17U, 21U}) {
+                    PanelProbe const     p{magnified ? 17 + 2 * (x - 17) : x, 38, row.id, row.primitive, left + 1, 0, {}};
+                    PathSampleInspection hit;
+                    ASSERT_NO_FATAL_FAILURE(inspect_path(view, camera, frame, p, ordinary, hit));
+                    double const filtered = panel_roughness(Panel::Odd, x, .5, magnified);
+                    double const bilinear = panel_roughness(Panel::Odd, x, .5, true);
+                    auto const   metal = [&](double g) { return (opposed ? 240 - g : g) / 255.; };
+                    auto const   red = [&](double g) { return std::lerp(linear_code(24), linear_code(216), (255 * metal(g) - 24) / 192); };
+                    // At normal incidence the two dielectric crossings each transmit 96%.
+                    auto const response = [](double r, double m, double b) {
+                        return .96 * .96 * b * (1 - m) + std::lerp(.04, b, m) / (4 * std::pow(r, 4));
+                    };
+                    double const actual = ordinary.pixels.at(4 * p.pixel());
+                    double const replay = response(hit.roughness, hit.metallic, hit.base_color[0]);
+                    std::cout << std::format(
+                        "magnified={} opposed={} wave={} x={} G={} B={} red={} baseCode={} filteredCode={} radiance={} replay={} coherentFiltered={} coherentBase={}\n",
+                        magnified, opposed, wave, x, 255 * hit.roughness, 255 * hit.metallic, hit.base_color[0], bilinear, filtered, actual,
+                        replay, response(filtered / 255, metal(filtered), red(filtered)),
+                        response(bilinear / 255, metal(bilinear), red(bilinear)));
+                    if (!magnified)
+                        EXPECT_GT(std::abs(filtered - bilinear), 4.);
+                    EXPECT_NEAR(255. * hit.roughness, filtered, 2.);
+                    EXPECT_NEAR(hit.metallic, metal(bilinear), 2. / 255);
+                    EXPECT_NEAR(hit.base_color[0], red(bilinear), 2. / 255);
+                    EXPECT_NEAR(actual, replay, .002 * replay + 1e-6);
+                }
+            }
+        }
+    }
 }
 
 TEST(EditorImportedPanelGpu, MatchedAuthoredFootprints) {

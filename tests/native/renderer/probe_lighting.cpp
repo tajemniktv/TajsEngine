@@ -209,6 +209,13 @@ void run(std::filesystem::path const& assets, graphics::ValidationMode const val
     same_image(viewer.capture_linear(frame.output), fresh_image(device, assets, world, world.camera, frame),
                "Incremental GPU updates must converge to the same radiance as a full batch.");
 
+    auto masked = frame;
+    masked.direct_diffuse = masked.direct_specular = masked.transmission = false;
+    viewer.draw(world.camera, masked);
+    EXPECT_EQ(viewer.frame_plan().indirect.retained_cells, 512U);
+    EXPECT_EQ(viewer.frame_plan().indirect.probe_queries, 0U);
+    same_image(viewer.capture_linear(masked.output), fresh_image(device, assets, world, world.camera, masked),
+               "Camera lobe changes must preserve probe radiance and cached work.");
     auto other = frame;
     other.output = renderer::Output::Lighting;
     other.diffuse_indirect = scene::DiffuseIndirect::Off;
@@ -334,6 +341,61 @@ TEST(RendererProbeLightingGpu, AdmissionPreservesTheRequestAndRetriesOnlyNeededP
     EXPECT_EQ(recovered.indirect.probe_updates, frame.probe_updates_per_frame);
 }
 
+TEST(RendererProbeLightingGpu, SecondaryLampOutsideCameraClusters) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto  world = fixture();
+    auto& mirror = world.sections[0].material;
+    mirror.metallic = 1;
+    mirror.roughness = .1F;
+    auto& wall = world.sections[1].material;
+    wall.emission = {};
+    wall.base_color = {1, 0, 0};
+    wall.specular_factor = wall.metallic = 0;
+    world.environment.strength = 0;
+    auto& lamp = world.lights.emplace_back();
+    lamp.entity = 3;
+    lamp.kind = scene::LightKind::Point;
+    lamp.position = {0, 0, -1};
+    lamp.properties.intensity = 8;
+    lamp.properties.range = 1.8F;
+    lamp.properties.color = {1, 1, 1};
+    lamp.properties.shadows = true;
+    auto frame = options();
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    frame.specular_indirect = scene::SpecularIndirect::RayTraced;
+    frame.indirect_debug = IndirectDebug::SpecularRadiance;
+    frame.temporal_antialiasing = false;
+    static_cast<void>(test::publish(view, world, true));
+    auto draw = [&](AnalyticLightSelection selection) {
+        frame.light_selection = selection;
+        view.reset_surface_history();
+        view.draw(world.camera, frame, FrameExecution::Wait);
+        return view.capture_linear();
+    };
+    auto const truth = draw(AnalyticLightSelection::None);
+    ASSERT_FALSE(view.frame_plan().executes(Stage::ReceiverLights));
+    size_t const center = 4 * (width * (height / 2) + width / 2);
+    ASSERT_GT(truth.pixels.at(center), .01F);
+    EXPECT_EQ(truth.pixels.at(center + 1), 0.F);
+    auto const clustered = draw(AnalyticLightSelection::ReceiverClusters);
+    if (!view.frame_plan().availability.receiver_lists_supported)
+        GTEST_SKIP() << "Receiver lists unavailable.";
+    ASSERT_TRUE(view.frame_plan().executes(Stage::ReceiverLights));
+    auto const ids = view.capture_surface_ids();
+    EXPECT_EQ(std::ranges::count(ids.pixels, 2U), 0);
+    auto const lists = view.capture_receiver_lights();
+    ASSERT_EQ(lists.size(), (width / 8) * (height / 8) * 16);
+    for (size_t i = 0; i < lists.size(); i += 16)
+        EXPECT_EQ(lists[i], 0U);
+    same_image(clustered, truth, "An empty primary light list cannot prune the secondary lamp.");
+    lamp.properties.intensity = 0;
+    static_cast<void>(test::publish(view, world, true));
+    EXPECT_EQ(energy(draw(AnalyticLightSelection::ReceiverClusters)), 0.);
+}
+
 TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
     using namespace renderer;
     graphics::Device device(test::validation());
@@ -379,6 +441,11 @@ TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
     same_image(viewer.capture_linear(), expected, "Camera-only controls must preserve the world reflection source.");
     frame.direct_specular = false;
     EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
+    same_image(viewer.capture_linear(), expected, "A camera specular switch must preserve the secondary response.");
+    frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+    EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
+    same_image(viewer.capture_linear(), expected, "Camera indirect diffuse must not change a reflected diffuse hit.");
+    frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
     frame.direct_specular = frame.surface_emission = frame.visible_background = true;
     frame.ambient_occlusion = false;
     EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);

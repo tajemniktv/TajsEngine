@@ -104,6 +104,11 @@ void verify_specular_ownership(renderer::Renderer& viewer, scene::RenderWorldSna
     EXPECT_EQ(misses.acquired, 0U);
     EXPECT_NEAR(miss[2], 1.F, .00001F);
     EXPECT_GT(capture(frame, IndirectDebug::SpecularRadiance)[0], 0.F);
+    auto disabled = frame;
+    disabled.specular_indirect = scene::SpecularIndirect::Off;
+    // The remaining direct and emitted terms are green and blue.
+    EXPECT_EQ(capture(disabled, IndirectDebug::None)[0], 0.F);
+    EXPECT_FALSE(viewer.frame_plan().pass(Stage::Reflections).required);
     test::set_translation(world.sections.front(), {0, 0, 1});
     test::publish(viewer, world, false);
     auto const missing = capture(frame, IndirectDebug::SpecularWeights);
@@ -214,6 +219,77 @@ void verify_visible_specular(renderer::Renderer& viewer, scene::RenderWorldSnaps
     }
 }
 
+void verify_reflected_light(renderer::Renderer& viewer, scene::RenderWorldSnapshot world) {
+    using namespace renderer;
+    auto& wall = world.sections.back().material;
+    wall.emission = {};
+    wall.base_color = {1, 0, 0};
+    wall.metallic = wall.specular_factor = 0;
+    auto& lamp = world.lights.front().properties;
+    lamp.direction = {-1, 0, 0};
+    lamp.intensity = 10;
+    lamp.shadows = false;
+    test::publish(viewer, world, true);
+    for (auto method : {scene::SpecularIndirect::ScreenSpace, scene::SpecularIndirect::RayTraced}) {
+        FrameOptions frame{.technique = Technique::Off,
+                           .ambient_occlusion = false,
+                           .specular_indirect = method,
+                           .diffuse_indirect = scene::DiffuseIndirect::Off};
+        frame.transmission = false;
+        frame.indirect_debug = IndirectDebug::SpecularRadiance;
+        auto measure = [&] {
+            viewer.draw(world.camera, frame);
+            auto const image = viewer.capture_linear();
+            auto const ids = viewer.capture_surface_ids();
+            double     red = 0;
+            for (unsigned i = 0; i < ids.pixels.size(); ++i)
+                if (ids.pixels[i] == world.sections.front().id)
+                    red += image.pixels[4 * i];
+            return red;
+        };
+        auto const lit = measure();
+        EXPECT_GT(lit, .1);
+        auto const unmasked = viewer.capture_linear();
+        auto const compare = [&](platform::LinearImage const& expected) {
+            test::require_close_images(
+                viewer.capture_linear(), expected, 3, [](float, float value) { return .002F * std::abs(value) + 1e-6F; },
+                "Camera switches must preserve every channel of reflected illumination");
+        };
+        frame.direct_diffuse = false;
+        EXPECT_NEAR(measure(), lit, .002 * lit + 1e-6);
+        compare(unmasked);
+        frame.direct_specular = false;
+        auto const hidden = measure();
+        std::cout << std::format("Reflection {} red={} hidden={}\n", static_cast<int>(method), lit, hidden);
+        EXPECT_NEAR(lit, hidden, .002 * lit + 1e-6);
+        compare(unmasked);
+        frame.indirect_debug = IndirectDebug::None;
+        EXPECT_NEAR(measure(), lit, .002 * lit + 1e-6);
+        compare(unmasked);
+        frame.indirect_debug = IndirectDebug::SpecularRadiance;
+        frame.direct_diffuse = frame.direct_specular = true;
+        lamp.intensity = 0;
+        test::publish(viewer, world, true);
+        EXPECT_EQ(measure(), 0.);
+        world.environment.strength = 1;
+        test::publish(viewer, world, true);
+        frame.diffuse_indirect = scene::DiffuseIndirect::Environment;
+        auto const ambient = measure();
+        auto const full = viewer.capture_linear();
+        frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+        auto const retained = measure();
+        std::cout << std::format("Reflected environment {} red={} hidden={}\n", static_cast<int>(method), ambient, retained);
+        EXPECT_GT(ambient, .1);
+        EXPECT_NEAR(retained, ambient, .002 * ambient + 1e-6);
+        compare(full);
+        frame.environment_lighting = false;
+        EXPECT_EQ(measure(), 0.);
+        world.environment.strength = 0;
+        lamp.intensity = 10;
+        test::publish(viewer, world, true);
+    }
+}
+
 void verify_reflections(renderer::Renderer& renderer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
@@ -305,6 +381,8 @@ void verify_reflections(renderer::Renderer& renderer) {
     auto const original = reflection_signal(false, 0.0F);
     verify_hidden_emitter(renderer, document);
     verify_visible_specular(renderer, document);
+    verify_reflected_light(renderer, document);
+    test::publish(renderer, document, true);
     auto tilted_normals = std::make_shared<assets::MeshAsset>(*document.sections[1].mesh);
     for (auto& vertex : tilted_normals->vertices) {
         if (vertex.normal.x < -.9F) {

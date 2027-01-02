@@ -75,7 +75,8 @@ float3 shade_analytic(
 #endif
         Surface input, EvaluatedMaterial material, float3 geometric_normal, float3 view,
         float visibility, uint trace_local_shadows, uint filter_local_shadows, uint raster_local_shadows,
-        bool selected, uint projection_source, out float3 direct_diffuse)
+        bool selected, uint projection_source, SurfaceLobes camera, SurfaceLobes enabled,
+        out float3 direct_diffuse, out float3 source_direct)
 {
 #ifdef TAJS_PROJECT_SHADOW_RECEIVER
     // Linked lighting owns either map comparison or inline ray traversal.
@@ -87,7 +88,7 @@ float3 shade_analytic(
     raster_local_shadows = 0u;
 #endif
 #endif
-    direct_diffuse = 0.0;
+    direct_diffuse = source_direct = 0.0;
     if (!analytic_lighting_enabled())
         return 0.0;
     const bool shadow_view = receiver_view() == 5u;
@@ -100,7 +101,6 @@ float3 shade_analytic(
     const float3 primary_radiance = samples.rows.light_count > 0u ? scene_lights[0].radiance : float3(0.0);
     const float bias = world_ray_bias(input.world);
     const bool primary_shadows = composable_shadows_enabled() && directional_shadows_enabled();
-    const SurfaceLobes enabled = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
     const bool can_transmit = pbr_can_transmit_direct(material.pbr, enabled);
     const bool primary_visible = can_transmit || dot(geometric_normal, direction_to_light.xyz) > 0.0;
     float directional_visibility = primary_visible ? (primary_shadows ? visibility : 1.0) : 0.0;
@@ -150,13 +150,15 @@ float3 shade_analytic(
             record_receiver_visibility(selected, index, 3u, 0.0);
             continue;
         }
-        float3 diffuse;
-        const float3 response = pbr_composable_direct(material.pbr, geometric_normal, view, direction, enabled, diffuse);
+        const SurfaceResponse lobes = pbr_composable_direct(material.pbr, geometric_normal, view, direction, enabled);
+        const float3 response = lobes.total();
+        const float3 diffuse = lobes.diffuse + lobes.transmission;
         if (index == 0u)
         {
             if (shadow_view)
                 return float3(directional_visibility);
-            direct = response * candidate.incident * directional_visibility;
+            direct = lobes.selected(camera) * candidate.incident * directional_visibility;
+            source_direct = response * candidate.incident * directional_visibility;
             direct_diffuse = diffuse * candidate.incident * directional_visibility;
             continue;
         }
@@ -205,7 +207,8 @@ float3 shade_analytic(
             return float3(local_visibility);
         if (local_visibility > 0.0)
         {
-            direct += response * candidate.incident * local_visibility;
+            direct += lobes.selected(camera) * candidate.incident * local_visibility;
+            source_direct += response * candidate.incident * local_visibility;
             direct_diffuse += diffuse * candidate.incident * local_visibility;
         }
     }
@@ -246,11 +249,19 @@ public LightingTargets shade_surface(
 #endif
         return output;
     }
+    const bool reflection_source = !screen_transmission && separate_reflection_source();
+    const bool diffuse_source = !screen_transmission && screen_diffuse_source_enabled();
     const bool diffuse_indirect = composable_diffuse_indirect_enabled();
+    const SurfaceLobes camera = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
+    const SurfaceLobes incident = {camera.diffuse || reflection_source || diffuse_source,
+            camera.specular || reflection_source, camera.transmission || reflection_source || diffuse_source};
+    const SurfaceLobes ambient_camera = {diffuse_indirect, specular_indirect_enabled(), camera.transmission};
+    const SurfaceLobes ambient_source = {diffuse_indirect || reflection_source,
+            ambient_camera.specular, camera.transmission || reflection_source};
     float3 diffuse_tint = 0.0;
     float environment_weight = 0.0;
     float3 front_diffuse = 0.0;
-    if (diffuse_indirect || show_probe_diffuse != 0u)
+    if (ambient_source.diffuse || show_probe_diffuse != 0u)
     {
         diffuse_tint = material_diffuse_tint(material.pbr, view);
         environment_weight = openness * environment_diffuse_weight(material.pbr);
@@ -263,15 +274,16 @@ public LightingTargets shade_surface(
         }
         front_diffuse = diffuse_tint * diffuse_baseline(material.normal, probes.value, probes.coverage, environment_weight);
     }
-    const float3 ambient = material_environment(material.pbr, view, front_diffuse, screen_transmission);
+    const SurfaceResponse environment = material_environment(material.pbr, view, front_diffuse, ambient_source, screen_transmission);
+    const float3 ambient = environment.selected(ambient_camera);
 
-    float3 direct_diffuse;
+    float3 direct_diffuse, source_direct;
     const float3 direct = shade_analytic(
 #ifdef TAJS_CONNECTED_RELIEF
             relief,
 #endif
             input, material, geometric_normal, view, visibility, trace_local_shadows,
-            filter_local_shadows, raster_local_shadows, selected, projection_source, direct_diffuse);
+            filter_local_shadows, raster_local_shadows, selected, projection_source, camera, incident, direct_diffuse, source_direct);
     if (receiver_view() != 0u)
     {
         output.lighting.rgb = direct + ambient * material.ao;
@@ -282,8 +294,9 @@ public LightingTargets shade_surface(
     const float3 radiance = surface_emission_enabled() ? scattered + emission : scattered;
     output.lighting.rgb = screen_transmission ? radiance : apply_surface_atmosphere(radiance, input.position.xy, input.world);
 #ifdef TAJS_REFLECTION_SOURCE
-    if (!screen_transmission && separate_reflection_source())
-        output.reflection_source.rgb = apply_surface_atmosphere(scattered + emission, input.position.xy, input.world);
+    if (reflection_source)
+        output.reflection_source.rgb = apply_surface_atmosphere(source_direct + environment.total() * material.ao +
+                emission, input.position.xy, input.world);
 #endif
 #ifndef TAJS_SPECULAR_ONLY
     // Exclude view-dependent highlights, the environment, haze and previous

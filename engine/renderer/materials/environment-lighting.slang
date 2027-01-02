@@ -146,18 +146,17 @@ float3 material_environment_transmission(PbrSurface material, float3 view)
 
 // Front diffuse is resolved by the caller. A refractive view layer owns
 // transmission exclusively, so its environment approximation is omitted.
-public float3 material_environment(PbrSurface material, float3 view, float3 front_diffuse,
-        bool screen_transmission = false, bool secondary = false)
+public SurfaceResponse material_environment(PbrSurface material, float3 view, float3 front_diffuse,
+        SurfaceLobes enabled, bool screen_transmission = false)
 {
-    // A disabled environment leaves valid world and screen estimates intact.
+    SurfaceResponse response = {};
+    response.diffuse = front_diffuse;
     if (!environment_lighting_enabled())
-        return front_diffuse;
-    const bool specular = secondary || specular_indirect_enabled();
-    const bool transmit = secondary || transmission_enabled();
+        return response;
     if (material.hair)
     {
-        if (!specular)
-            return 0.0;
+        if (!enabled.specular)
+            return response;
         const FiberContext context = pbr_fiber_context(material, view);
         const float roughness = max(material.fiber.beta_m, material.fiber.beta_n);
         float3 radiance = 0.0;
@@ -171,17 +170,17 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
                     environment_radiance(lobe == 3u ? float3(1.0, 0.0, 0.0) : direction);
             radiance += incident * context.attenuation[lobe];
         }
-        return radiance;
+        response.specular = radiance;
+        return response;
     }
     material.implicit_volume = false;
     const float nv = saturate(dot(material.normal, view));
     const float nc = saturate(dot(material.coat_normal, view));
     const float coat_weight = coat_environment_weight(material, view);
-    float3 ambient = front_diffuse;
     if (nv > 0.0)
     {
         const float substrate_weight = coat_weight * sheen_substrate_weight(material, nv);
-        if (specular)
+        if (enabled.specular)
         {
             float3 reflected = reflection_environment(pbr_environment_direction(material, view), material.roughness);
             if (material.retroreflection > 0.0)
@@ -189,12 +188,12 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
                 reflected = lerp(reflected, reflection_environment(pbr_environment_direction(material,
                         pbr_retro_view(material.normal, view)), material.roughness), material.retroreflection);
             }
-            ambient += reflected * pbr_environment_specular(material, nv) * substrate_weight;
+            response.specular += reflected * pbr_environment_specular(material, nv) * substrate_weight;
             if (pbr_max_component(material.sheen_color) > 0.0)
-                ambient += coat_weight * material.sheen_color * pbr_sheen_albedo(nv,
+                response.specular += coat_weight * material.sheen_color * pbr_sheen_albedo(nv,
                         material.sheen_roughness) * environment_diffuse(material.normal);
         }
-        if (transmit)
+        if (enabled.transmission)
         {
             float3 back = material.diffuse_transmission_color * ((1.0 - material.metallic) *
                     (1.0 - material.transmission) * material.diffuse_transmission);
@@ -203,17 +202,17 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
             if (pbr_thin_scatter(material) > 0.0)
                 back += pbr_scatter_albedo(material, true);
             if (any(back > 0.0))
-                ambient += back * environment_diffuse(-material.normal) * (pbr_diffuse_transmittance(material, nv) *
+                response.transmission += back * environment_diffuse(-material.normal) * (pbr_diffuse_transmittance(material, nv) *
                         environment_diffuse_weight(material) * substrate_weight);
         }
     }
-    if (specular && material.coat > 0.0 && nc > 0.0)
+    if (enabled.specular && material.coat > 0.0 && nc > 0.0)
     {
         const float3 coat_radiance = reflection_environment(reflect(-view, material.coat_normal), material.coat_roughness);
-        ambient += material.coat * coat_radiance * pbr_environment_specular(float4(float3(pbr_dielectric_f0), 1.0),
+        response.specular += material.coat * coat_radiance * pbr_environment_specular(float4(float3(pbr_dielectric_f0), 1.0),
                 nc, material.coat_roughness);
     }
-    if (transmit && !screen_transmission)
-        ambient += material_environment_transmission(material, view);
-    return ambient;
+    if (enabled.transmission && !screen_transmission)
+        response.transmission += material_environment_transmission(material, view);
+    return response;
 }

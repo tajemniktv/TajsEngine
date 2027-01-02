@@ -4,6 +4,7 @@ import frame.frame_data;
 import transport.ray_query;
 import transport.ray_surface;
 import materials.environment_lighting;
+import materials.pbr;
 #ifdef TAJS_SECONDARY_HITS
 import indirect.secondary_hit;
 #endif
@@ -51,7 +52,8 @@ public float3 secondary_hit_radiance(RayHit hit, float3 view, float bias, uint p
         front_diffuse = material_diffuse_tint(material.pbr, view) *
                 diffuse_baseline(material.pbr.normal, float3(0.0), 0.0, environment_diffuse_weight(material.pbr));
     }
+    const SurfaceLobes all_lobes = {true, true, true};
     const float3 ambient = glossy || material.pbr.hair
-            ? material_environment(material.pbr, view, front_diffuse, false, true) : front_diffuse;
+            ? material_environment(material.pbr, view, front_diffuse, all_lobes).total() : front_diffuse;
     return material.emission + direct + ambient * material.ao;
 }

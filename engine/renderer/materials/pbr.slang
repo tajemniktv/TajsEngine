@@ -723,24 +723,48 @@ public bool pbr_can_transmit_direct(PbrSurface surface, SurfaceLobes enabled)
     return enabled.transmission && (surface.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(surface, true) > 0.0));
 }
 
+// A single evaluation may feed both camera radiance and a screen
+// source. Keep the lobes separate until each reader selects its share.
+public struct SurfaceResponse
+{
+    public float3 diffuse;
+    public float3 specular;
+    public float3 transmission;
+
+    public float3 total() { return diffuse + specular + transmission; }
+
+    public float3 selected(SurfaceLobes enabled)
+    {
+        return (enabled.diffuse ? diffuse : float3(0.0)) +
+                (enabled.specular ? specular : float3(0.0)) +
+                (enabled.transmission ? transmission : float3(0.0));
+    }
+};
+
 // Interactive hits approximate volumetric transmission by a slab. Paths
 // instead evaluate the boundary and integrate the traversed medium segment.
-public float3 pbr_composable_direct(PbrSurface surface, float3 geometric, float3 view, float3 outgoing,
-        SurfaceLobes enabled, out float3 diffuse)
+public SurfaceResponse pbr_composable_direct(PbrSurface surface, float3 geometric, float3 view,
+        float3 outgoing, SurfaceLobes enabled)
 {
-    diffuse = 0.0;
+    SurfaceResponse response = {};
     if (surface.hair)
-        return enabled.specular ? pbr_fiber_response(surface, view, outgoing) : float3(0.0);
+    {
+        if (enabled.specular)
+            response.specular = pbr_fiber_response(surface, view, outgoing);
+        return response;
+    }
     const bool back = dot(geometric, outgoing) <= 0.0;
     if (back ? !pbr_can_transmit_direct(surface, enabled) : !enabled.diffuse && !enabled.specular)
-        return 0.0;
+        return response;
     surface.implicit_volume = false;
     const PbrLobes lobes = pbr_evaluate_lobes(surface, geometric, view, outgoing,
             back ? enabled.transmission : enabled.diffuse, !back && enabled.specular);
-    diffuse = lobes.diffuse;
     if (back)
-        diffuse *= material_slab_attenuation(surface, outgoing);
-    return diffuse + lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
+        response.transmission = lobes.diffuse * material_slab_attenuation(surface, outgoing);
+    else
+        response.diffuse = lobes.diffuse;
+    response.specular = lobes.dielectric_reflection + lobes.metallic_reflection + lobes.layers;
+    return response;
 }
 
 public float3 pbr_environment_direction(PbrSurface surface, float3 view)

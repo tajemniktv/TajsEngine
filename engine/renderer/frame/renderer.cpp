@@ -2811,7 +2811,9 @@ void Renderer::draw_local_shadow_mask(ID3D12GraphicsCommandList& list, FramePlan
     list.OMSetRenderTargets(1U, &target, FALSE, nullptr);
     list.SetGraphicsRootDescriptorTable(4U, srvs_.gpu(ray_nodes_srv));
     list.SetGraphicsRootDescriptorTable(5U, srvs_.gpu(ray_triangles_srv));
-    std::array<std::uint32_t, pass_constant_count> const options{frame.transmission && scene_.has_back_transmission() ? 1U : 0U};
+    bool const back =
+        scene_.has_back_transmission() && (frame.transmission || frame.separate_reflection_source() || frame.uses_screen_diffuse());
+    std::array<std::uint32_t, pass_constant_count> const options{back ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2U, pass_constant_count, options.data(), 0U);
     list.SetPipelineState(pipelines_.local_mask_pipeline(plan).Get());
     {

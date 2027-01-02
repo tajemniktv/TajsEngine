@@ -1843,6 +1843,40 @@ TEST(RendererFramePlan, PathReceiversRequireAnEnabledTransportEvent) {
     EXPECT_TRUE(make_frame_plan(frame, world).effective.mesh_light_sampling);
 }
 
+TEST(RendererFramePlan, ScreenSourcesRetainOnlyAdmittedDependencies) {
+    FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
+    world.receiver_lists_supported = world.has_local_shadow_views = true;
+    for (bool reflection : {false, true}) {
+        FrameOptions frame;
+        tajs::test::visibility_buffer.apply(frame);
+        frame.technique = Technique::Hard;
+        frame.ambient_occlusion = true;
+        frame.light_selection = AnalyticLightSelection::ReceiverClusters;
+        frame.transmission = frame.direct_diffuse = frame.direct_specular = false;
+        frame.diffuse_indirect = reflection ? DiffuseIndirect::Off : DiffuseIndirect::ScreenSpace;
+        frame.specular_indirect = reflection ? SpecularIndirect::ScreenSpace : SpecularIndirect::Off;
+        auto check = [&](FrameAvailability available, bool admitted) {
+            auto const plan = make_frame_plan(frame, available);
+            verify_dependencies(plan);
+            EXPECT_FALSE(plan.effective.direct_diffuse || plan.effective.direct_specular || plan.effective.transmission);
+            EXPECT_EQ(plan.analytic_lighting_enabled(), admitted);
+            EXPECT_EQ(plan.pass(Stage::Shadow).required, admitted && frame.technique != Technique::Off);
+            EXPECT_EQ(plan.executes(Stage::ReceiverLights), admitted);
+            EXPECT_EQ(includes(plan.pass(Stage::Lighting).writes, Product::ReflectionSource), reflection && admitted);
+        };
+        check(world, true);
+        EXPECT_EQ(make_frame_plan(frame, world).executes(Stage::Occlusion), reflection);
+        auto denied = world;
+        denied.screen_diffuse_supported = denied.specular_response_supported = false;
+        check(denied, false);
+        frame.technique = Technique::Off;
+        check(world, true);
+        frame.transmission = frame.direct_diffuse = frame.direct_specular = true;
+        frame.diffuse_indirect = DiffuseIndirect::Environment;
+        EXPECT_FALSE(includes(make_frame_plan(frame, world).pass(Stage::Lighting).writes, Product::ReflectionSource));
+    }
+}
+
 TEST(RendererFramePlan, HiddenEmitterSourceFollowsTheEffectiveTracer) {
     FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true};
     FrameOptions      frame;
