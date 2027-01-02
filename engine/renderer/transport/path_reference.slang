@@ -221,8 +221,33 @@ bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout ui
     return true;
 }
 
+#if defined(TAJS_PATH_FIRST_HIT)
+// PathFirstHit in completed_frame.h. Only sample zero of this batch
+// and only the initial camera segment may write the requested pixel.
+RWByteAddressBuffer first_hit : register(u0, space3);
+
+void record_first_hit(uint2 pixel, bool raster, bool found, RayHit hit, RaySurfaceMaterial material)
+{
+    if (any(pixel != first_hit.Load2(0)))
+        return;
+    first_hit.Store2(8, uint2(found ? 2u : 1u, path_options.x));
+    if (!found)
+        return;
+    first_hit.Store4(16, uint4(hit.surface_row, raster ? 0xffffffffu : hit.source_triangle,
+            hit.front_face ? 1u : 0u, raster ? 1u : 0u));
+    first_hit.Store4(32, asuint(float4(hit.position, material.pbr.roughness)));
+    first_hit.Store4(48, asuint(float4(material.pbr.base_color, material.pbr.metallic)));
+    first_hit.Store4(64, asuint(float4(material.pbr.normal, material.pbr.ior)));
+    first_hit.Store2(80, asuint(hit.uv0));
+}
+#endif
+
 float3 path_sample<let optical_surface : bool, let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
-        uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel, inout uint winner)
+        uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel,
+#if defined(TAJS_PATH_FIRST_HIT)
+        uint offset,
+#endif
+        inout uint winner)
 {
     ray_counter_add(8u);
     float3 radiance = 0.0;
@@ -286,6 +311,10 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                         ray_surface_material(hit, -direction, false, emission);
             }
         }
+#if defined(TAJS_PATH_FIRST_HIT)
+        if (initial_segment && offset == 0u)
+            record_first_hit(uint2(pixel), raster_primary, found, hit, material);
+#endif
         first_segment = false;
         const bool closed = medium_transport && found && path_implicit_boundary(material.pbr);
         const bool exiting = closed && !hit.front_face;
@@ -697,7 +726,11 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool, 
             continue;
         }
         sum += path_sample<optical_surface, medium_transport>(origin, direction, near_distance, far_distance,
-                bounce_limit, random_state, raster_primary, int2(pixel), winner);
+                bounce_limit, random_state, raster_primary, int2(pixel),
+#if defined(TAJS_PATH_FIRST_HIT)
+                offset,
+#endif
+                winner);
     }
     const float3 batch = sum / float(sample_count);
     float metadata = reuse && winner != invalid_light_index ? float(winner + 2u) : 1.0;
@@ -855,6 +888,13 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
         hit = interactions[id].hit;
         material = ray_surface_material(hit, -work.direction, false, !primary || surface_emission_enabled());
     }
+#if defined(TAJS_PATH_FIRST_HIT)
+    if (primary && id < path_extent.x * path_extent.y)
+    {
+        const uint2 pixel = path_origin + uint2(id % path_extent.x, id / path_extent.x);
+        record_first_hit(pixel, temporal_controls.y != 0.0, found, hit, material);
+    }
+#endif
     if (measure_paths != 0u)
     {
         count_paths(1u, true);

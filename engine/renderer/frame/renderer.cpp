@@ -395,6 +395,8 @@ std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool d
     if (instrumented && plan.effective.shadow_receiver) {
         mix(0x53524447U);
     }
+    if (instrumented && plan.effective.path_pixel)
+        mix(0x50544849U);
     return hash == 0 ? 1 : hash;
 }
 
@@ -566,7 +568,7 @@ std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<R
 
 void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::shared_ptr<GpuDetails> const& details,
                            std::shared_ptr<graphics::GpuTimestamps> const& timestamps, std::shared_ptr<RayCounters> const& ray_counters,
-                           std::shared_ptr<DiagnosticBuffer> const& receiver, std::shared_ptr<RendererDiagnosticState> const& destination,
+                           std::shared_ptr<DiagnosticBuffer> const& probe, std::shared_ptr<RendererDiagnosticState> const& destination,
                            graphics::SubmissionSnapshot const& submission) {
     frame->submission = submission;
     frame->recording_id = submission.recording_id;
@@ -592,13 +594,20 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
             frame->details_truncated = true;
         }
     }
-    if (receiver && frame->status == diagnostics::Status::Valid) {
+    if (probe && frame->status == diagnostics::Status::Valid) {
         try {
-            ShadowReceiverSample sample{};
-            receiver->read_into(std::as_writable_bytes(std::span(&sample, 1)));
-            frame->shadow_receiver = sample;
+            if (frame->plan.effective.path_pixel) {
+                PathFirstHit hit{};
+                probe->read_into(std::as_writable_bytes(std::span(&hit, 1)));
+                if (hit.state != PathFirstHit::State::Unwritten)
+                    frame->path_first_hit = hit;
+            } else {
+                ShadowReceiverSample sample{};
+                probe->read_into(std::as_writable_bytes(std::span(&sample, 1)));
+                frame->shadow_receiver = sample;
+            }
         } catch (...) {
-            frame->shadow_receiver.reset();
+            frame->details_truncated = true;
         }
     }
     if (ray_counters) {
@@ -678,9 +687,11 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     summary.height = frame->render_height;
     summary.sample_begin = frame->path_sample_begin;
     summary.sample_end = frame->path_samples_total;
-    auto const label =
-        std::string("Scene.") + frame->integrator +
-        ((frame->detailed_gpu || frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver) ? ".instrumented" : "");
+    auto const label = std::string("Scene.") + frame->integrator +
+                       ((frame->detailed_gpu || frame->ray_counters.instrumented || frame->plan.effective.shadow_receiver ||
+                         frame->plan.effective.path_pixel)
+                            ? ".instrumented"
+                            : "");
     std::copy_n(label.begin(), std::min(label.size(), summary.label.size() - 1), summary.label.begin());
     if (!destination->frames.empty())
         frame->measure_cadence(*destination->frames.back());
@@ -1483,6 +1494,14 @@ std::optional<ShadowReceiverResult> Renderer::shadow_receiver(ShadowReceiverRequ
 }
 
 PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait) {
+    if (auto const& pixel = plan.effective.path_pixel) {
+        if ((*pixel)[0] >= targets_.width_ || (*pixel)[1] >= targets_.height_)
+            return {PipelinePreparation::State::Failed, "Path pixel lies outside the internal render grid."};
+        if (!plan.available() || !plan.integrates_paths() || plan.complex_path_transport || plan.thin_path_transport ||
+            plan.effective.light_selection != AnalyticLightSelection::None || graphics::graphics_diagnostics_options().ray_counters)
+            return {PipelinePreparation::State::Failed,
+                    "Path inspection requires opaque Path Transport without light selection or ray counters."};
+    }
     if (auto const& query = plan.effective.shadow_receiver) {
         if (query->x >= targets_.width_ || query->y >= targets_.height_) {
             return {PipelinePreparation::State::Failed, "Shadow receiver lies outside the internal render grid."};
@@ -1933,18 +1952,22 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     recorded->ray_counters.requested = collection.ray_counters;
     recorded->ray_counters.instrumented = instrument_rays;
     recorded->render_settings_identity =
-        settings_identity(plan, instrument_rays || options.shadow_receiver.has_value(), recorded->detailed_gpu);
+        settings_identity(plan, instrument_rays || options.shadow_receiver || options.path_pixel, recorded->detailed_gpu);
     std::shared_ptr<RayCounters> counters;
     if (instrument_rays) {
         if (!slot.ray_counters)
             slot.ray_counters = std::make_shared<RayCounters>(graphics_);
         counters = slot.ray_counters;
     }
-    std::shared_ptr<DiagnosticBuffer> receiver;
+    std::shared_ptr<DiagnosticBuffer> probe;
     if (options.shadow_receiver) {
         ShadowReceiverSample const seed{.request = *options.shadow_receiver};
-        receiver = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
+        probe = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
+    } else if (options.path_pixel && accumulate) {
+        PathFirstHit const seed{.pixel = *options.path_pixel};
+        probe = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
     }
+    auto const* receiver = options.shadow_receiver ? probe.get() : nullptr;
     // Keep diagnostic copies with their owning submission. No CPU wait and
     // no references to a subsequently republished scene or reused slot.
     using Copies = std::array<std::pair<Stage, SubmissionReadback>, 3>;
@@ -1952,7 +1975,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     auto geometry = copies && (dirty || plan.executes(Stage::DepthPrepass) || plan.executes(Stage::ViewLayers))
                         ? std::make_shared<GeometryQueries>(graphics_, dirty + 2U + unsigned(plan.executes(Stage::ViewLayers)))
                         : nullptr;
-    graphics_.observe_recording([recorded, details, geometry, timestamps = slot.timestamps, counters, receiver, copies,
+    graphics_.observe_recording([recorded, details, geometry, timestamps = slot.timestamps, counters, probe, copies,
                                  destination = diagnostic_state_, interrupted = interrupted_](auto const& submission) {
         if (!submission.complete() || submission.error != graphics::SubmissionError::None)
             interrupted->store(true);
@@ -1961,7 +1984,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                 copy.collect(recorded->workload.submissions[static_cast<unsigned>(stage)]);
         if (geometry && submission.complete() && submission.error == graphics::SubmissionError::None)
             geometry->publish(*recorded);
-        complete_render_frame(recorded, details, timestamps, counters, receiver, destination, submission);
+        complete_render_frame(recorded, details, timestamps, counters, probe, destination, submission);
     });
     record_publication_pending(*recorded);
     graphics::GpuStageEvents                 stage_events(list);
@@ -2197,7 +2220,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     }
     if (begin_stage(Stage::Lighting)) {
         recorded->stage_shaders[static_cast<unsigned>(Stage::Lighting)] = pipelines_.lighting_shader(plan);
-        draw_lighting(list, plan, slot.constants->GetGPUVirtualAddress(), receiver.get());
+        draw_lighting(list, plan, slot.constants->GetGPUVirtualAddress(), receiver);
     }
     if (receiver)
         receiver->resolve(list);
@@ -2232,13 +2255,19 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         auto const* wave = plan.effective.path_wavefront ? &pipelines_.wave_ : nullptr;
         auto&       pipeline = wave ? pipelines_.wave_.generate : pipelines_.path_pipeline(plan, instrument_rays);
         record_shader(Stage::Reference, pipeline);
+        std::optional<PathWave> inspected;
+        if (wave && options.path_pixel) {
+            inspected = *wave;
+            inspected->shade = pipelines_.path_shade(plan);
+            wave = &*inspected;
+        }
         if (wave) {
             auto const record_kernel = [&](auto& kernel) { recorded->path_kernels.push_back(pipelines_.stage_shader(kernel)); };
             auto&      kernels = pipelines_.wave_;
             record_kernel(kernels.advance);
             if (!plan.path_uses_surface() || options.reference_bounces > 1U)
                 record_kernel(kernels.traverse);
-            record_kernel(kernels.shade);
+            record_kernel(pipelines_.path_shade(plan));
             record_kernel(kernels.shadow);
             if (mesh_lights && options.reference_bounces > 1U)
                 record_kernel(kernels.mesh_light);
@@ -2249,9 +2278,10 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         list.SetComputeRootSignature(pipelines_.path_root_.Get());
         list.SetComputeRootConstantBufferView(0U, slot.constants->GetGPUVirtualAddress());
         list.SetComputeRootDescriptorTable(6U, srvs_.gpu(lights_srv));
-        if (counters) {
-            counters->begin(list);
-            list.SetComputeRootUnorderedAccessView(path_counter_root, counters->address());
+        DiagnosticBuffer const* diagnostic = counters ? counters.get() : probe.get();
+        if (diagnostic) {
+            diagnostic->begin(list);
+            list.SetComputeRootUnorderedAccessView(path_counter_root, diagnostic->address());
         }
         auto const transition_guides = [&](bool entering) {
             if (!plan.path_uses_surface())
@@ -2279,8 +2309,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         history_.record_path(list, centered_inverse_projection, *pipeline.Get(), samples, wave, mesh_lights != 0U,
                              *pipelines_.path_dispatch_.Get(), details ? details->path_readback.Get() : nullptr);
         transition_guides(false);
-        if (counters)
-            counters->resolve(list);
+        if (diagnostic)
+            diagnostic->resolve(list);
     }
     bool const publish_batch = samples != 0U;
     if (begin_stage(Stage::Denoise)) {

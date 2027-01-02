@@ -2314,6 +2314,18 @@ compute. Check the selected shaders in Diagnostics. A recorded indirect
 dispatch can have zero active groups. Ray counters describe a separate
 replay and cannot establish the wavefront queue population.
 
+For a native first-hit check, set `FrameOptions::path_pixel` to an
+internal render pixel. The opaque wavefront shading kernel or fused
+integrator records the first new camera sample in
+`CompletedRenderFrame::path_first_hit`. The record distinguishes a miss
+from a hit with position, side, UV, surface row and evaluated material
+inputs. Interpret the row within that frame's Scene publication. Software
+rays supply the source triangle directly. Raster uses the visibility
+identity from the same frame for that detail. A cached image has no new
+sample and no record. The diagnostic preserves the execution mode and
+sample sequence. It excludes optical and thin transport, all-hit light
+selection and simultaneous ray counters. Use ordinary shaders for timing.
+
 BVH8 traversal intersects two groups of four child boxes at a time.
 The ray signs select near and far byte planes before decoding. Parallel axes
 retain a separate conservative slab test. Compressed8 uses direction signs to

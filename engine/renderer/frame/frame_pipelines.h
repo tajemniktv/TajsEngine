@@ -230,6 +230,9 @@ private:
     Pipeline               opaque_compressed_without_mesh_proposals_;
     LayoutSet<PathKernels> paths_;
     PathKernels            instrumented_paths_;
+    LayoutSet<Pipeline>    first_hit_opaque_;
+    Pipeline               first_hit_without_mesh_, first_hit_shade_;
+    Pipeline& path_shade(FramePlan const& plan);
     using LightingSet = std::array<Pipeline, 8>;
     template <class T> struct LightingKernels {
         std::array<T, 8> general, no_local_rays;

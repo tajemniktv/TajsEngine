@@ -303,9 +303,11 @@ struct FrameOptions {
     unsigned                             debug_light = 0;
     NormalComparison                     normal_comparison{};
     std::optional<ShadowReceiverRequest> shadow_receiver{};
-    AnalyticLightSelection               light_selection = AnalyticLightSelection::None;
-    bool                                 split_material_resolve = false;
-    SecondaryHitOptions                  secondary{};
+    // First new opaque TajsPT sample, in internal render pixels.
+    std::optional<std::array<unsigned, 2>> path_pixel{};
+    AnalyticLightSelection                 light_selection = AnalyticLightSelection::None;
+    bool                                   split_material_resolve = false;
+    SecondaryHitOptions                    secondary{};
     // Host capability, independent of the authored frame generation request.
     bool presentation_supported = true;
 

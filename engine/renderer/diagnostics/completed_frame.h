@@ -69,6 +69,24 @@ struct RenderWorkload {
     std::array<GeometrySubmissions, static_cast<unsigned>(Stage::Count)> submissions{};
 };
 
+// Shared with record_first_hit in path_reference.slang. Row indices are
+// local to this publication. Raster supplies triangle identity separately.
+struct PathFirstHit {
+    enum class State : unsigned { Unwritten, Miss, Hit };
+    std::array<unsigned, 2> pixel{};
+    State                   state{};
+    unsigned                sample{};
+    unsigned                row{}, source_triangle{}, front_face{}, raster{};
+    std::array<float, 3>    position{};
+    float                   roughness{};
+    std::array<float, 3>    base_color{};
+    float                   metallic{};
+    std::array<float, 3>    normal{};
+    float                   ior{};
+    std::array<float, 2>    uv{};
+};
+static_assert(sizeof(PathFirstHit) == 88);
+
 // Published only after its owning queue reaches a terminal state. Consumers own
 // const snapshots; no fields borrow renderer slots, current settings or a scene.
 struct CompletedRenderFrame {
@@ -122,6 +140,7 @@ struct CompletedRenderFrame {
     std::vector<GeometryInterval>       geometry_intervals;
     RayCounterResult                    ray_counters;
     std::optional<ShadowReceiverSample> shadow_receiver{};
+    std::optional<PathFirstHit>         path_first_hit{};
     RenderWorkload                      workload;
 
     // Smoothed start-to-start interval of successful recordings from this
