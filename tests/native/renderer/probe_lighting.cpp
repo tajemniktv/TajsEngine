@@ -378,9 +378,11 @@ TEST(RendererProbeLightingGpu, SparseReflectionsRetainOnlyUnchangedReceivers) {
     EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
     same_image(viewer.capture_linear(), expected, "Camera-only controls must preserve the world reflection source.");
     frame.direct_specular = false;
-    EXPECT_EQ(draw().reflection_retained, 0U);
+    EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
     frame.direct_specular = frame.surface_emission = frame.visible_background = true;
     frame.ambient_occlusion = false;
+    EXPECT_EQ(draw().reflection_retained, 3U * frame.indirect_ray_budget);
+    frame.reflection_range *= .5F;
     EXPECT_EQ(draw().reflection_retained, 0U);
     EXPECT_EQ(draw().reflection_retained, frame.indirect_ray_budget);
     world.camera.position.x += .25F;

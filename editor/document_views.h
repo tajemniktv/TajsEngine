@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -25,7 +26,31 @@ namespace tajs::scene {
 struct ProjectRenderSettings;
 }
 
+namespace tajs::renderer {
+struct CompletedRenderFrame;
+}
+
 namespace tajs::editor {
+// Only the requesting view owns the pick. Queued work holds a weak reference
+// until recording and publishes the exact frame to accept on completion.
+struct PathPick {
+    float                      u{}, v{};
+    std::atomic<std::uint64_t> frame_id{};
+};
+struct PathInspector {
+    renderer::Output                                      output{};
+    bool                                                  armed = false;
+    std::shared_ptr<PathPick>                             pending;
+    std::shared_ptr<renderer::CompletedRenderFrame const> pinned;
+    bool active() const { return armed || pending || pinned; }
+    void pick(float u, float v) {
+        armed = false;
+        pending = std::make_shared<PathPick>();
+        pending->u = u;
+        pending->v = v;
+    }
+    void complete(std::shared_ptr<renderer::CompletedRenderFrame const> const& frame);
+};
 using ViewId = std::uint64_t;
 using HostId = std::uint64_t;
 
@@ -126,6 +151,7 @@ struct SceneDocumentViewState {
         : document(std::move(shared)) {}
     std::shared_ptr<SceneDocumentState> const document;
     scene::Camera                             camera{}, bookmark{};
+    PathInspector                             path_inspector;
     scene::EntityId                           preview_camera = 0;
     scene::CameraClipping                     camera_clipping{};
     std::unordered_set<scene::EntityId>       hidden;

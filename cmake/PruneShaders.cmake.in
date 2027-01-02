@@ -11,6 +11,8 @@ block()
     set(retired
         BuildCompactBvh.dxil ValidateLayoutTiny.dxil ValidateLayoutOctant.dxil ValidateLayoutCompact.dxil
         ValidateLayoutPersistent.dxil ValidateLayoutRefill.dxil
+        PathShade-compressed8-first-hit.dxil TraceReferenceOpaque-first-hit.dxil
+        TraceReferenceOpaque-compressed8-first-hit.dxil TraceReferenceOpaque-compressed8-no-mesh-proposals-first-hit.dxil
         TraceReferenceLightTrial.dxil TraceReferenceLightTrialCounters.dxil
         TraceReferenceLightTrial-compressed8.dxil TraceReferenceLightTrialCounters-compressed8.dxil
         PrimaryVisibility-compact8.dxil RayAmbientOcclusion-compact8.dxil RayTracedReflections-compact8.dxil

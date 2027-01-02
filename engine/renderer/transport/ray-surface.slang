@@ -184,11 +184,13 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         uint coverage_seed = 0u, bool shadows = true)
 {
     float3 result = 0.0;
-    if (material.pbr.unlit || !analytic_lighting_enabled())
+    if (material.pbr.unlit)
     {
         return result;
     }
-    const SurfaceLobes enabled = {direct_diffuse_enabled(), direct_specular_enabled(), transmission_enabled()};
+    // Only secondary receivers use this evaluator. The camera lobe
+    // selected the connection, not the response at its other endpoint.
+    const SurfaceLobes enabled = {true, true, true};
     DirectLightSampler samples = direct_light_sampler(hit.position);
     AnalyticLightSample candidate;
     [loop] while (next_direct_light(samples, candidate))

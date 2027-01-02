@@ -1,4 +1,5 @@
 #include "tests/support/graphics.h"
+#include "tests/support/path_inspection.h"
 #include "engine/assets/primitive_mesh.h"
 #include "tests/support/render_fixture.h"
 
@@ -254,11 +255,14 @@ void verify_volume_attenuation(renderer::Renderer& viewer) {
     interactive.participating_media = interactive.surface_emission = false;
     interactive.diffuse_indirect = scene::DiffuseIndirect::Off;
     interactive.specular_indirect = scene::SpecularIndirect::Off;
+    interactive.path_pixel = std::array{width / 2, height / 2};
     viewer.draw(document.camera, interactive);
     check_pixel(viewer.capture_linear(), width / 2, height / 2, {1, 1, 1}, .003F);
+    test::check_path_sample(*viewer.latest_completed_frame(), viewer.capture_linear(), renderer::TransportTerm::Transmission);
     interactive.transmission = false;
     viewer.draw(document.camera, interactive);
     check_pixel(viewer.capture_linear(), width / 2, height / 2, {0, 0, 0});
+    test::check_path_sample(*viewer.latest_completed_frame(), viewer.capture_linear());
 
     document.sections[1].transform._33 = 4;
     check_center({0.25f, 0.5f, 1});

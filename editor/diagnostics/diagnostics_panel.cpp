@@ -394,8 +394,9 @@ void gpu_intervals(Readouts& rows, DiagnosticsView const& state, renderer::Compl
         }
     }
     bool const counted = std::ranges::any_of(frame.workload.submissions, [](auto const& stage) { return stage.gpu_counts_valid; });
-    if (frame.detailed_gpu || counted || frame.ray_counters.instrumented || frame.plan.effective.shadow_receiver ||
-        frame.plan.effective.secondary.measure || frame.plan.effective.depth_prediction == renderer::DepthPrediction::Measure) {
+    if (frame.detailed_gpu || counted || frame.ray_counters.instrumented || frame.plan.effective.path_pixel ||
+        frame.plan.effective.shadow_receiver || frame.plan.effective.secondary.measure ||
+        frame.plan.effective.depth_prediction == renderer::DepthPrediction::Measure) {
         row(rows, L"Instrumented frame", L"Includes diagnostic work", true);
     }
     DetailTree const details(frame);

@@ -554,10 +554,19 @@ TEST_F(RendererL4EnvironmentGpu, ReflectedGlassTransmitsEnvironmentPerChannel) {
     };
     auto check_transmission = [&](RGB transmitted, double weight) {
         test::publish(viewer, world, true);
-        auto const baseline = reflection(false);
+        auto const hidden = reflection(false);
         auto const through = reflection(true);
+        // Keep the dielectric reflection and layers. Suppress the slab's
+        // transmitted tint at the source, independently of camera switches.
+        auto const original = pane.material;
+        pane.material.thickness_m = 0;
+        pane.material.base_color = {};
+        test::publish(viewer, world, true);
+        auto const baseline = reflection(true);
+        pane.material = original;
         for (unsigned c = 0; c < 3; ++c) {
             auto const index = 4 * (side * side / 2) + c;
+            EXPECT_NEAR(hidden.pixels.at(index), through.pixels.at(index), .002) << c;
             EXPECT_NEAR(through.pixels.at(index) - baseline.pixels.at(index), source[c] * transmitted[c] * weight, .002) << c;
         }
     };

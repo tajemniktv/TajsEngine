@@ -254,22 +254,14 @@ constexpr unsigned shadow_filter_mode(Technique technique) {
     return technique == Technique::ContactHardening ? 2U : technique == Technique::Filtered ? 1U : 0U;
 }
 
-bool same_secondary_direct(FrameOptions const& a, FrameOptions const& b) {
-    // The GPU lookup key already includes the hit, direction, bias and shadow policy.
-    return a.direct_diffuse == b.direct_diffuse && a.direct_specular == b.direct_specular && a.transmission == b.transmission;
-}
-
-bool same_reflection_inputs(FrameOptions const& current, FrameOptions const& previous) {
-    if (current.specular_indirect != previous.specular_indirect)
-        return false;
-    // World-only reflection hits read surface guides, secondary shading and
-    // camera extinction. AO, shadow maps and camera-visible emission are downstream.
-    return current.normal_comparison == previous.normal_comparison && current.primary_visibility == previous.primary_visibility &&
-           current.reflection_range == previous.reflection_range && same_secondary_direct(current, previous) &&
-           (current.technique == Technique::Off) == (previous.technique == Technique::Off) &&
-           current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting &&
-           (!current.environment_lighting ||
-            (current.diffuse_indirect == scene::DiffuseIndirect::Off) == (previous.diffuse_indirect == scene::DiffuseIndirect::Off));
+bool same_reflection_inputs(FramePlan const& plan, FramePlan const& previous_plan) {
+    auto const& current = plan.effective;
+    auto const& previous = previous_plan.effective;
+    // A camera lobe switch cannot change the radiance at a secondary hit.
+    return current.specular_indirect == previous.specular_indirect && current.normal_comparison == previous.normal_comparison &&
+           current.primary_visibility == previous.primary_visibility && current.reflection_range == previous.reflection_range &&
+           (plan.requested.technique == Technique::Off) == (previous_plan.requested.technique == Technique::Off) &&
+           current.participating_media == previous.participating_media && current.environment_lighting == previous.environment_lighting;
 }
 
 std::uint64_t settings_identity(FramePlan const& plan, bool instrumented, bool detailed) {
@@ -566,6 +558,14 @@ std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<R
     return resources ? resources : std::make_shared<RenderResources>(device);
 }
 
+// Only the selected sample shares continuation weights between wavefront dispatches.
+struct PathReadback {
+    PathSampleInspection sample;
+    unsigned             continuation{};
+    std::array<float, 3> diffuse_share{};
+};
+static_assert(sizeof(PathReadback) == 224);
+
 void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::shared_ptr<GpuDetails> const& details,
                            std::shared_ptr<graphics::GpuTimestamps> const& timestamps, std::shared_ptr<RayCounters> const& ray_counters,
                            std::shared_ptr<DiagnosticBuffer> const& probe, std::shared_ptr<RendererDiagnosticState> const& destination,
@@ -597,10 +597,10 @@ void complete_render_frame(std::shared_ptr<CompletedRenderFrame> frame, std::sha
     if (probe && frame->status == diagnostics::Status::Valid) {
         try {
             if (frame->plan.effective.path_pixel) {
-                PathFirstHit hit{};
-                probe->read_into(std::as_writable_bytes(std::span(&hit, 1)));
-                if (hit.state != PathFirstHit::State::Unwritten)
-                    frame->path_first_hit = hit;
+                PathReadback data{};
+                probe->read_into(std::as_writable_bytes(std::span(&data, 1)));
+                if (data.sample.state != PathSampleInspection::State::Unwritten)
+                    frame->path_inspection = data.sample;
             } else {
                 ShadowReceiverSample sample{};
                 probe->read_into(std::as_writable_bytes(std::span(&sample, 1)));
@@ -1497,10 +1497,8 @@ PipelinePreparation Renderer::prepare_pipelines(FramePlan const& plan, bool wait
     if (auto const& pixel = plan.effective.path_pixel) {
         if ((*pixel)[0] >= targets_.width_ || (*pixel)[1] >= targets_.height_)
             return {PipelinePreparation::State::Failed, "Path pixel lies outside the internal render grid."};
-        if (!plan.available() || !plan.integrates_paths() || plan.complex_path_transport || plan.thin_path_transport ||
-            plan.effective.light_selection != AnalyticLightSelection::None || graphics::graphics_diagnostics_options().ray_counters)
-            return {PipelinePreparation::State::Failed,
-                    "Path inspection requires opaque Path Transport without light selection or ray counters."};
+        if (!plan.available() || !plan.integrates_paths() || graphics::graphics_diagnostics_options().ray_counters)
+            return {PipelinePreparation::State::Failed, "Path inspection requires path integration without simultaneous ray counters."};
     }
     if (auto const& query = plan.effective.shadow_receiver) {
         if (query->x >= targets_.width_ || query->y >= targets_.height_) {
@@ -1675,12 +1673,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
     // consumer, including its directional environment response on fibers.
     if (plan.uses_probes) {
         auto const&       inputs = plan.effective;
-        ProbeInputs const key{inputs.direct_diffuse,
-                              inputs.direct_specular,
-                              inputs.transmission,
-                              inputs.environment_lighting,
-                              inputs.environment_lighting && inputs.specular_indirect != scene::SpecularIndirect::Off,
-                              inputs.secondary.reduce_normals};
+        ProbeInputs const key{inputs.environment_lighting, inputs.secondary.reduce_normals};
         if (probe_inputs_ && *probe_inputs_ != key)
             probes_.invalidate();
         probe_inputs_ = key;
@@ -1813,7 +1806,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             // The diagnostic fingerprint also contains display controls and inactive
             // requests. Only effective lighting and traversal affect retained hits.
             auto const& prior = last_plan_.effective;
-            if (reflection_key == reflection_history_ && same_reflection_inputs(options, prior) && options.ray_build == prior.ray_build &&
+            if (reflection_key == reflection_history_ && same_reflection_inputs(plan, last_plan_) && options.ray_build == prior.ray_build &&
                 options.ray_geometry_mode == prior.ray_geometry_mode && options.secondary == prior.secondary &&
                 work.reflection_pixels == previous.reflection_pixels && work.reflection_slots == previous.reflection_slots) {
                 work.reflection_retained =
@@ -1829,10 +1822,11 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
                              (static_cast<unsigned>(options.normal_comparison.hemisphere) << 3U) |
                              (static_cast<unsigned>(options.normal_comparison.relief) << 6U);
     frame.composable_controls =
-        options.contribution_mask() | (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) |
-        (options.uses_screen_diffuse() ? 1U << 17U : 0U) | (options.separate_reflection_source() ? 1U << 18U : 0U) |
-        (plan.shadow_work.deferred_views != 0U ? 4U : 0U) | (plan.directional_pages.ready ? 8U : 0U) |
-        (plan.executes(Stage::ReceiverLights) ? 32U : 0U) | (options.light_selection == AnalyticLightSelection::WorldAllHits ? 64U : 0U) |
+        options.contribution_mask() | (plan.requested.technique == Technique::Off ? 16U : 0U) |
+        (plan.analytic_lighting_enabled() ? 0U : 1U << 16U) | (options.uses_screen_diffuse() ? 1U << 17U : 0U) |
+        (options.separate_reflection_source() ? 1U << 18U : 0U) | (plan.shadow_work.deferred_views != 0U ? 4U : 0U) |
+        (plan.directional_pages.ready ? 8U : 0U) | (plan.executes(Stage::ReceiverLights) ? 32U : 0U) |
+        (options.light_selection == AnalyticLightSelection::WorldAllHits ? 64U : 0U) |
         (options.indirect_debug >= IndirectDebug::DirectDiffuse ? (static_cast<unsigned>(options.indirect_debug) - 4U) << 19U : 0U) |
         (options.indirect_debug == IndirectDebug::ShadowVisibility ? (options.debug_light & 1023U) << 22U : 0U);
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
@@ -1893,8 +1887,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         frame.probe_dimensions = {dimensions[0U], dimensions[1U], dimensions[2U], 1U};
         frame.probe_controls = {probes_.radius(), options.probe_strength, 0.0F, 0.0F};
     }
-    auto const secondary_controls = secondary_.controls(options.secondary, scene_revision_,
-                                                        same_secondary_direct(last_plan_.effective, options) ? last_recorded_frame_id_ : 0);
+    auto const secondary_controls = secondary_.controls(options.secondary, scene_revision_, last_recorded_frame_id_);
     if (options.secondary.active()) {
         frame.probe_controls.z = static_cast<float>(options.secondary.entries);
         frame.probe_controls.w = static_cast<float>(secondary_controls);
@@ -1964,7 +1957,7 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         ShadowReceiverSample const seed{.request = *options.shadow_receiver};
         probe = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
     } else if (options.path_pixel && accumulate) {
-        PathFirstHit const seed{.pixel = *options.path_pixel};
+        PathReadback const seed{.sample = {.pixel = *options.path_pixel}};
         probe = std::make_shared<DiagnosticBuffer>(graphics_, std::as_bytes(std::span(&seed, 1)));
     }
     auto const* receiver = options.shadow_receiver ? probe.get() : nullptr;
@@ -2258,7 +2251,8 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
         std::optional<PathWave> inspected;
         if (wave && options.path_pixel) {
             inspected = *wave;
-            inspected->shade = pipelines_.path_shade(plan);
+            inspected->shading = pipelines_.path_shading(plan);
+            inspected->inspection = probe->resource();
             wave = &*inspected;
         }
         if (wave) {
@@ -2267,13 +2261,14 @@ void Renderer::record_frame(Camera const& camera, FrameOptions const& requested,
             record_kernel(kernels.advance);
             if (!plan.path_uses_surface() || options.reference_bounces > 1U)
                 record_kernel(kernels.traverse);
-            record_kernel(pipelines_.path_shade(plan));
-            record_kernel(kernels.shadow);
+            auto& shading = pipelines_.path_shading(plan);
+            record_kernel(shading.shade);
+            record_kernel(shading.shadow);
             if (mesh_lights && options.reference_bounces > 1U)
-                record_kernel(kernels.mesh_light);
+                record_kernel(shading.mesh_light);
             if (options.reference_bounces > 1U)
-                record_kernel(kernels.continuation);
-            record_kernel(kernels.accumulate);
+                record_kernel(shading.continuation);
+            record_kernel(shading.accumulate);
         }
         list.SetComputeRootSignature(pipelines_.path_root_.Get());
         list.SetComputeRootConstantBufferView(0U, slot.constants->GetGPUVirtualAddress());

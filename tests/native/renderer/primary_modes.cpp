@@ -1,5 +1,6 @@
 #include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
+#include "tests/support/path_inspection.h"
 #include "tests/support/render_fixture.h"
 
 #include "engine/platform/pfm_image.h"
@@ -456,4 +457,125 @@ TEST(RendererPrimaryModesGpu, PublicationUsesEvaluatedReceiversAndCaptureUnion) 
     EXPECT_EQ(viewer.frame_plan().primary.effective, renderer::FrameProvider::HardwareRaster);
     EXPECT_EQ(viewer.frame_plan().availability.ray_scene, renderer::RaySceneStatus::Unavailable);
     device.wait_idle();
+}
+
+TEST(RendererPrimaryModesGpu, CameraSwitchesPreserveReflectedSources) {
+    using namespace renderer;
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(width, height);
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.camera.projection_kind = scene::CameraProjection::Orthographic;
+    world.camera.orthographic_width_m = width / 8.F;
+    world.camera.orthographic_height_m = height / 8.F;
+    world.environment.strength = 0;
+    auto& lamp = world.lights.front().properties;
+    lamp.direction = {0, -1, 0};
+    lamp.intensity = std::numbers::pi_v<float>;
+    lamp.color = {1, 0, 0};
+    lamp.shadows = false;
+    // Orthographic +Z reflects up from z=y toward y+z=2. The same
+    // wall is directly visible two metres above the center. Only the
+    // wall faces the red lamp. Green comes exclusively from emission.
+    auto floor = test::section(1, assets::PrimitiveKind::Plane);
+    floor.transform = {6, 0, 0, 0, 0, .70710678F, -.70710678F, 0, 0, 1.8F, 1.8F, 0, 0, 0, 0, 1};
+    floor.material.metallic = 1;
+    floor.material.base_color = {1, 1, 1};
+    floor.material.roughness = .05F;
+    world.sections.push_back(floor);
+    auto& wall = world.sections.emplace_back(test::section(2, assets::PrimitiveKind::Plane));
+    wall.transform = {6, 0, 0, 0, 0, -.70710678F, -.70710678F, 0, 0, 1.8F, -1.8F, 0, 0, 2, 0, 1};
+    wall.material.base_color = {.75F, 0, 0};
+    wall.material.roughness = 1;
+    wall.material.specular_factor = 0;
+    constexpr auto visible = center - 16 * width;
+    for (unsigned sources : {3U, 2U, 1U, 0U}) {
+        lamp.intensity = (sources & 1) ? std::numbers::pi_v<float> : 0.F;
+        wall.material.emission = {0, (sources & 2) ? .5F : 0.F, 0};
+        test::publish(view, world, true);
+        for (auto primary : test::primary_cases) {
+            for (auto [path, wave] : {std::pair{false, false}, {true, true}, {true, false}}) {
+                FrameOptions frame{
+                    .technique = Technique::Off, .ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::RayTraced};
+                primary.apply(frame);
+                frame.path_transport = path;
+                frame.path_wavefront = wave;
+                frame.reference_samples = 1;
+                frame.reference_bounces = 2;
+                frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+                frame.environment_lighting = frame.visible_background = frame.transmission = frame.participating_media = false;
+                if (path)
+                    frame.path_pixel = std::array{width / 2, height / 2};
+                std::array<float, 2> reflected{};
+                for (unsigned switches : {3U, 1U, 2U, 0U}) {
+                    SCOPED_TRACE(std::format("{} path={} wave={} sources={} camera={}", primary.label, path, wave, sources, switches));
+                    frame.direct_diffuse = frame.direct_specular = switches & 1;
+                    frame.surface_emission = switches & 2;
+                    view.reset_surface_history();
+                    view.draw(world.camera, frame);
+                    auto const& plan = view.frame_plan();
+                    ASSERT_TRUE(primary.matches(plan) && plan.available());
+                    ASSERT_EQ(plan.integrates_paths(), path);
+                    if (path) {
+                        ASSERT_EQ(view.latest_completed_frame()->plan.effective.path_wavefront, wave);
+                        ASSERT_EQ(view.latest_completed_frame()->path_samples_generated, 1U);
+                    } else {
+                        ASSERT_EQ(plan.specular.effective, FrameProvider::RayTracedReflections);
+                        ASSERT_TRUE(plan.executes(Stage::Reflections));
+                    }
+                    auto const image = view.capture_linear();
+                    if (path)
+                        test::check_path_sample(*view.latest_completed_frame(), image, TransportTerm::IndirectSpecular);
+                    for (unsigned c = 0; c < 2; ++c) {
+                        unsigned const bit = 1U << c;
+                        double const   direct = image.pixels.at(4 * visible + c);
+                        double const   bounce = image.pixels.at(4 * center + c);
+                        if ((sources & switches) & bit)
+                            EXPECT_GT(direct, .35);
+                        else
+                            EXPECT_EQ(direct, 0.);
+                        if (switches == 3) {
+                            reflected[c] = static_cast<float>(bounce);
+                            if (sources & bit)
+                                EXPECT_GT(bounce, .35);
+                            else
+                                EXPECT_EQ(bounce, 0.);
+                        }
+                        EXPECT_NEAR(bounce, reflected[c], reflected[c] == 0 ? 0 : .002 * reflected[c] + 1e-6);
+                    }
+                    if (sources == 3)
+                        std::cout << std::format("Wall {} path={} wave={} camera={} visible={},{} reflected={},{}\n", primary.label, path,
+                                                 wave, switches, image.pixels[4 * visible], image.pixels[4 * visible + 1],
+                                                 image.pixels[4 * center], image.pixels[4 * center + 1]);
+                }
+            }
+        }
+    }
+
+    // The reflector itself lies between the wall and the lamp along -Y.
+    // The primary has no direct-light work, so no camera map can supply this shadow.
+    lamp.intensity = std::numbers::pi_v<float>;
+    lamp.shadows = true;
+    wall.material.emission = {0, .5F, 0};
+    test::publish(view, world, true);
+    for (auto primary : test::primary_cases) {
+        FrameOptions frame{
+            .technique = Technique::Hard, .ambient_occlusion = false, .specular_indirect = scene::SpecularIndirect::RayTraced};
+        primary.apply(frame);
+        frame.direct_diffuse = frame.direct_specular = frame.transmission = frame.surface_emission = false;
+        frame.diffuse_indirect = scene::DiffuseIndirect::Off;
+        for (auto shadows : {Technique::Off, Technique::Hard, Technique::Off}) {
+            frame.technique = shadows;
+            view.draw(world.camera, frame);
+            ASSERT_FALSE(view.frame_plan().analytic_lighting_enabled());
+            ASSERT_EQ(view.frame_plan().effective.technique, Technique::Off);
+            auto const image = view.capture_linear();
+            if (shadows == Technique::Off)
+                EXPECT_GT(image.pixels.at(4 * center), .35F);
+            else
+                EXPECT_EQ(image.pixels.at(4 * center), 0.F);
+            EXPECT_NEAR(image.pixels.at(4 * center + 1), .5F, .001F);
+        }
+    }
 }

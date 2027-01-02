@@ -1,4 +1,6 @@
 #include "tests/support/editor_viewports.h"
+#include "tests/support/path_inspection.h"
+#include <iostream>
 #include "tests/support/environment.h"
 #include "tests/support/mesh_grid.h"
 #include "tests/support/render_fixture.h"
@@ -107,6 +109,82 @@ renderer::FrameOptions grid_frame() {
     coarse.material_mip_upload_kib = 4096;
     coarse.material_gpu_budget_mib = coarse.material_cpu_budget_mib = 8;
     return coarse;
+}
+
+TEST(EditorResidencyDesktop, InspectOnePathInEachView) {
+    if (test::execute_in_fresh_process())
+        return;
+    auto world = test::world();
+    world.camera.position = {0, 0, -4};
+    auto& object = world.sections.emplace_back(test::section(1));
+    object.material.unlit = true;
+    object.material.base_color = {.25F, .5F, .75F};
+    world.bounds = object.bounds = test::bounds(object);
+    auto configure = [&](SceneViewport view, bool reference) {
+        renderer::FrameOptions frame;
+        frame.path_transport = true;
+        frame.path_scale = .5F;
+        frame.reference_samples = frame.reference_bounces = 1;
+        view.view.reference_override = reference;
+        preview(view, world, frame);
+        view.host.workspace.set_view(L"Main", L"Pair", false, editor::TransformTool::Select, view.viewport.frame(), {}, true);
+    };
+    unsigned      phase = 0;
+    std::uint64_t sibling = 0;
+    exercise_pair([&](graphics::Device&, SceneViewport main, SceneViewport detached) {
+        if (!phase) {
+            if (main.host.scene_image_id && detached.host.scene_image_id) {
+                configure(main, false);
+                configure(detached, true);
+                ++phase;
+            }
+            return true;
+        }
+        auto        current = phase <= 2 ? main : detached;
+        auto        peer = phase <= 2 ? detached : main;
+        auto&       workspace = current.host.workspace;
+        auto&       inspector = current.view.path_inspector;
+        auto const* action = workspace.semantic_tree().find("viewport.inspect");
+        if (phase % 2) {
+            if (peer.viewport.path_samples() != 1 || current.viewport.path_samples() != 1 || !action ||
+                action->label != L"Restart & inspect")
+                return true;
+            sibling = peer.viewport.render_view()->renderer->last_recorded_frame_id();
+            auto click = [&](ui::Rect rect) {
+                ui::Point const point{rect.x + rect.width * .5F, rect.y + rect.height * .5F};
+                workspace.input({.type = ui::InputType::PointerDown, .position = point, .button = ui::PointerButton::Left});
+                workspace.input({.type = ui::InputType::PointerUp, .position = point, .button = ui::PointerButton::Left});
+            };
+            click(action->bounds);
+            require(inspector.armed, "Path inspection must arm before picking");
+            click(workspace.viewport_rect());
+            require(inspector.pending && !inspector.armed, "The next image click must request one sample");
+            ++phase;
+        } else if (auto const pinned = inspector.pinned) {
+            require(pinned->path_inspection && action && action->label == L"Dismiss", "Expected a completed sample and dismissal");
+            EXPECT_TRUE(workspace.semantic_tree().find("viewport.inspection.pixel"));
+            EXPECT_EQ(pinned->plan.effective.output, phase == 2 ? renderer::Output::Lighting : renderer::Output::PathReference);
+            EXPECT_EQ(pinned->path_sample_begin, 0U);
+            EXPECT_EQ(pinned->path_samples_total, 1U);
+            EXPECT_EQ(pinned->path_inspection->pixel, (std::array{pinned->render_width / 2, pinned->render_height / 2}));
+            auto const& sample = *pinned->path_inspection;
+            auto const& color = sample.term(renderer::TransportTerm::Unlit);
+            std::cout << std::format("View {} raster={} base={} unlit={} raw={}\n", phase, sample.raster, sample.base_color[0], color[0],
+                                     sample.radiance[0]);
+            EXPECT_EQ(color, sample.base_color);
+            EXPECT_EQ(color, sample.radiance);
+            for (unsigned c = 0; c < 3; ++c)
+                EXPECT_PRED2(test::matches_radiance, color[c], .25 * (c + 1));
+            EXPECT_EQ(peer.viewport.render_view()->renderer->last_recorded_frame_id(), sibling);
+            EXPECT_FALSE(peer.view.path_inspector.active());
+            EXPECT_FALSE(current.viewport.frame().path_pixel);
+            EXPECT_TRUE(workspace.semantic_tree().perform(action->id, ui::Action::Activate));
+            EXPECT_FALSE(inspector.active());
+            ++phase;
+        }
+        return phase < 5;
+    });
+    EXPECT_EQ(phase, 5U);
 }
 
 TEST(EditorResidencyDesktop, MinimizedReaderReleasesDetailAndRestoresItsCamera) {

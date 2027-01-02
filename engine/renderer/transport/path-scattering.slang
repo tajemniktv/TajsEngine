@@ -1,5 +1,8 @@
 module path_scattering;
 
+#if defined(TAJS_INSPECT_PATH)
+import diagnostics.path_inspection;
+#endif
 import materials.pbr;
 import materials.fiber;
 import transport.path_dielectric;
@@ -133,6 +136,9 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
         float3 geometric_normal,
         float3 view, float3 outgoing, SurfaceLobes enabled)
 {
+#if defined(TAJS_INSPECT_PATH)
+    inspect_response(0.0, 1.0);
+#endif
     if (material.hair)
     {
         return enabled.specular ? pbr_fiber_response(material, view, outgoing) : float3(0.0);
@@ -161,6 +167,9 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
         value += optical.scattering * tint * boundary.fraction * pbr_substrate_transmittance(
                 material, view, outgoing);
     }
+#if defined(TAJS_INSPECT_PATH)
+    inspect_response(boundary.optical_only ? float3(0.0) : lobes.diffuse, value);
+#endif
     return value;
 }
 
@@ -206,6 +215,9 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         out float3 direction, out float3 weight, out bool refracts, out float reflection_pdf,
         SurfaceLobes enabled)
 {
+#if defined(TAJS_INSPECT_PATH)
+    inspect_response(0.0, 1.0);
+#endif
     reflection_pdf = 0.0;
     direction = 0.0;
     weight = 0.0;
@@ -369,6 +381,9 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     {
         return false;
     }
+#if defined(TAJS_INSPECT_PATH)
+    inspect_response(!back && !boundary.optical_only && nl > 0.0 ? lobes.diffuse : float3(0.0), contribution);
+#endif
     weight = contribution / density;
     return all(isfinite(weight));
 }

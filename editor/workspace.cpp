@@ -1,4 +1,5 @@
 #include "editor/workspace_internal.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "editor/window_chrome.h"
 #include "engine/ui/controls/interactions.h"
 #include "engine/ui/controls/inspection.h"
@@ -1075,6 +1076,13 @@ void Workspace::State::show_navigation_exclusions() {
     open_menu("menu.navigation.exclusions", anchor->bounds, std::move(items), false, true);
 }
 
+void PathInspector::complete(std::shared_ptr<renderer::CompletedRenderFrame const> const& frame) {
+    if (pending && frame && frame->frame_id && pending->frame_id == frame->frame_id && frame->plan.requested.output == output) {
+        pinned = frame;
+        pending.reset();
+    }
+}
+
 void Workspace::State::build_viewport(Item& root) {
     auto const v = box(regions_.viewport);
     if (v.width <= 0.0F || v.height <= 0.0F) {
@@ -1082,22 +1090,26 @@ void Workspace::State::build_viewport(Item& root) {
     }
 
     region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
+    auto const* tab = active_tab();
+    auto const  level = tab ? tab->scene_state : nullptr;
+    bool const  path = renderer::frame_uses_path_transport(frame);
+    bool const  inspect = path && level && play.expired() && simulation.expired();
+    if (level && (!inspect || level->path_inspector.output != frame.output))
+        level->path_inspector = {};
     if (!play.expired()) {
         build_play_view(root, v);
         return;
     }
-    auto const* tab = active_tab();
-    auto const  level = tab ? tab->scene_state : nullptr;
-    bool const  simulating = !simulation.expired();
-    bool const  sculpt = !simulating && level && level->terrain_sculpt;
-    auto        image = node("viewport.image", Role::Image, v, L"Live scene viewport");
+    bool const simulating = !simulation.expired();
+    bool const sculpt = !simulating && level && level->terrain_sculpt;
+    auto       image = node("viewport.image", Role::Image, v, L"Live scene viewport");
     if (level) {
-        image.on_input = [this, sculpt](Item& item, InputEvent const& event) {
+        image.on_input = [this, sculpt, level](Item& item, InputEvent const& event) {
             if (sculpt && event.type == InputType::PointerDown && event.button == PointerButton::Left) {
                 flush_edit();
             }
             auto const reply = viewport_input ? viewport_input(event, item.bounds) : InputReply::Ignored;
-            if (event.type == InputType::PointerDown && event.control && reply == InputReply::Handled) {
+            if (event.type == InputType::PointerDown && (event.control || level->path_inspector.pending) && reply == InputReply::Handled) {
                 request();
             }
             return reply;
@@ -1296,8 +1308,8 @@ void Workspace::State::build_viewport(Item& root) {
         tooltips["viewport.source_edit.name"] = L"Edits and Save target the source Scene. Linked instances pick up the changes.";
     }
 
-    constexpr float sample_width = 278.0F;
-    bool const      path = renderer::frame_uses_path_transport(frame);
+    float const action_width = inspect ? 158.F : 0.F;
+    float const sample_width = std::min(available, 278.F + action_width);
 
     auto const bottom_row = v.bottom() - inset - band - (pipeline_status.empty() ? 0.F : band + gap);
     if (simulating) {
@@ -1417,16 +1429,75 @@ void Workspace::State::build_viewport(Item& root) {
         float const samples_y = sculpt || nav || footer_width < controls_width + camera_width + sample_width + 2.F * gap
                                     ? performance_top + (performance_height > 0.F ? performance_height + gap : 0.F)
                                     : bottom_row;
-        auto& samples = label(root, "viewport.samples", {.x = right - sample_width, .y = samples_y, .width = sample_width, .height = band},
-                              sample_progress);
+        auto&       samples =
+            label(root, "viewport.samples",
+                  {.x = right - sample_width, .y = samples_y, .width = std::max(0.F, sample_width - action_width), .height = band},
+                  sample_progress);
         samples.on_paint = [heading_style = ui_style->role(TextRole::Heading)](Item const& self, DrawList& out) {
             if (self.label.empty()) {
                 return;
             }
             auto const b = self.bounds;
             surface(out, b, viewport_overlay, true);
-            caption(out, {.x = b.x + 12.0F, .y = b.y, .width = b.width - 24.0F, .height = b.height}, self.label, heading_style, text);
+            if (b.width > 24.F)
+                caption(out, {.x = b.x + 12.0F, .y = b.y, .width = b.width - 24.0F, .height = b.height}, self.label, heading_style, text);
         };
+        if (!inspect)
+            return;
+        auto&      inspector = level->path_inspector;
+        bool const counters = graphics::graphics_diagnostics_options().ray_counters;
+        if (counters && !inspector.pinned)
+            inspector = {};
+        bool const finished = completed_frame && completed_frame->path_samples_total >= renderer::path_sample_limit(frame);
+        auto const title = inspector.pinned     ? L"Dismiss"
+                           : inspector.active() ? L"Cancel"
+                           : finished           ? L"Restart & inspect"
+                                                : L"Inspect path";
+        auto&      action =
+            button(root, "viewport.inspect", {right - action_width + gap, samples_y, action_width - gap, band}, title, [this, level] {
+                auto& state = level->path_inspector;
+                state =
+                    state.active() ? PathInspector{} : PathInspector{.output = frame.output, .armed = true, .pending = {}, .pinned = {}};
+                request();
+            });
+        action.enabled = !counters || inspector.active();
+        style_button(action, Icon::None, inspector.active());
+        tooltips[action.id] = counters ? L"Disable ray counters to inspect a path."
+                                       : L"Pin the first new sample at a pixel. If accumulation has finished, picking restarts this view.";
+        if (!inspector.active())
+            return;
+        auto const* hit = inspector.pinned && inspector.pinned->path_inspection ? &*inspector.pinned->path_inspection : nullptr;
+        float const width = std::min(available, 376.F);
+        float const height = hit ? std::min(278.F, bottom_row - top_row - gap) : band;
+        float const y = samples_y == bottom_row ? samples_y - gap - height : std::min(bottom_row - height, samples_y + band + gap);
+        auto&       readout = group("viewport.inspection", {right - width, y, width, height}, L"Path inspection");
+        if (!hit) {
+            label(readout, "viewport.inspection.status", {10.F, 0.F, width - 20.F, band},
+                  inspector.armed     ? L"Pick a pixel. Finished views restart on pick."
+                  : inspector.pending ? L"Waiting for the next path sample..."
+                                      : L"No sample recorded.");
+            return;
+        }
+        std::array const names{
+            L"Unlit",        L"Emission", L"Direct diffuse", L"Direct specular", L"Indirect diffuse", L"Indirect specular",
+            L"Transmission", L"Medium",   L"Background",     L"Raw RGB"};
+        static_assert(names.size() == static_cast<unsigned>(renderer::TransportTerm::Count) + 1);
+        label(readout, "viewport.inspection.pixel", {10.F, 0.F, width - 20.F, 29.F},
+              std::format(L"Pixel ({}, {})   Sample {}   Linear RGB", hit->pixel[0], hit->pixel[1], hit->sample + 1U), text, true);
+        float const line = (height - 33.F) / names.size();
+        float const column = (width - 130.F) / 3.F;
+        for (unsigned i = 0; i < names.size(); ++i) {
+            bool const  total = i == hit->contributions.size();
+            float const row = 29.F + line * i;
+            auto        id = key("viewport.inspection.term", i);
+            label(readout, id, {10.F, row, 117.F, line}, names[i], text, total);
+            auto const& rgb = total ? hit->radiance : hit->contributions[i];
+            for (unsigned c = 0; c < 3; ++c) {
+                auto& cell =
+                    label(readout, key(id, c), {126.F + column * c, row, column, line}, std::format(L"{:.4g}", rgb[c]), text, total);
+                tooltips[cell.id] = std::format(L"{}  {} = {:.9g}", names[i], L"RGB"[c], rgb[c]);
+            }
+        }
     }
 }
 
@@ -2384,7 +2455,12 @@ void Workspace::set_completed_frame(std::shared_ptr<renderer::CompletedRenderFra
                             prior->plan.effective.output == completed->plan.effective.output && prior->status == completed->status &&
                             prior->plan.effective.normal_comparison == completed->plan.effective.normal_comparison &&
                             prior->plan.available() == completed->plan.available();
-    if (continuous && completed->record_begin_ns - prior->record_begin_ns < refresh_ns &&
+    bool const inspected = completed && completed->plan.effective.path_pixel;
+    if (inspected || (completed && completed->plan.integrates_paths() &&
+                      (completed->path_samples_total >= renderer::path_sample_limit(completed->plan.effective)) !=
+                          (prior && prior->path_samples_total >= renderer::path_sample_limit(prior->plan.effective))))
+        s.request();
+    if (!inspected && continuous && completed->record_begin_ns - prior->record_begin_ns < refresh_ns &&
         prior->plan.integrates_paths() == completed->plan.integrates_paths() &&
         (!completed->plan.integrates_paths() || completed->path_samples_total < renderer::path_sample_limit(completed->plan.effective)) &&
         (prior->viewport_seconds || !completed->viewport_seconds) && (prior->scene_gpu_ms() || !completed->scene_gpu_ms())) {

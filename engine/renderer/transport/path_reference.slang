@@ -5,6 +5,9 @@
 #define TAJS_RAY_DIAGNOSTICS 0
 #endif
 
+#if defined(TAJS_INSPECT_PATH)
+import diagnostics.path_inspection;
+#endif
 import frame.frame_data;
 import frame.atmosphere_view;
 import diagnostics.ray_counters;
@@ -81,6 +84,9 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             if (!shadows || !ray_shadowed(origin, outgoing, 0.0, maximum, coverage_seed ^ coverage_hash(candidate.row)))
             {
                 result += response * candidate.incident;
+#if defined(TAJS_INSPECT_PATH)
+                inspect_direct(primary_leg, side < 0.0 && !material.pbr.hair, response * candidate.incident * samples.scale);
+#endif
             }
             continue;
         }
@@ -114,9 +120,13 @@ float3 path_direct_lighting<let medium_transport : bool>(RayHit hit, RaySurfaceM
             }
         }
         ray_counter_add(17u);
-        result += response * candidate.incident * medium_light_connection(origin, outgoing, maximum,
+        const float3 connected = response * candidate.incident * medium_light_connection(origin, outgoing, maximum,
                 connection_media, connection_count, connection_background,
                 shadows, coverage_seed ^ coverage_hash(candidate.row));
+        result += connected;
+#if defined(TAJS_INSPECT_PATH)
+        inspect_direct(primary_leg, side < 0.0 && !material.pbr.hair, connected * samples.scale);
+#endif
     }
     return result * samples.scale;
 }
@@ -168,7 +178,13 @@ bool path_scatter<let optical_surface : bool, let medium_transport : bool, let i
         return false;
     const bool sample_mesh = path_samples_mesh<medium_transport>(enabled, mesh_light_count, material, boundary, incident_medium);
     if (inline_mesh && sample_mesh)
-        radiance += throughput * path_mesh_radiance(hit, material, boundary, view, bias, mesh_light_count, random_state, enabled, volumes);
+    {
+        const float3 mesh = throughput * path_mesh_radiance(hit, material, boundary, view, bias, mesh_light_count, random_state, enabled, volumes);
+        radiance += mesh;
+#if defined(TAJS_INSPECT_PATH)
+        inspect_mesh(primary_leg, mesh);
+#endif
+    }
     const float choice = path_random(random_state);
     const float sample_x = path_random(random_state);
     const float sample_y = path_random(random_state);
@@ -178,6 +194,10 @@ bool path_scatter<let optical_surface : bool, let medium_transport : bool, let i
     {
         return false;
     }
+#if defined(TAJS_INSPECT_PATH)
+    if (primary_leg)
+        inspect_continuation(!material.pbr.hair && dot(material.geometric_normal, continuation) < 0.0);
+#endif
     if (!sample_mesh)
     {
         previous_reflection_pdf = 0.0;
@@ -221,34 +241,36 @@ bool path_survives(float3 weight, uint bounce, inout float3 throughput, inout ui
     return true;
 }
 
-#if defined(TAJS_PATH_FIRST_HIT)
-// PathFirstHit in completed_frame.h. Only sample zero of this batch
+#if defined(TAJS_INSPECT_PATH)
+// PathSampleInspection in completed_frame.h. Only sample zero of this batch
 // and only the initial camera segment may write the requested pixel.
-RWByteAddressBuffer first_hit : register(u0, space3);
 
 void record_first_hit(uint2 pixel, bool raster, bool found, RayHit hit, RaySurfaceMaterial material)
 {
-    if (any(pixel != first_hit.Load2(0)))
+    if (any(pixel != inspection.Load2(0)))
         return;
-    first_hit.Store2(8, uint2(found ? 2u : 1u, path_options.x));
+    inspection.Store2(8, uint2(found ? 2u : 1u, path_options.x));
     if (!found)
         return;
-    first_hit.Store4(16, uint4(hit.surface_row, raster ? 0xffffffffu : hit.source_triangle,
+    inspection.Store4(16, uint4(hit.surface_row, raster ? 0xffffffffu : hit.source_triangle,
             hit.front_face ? 1u : 0u, raster ? 1u : 0u));
-    first_hit.Store4(32, asuint(float4(hit.position, material.pbr.roughness)));
-    first_hit.Store4(48, asuint(float4(material.pbr.base_color, material.pbr.metallic)));
-    first_hit.Store4(64, asuint(float4(material.pbr.normal, material.pbr.ior)));
-    first_hit.Store2(80, asuint(hit.uv0));
+    inspection.Store4(32, asuint(float4(hit.position, material.pbr.roughness)));
+    inspection.Store4(48, asuint(float4(material.pbr.base_color, material.pbr.metallic)));
+    inspection.Store4(64, asuint(float4(material.pbr.normal, material.pbr.ior)));
+    inspection.Store2(80, asuint(hit.uv0));
 }
 #endif
 
 float3 path_sample<let optical_surface : bool, let medium_transport : bool>(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
         uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel,
-#if defined(TAJS_PATH_FIRST_HIT)
+#if defined(TAJS_INSPECT_PATH)
         uint offset,
 #endif
         inout uint winner)
 {
+#if defined(TAJS_INSPECT_PATH)
+    select_sample(uint2(pixel), offset == 0u);
+#endif
     ray_counter_add(8u);
     float3 radiance = 0.0;
     float3 throughput = 1.0;
@@ -311,7 +333,7 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                         ray_surface_material(hit, -direction, false, emission);
             }
         }
-#if defined(TAJS_PATH_FIRST_HIT)
+#if defined(TAJS_INSPECT_PATH)
         if (initial_segment && offset == 0u)
             record_first_hit(uint2(pixel), raster_primary, found, hit, material);
 #endif
@@ -384,7 +406,13 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
                     {
                         break;
                     }
-                    radiance += throughput * path_volume_direct(collision, direction, media, medium_count, background, random_state);
+                    const float3 scattered_light = throughput * path_volume_direct(collision, direction, media, medium_count, background, random_state);
+                    radiance += scattered_light;
+#if defined(TAJS_INSPECT_PATH)
+                    if (primary_leg)
+                        inspect_medium();
+                    inspect_volume_light(scattered_light);
+#endif
                     if (bounce + 1u == bounce_limit)
                     {
                         break;
@@ -419,7 +447,11 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             const bool show_environment = primary_leg ? visible_background_enabled() : environment_lighting_enabled();
             if (show_environment && (!medium_transport || medium_count == 0u || incident_medium.explicit_extinction))
             {
-                radiance += throughput * (primary_leg ? visible_environment_radiance(direction) : environment_radiance(direction));
+                const float3 miss = throughput * (primary_leg ? visible_environment_radiance(direction) : environment_radiance(direction));
+                radiance += miss;
+#if defined(TAJS_INSPECT_PATH)
+                inspect_miss(primary_leg, miss);
+#endif
             }
             break;
         }
@@ -452,6 +484,11 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
             emission_weight = continuation_emission_weight(mesh_light_count, hit, direction, previous_reflection_pdf);
         }
         radiance += throughput * material.emission * emission_weight;
+#if defined(TAJS_INSPECT_PATH)
+        inspect_emission(primary_leg, throughput * material.emission * emission_weight,
+                material.pbr.unlit ? throughput * material.pbr.base_color : float3(0.0));
+        inspect_direct_throughput(throughput);
+#endif
         if (material.pbr.unlit)
         {
             break;
@@ -526,6 +563,9 @@ float3 path_sample<let optical_surface : bool, let medium_transport : bool>(floa
         origin = hit.position + material.geometric_normal * (changes_side ? -bias : bias);
         direction = continuation;
     }
+#if defined(TAJS_INSPECT_PATH)
+    inspect_radiance(radiance);
+#endif
     // A hidden camera miss has no sky pass, including its finite fog column.
     if (atmosphere_distance >= 0.0 || visible_background_enabled())
         radiance = view_atmosphere(radiance, primary_origin, primary_direction, atmosphere_distance);
@@ -622,6 +662,13 @@ uint queue_slot(uint side, uint index)
 {
     return 8u + path_max_bounces * bounce_bytes + 8u * (side * packet_count() + index);
 }
+
+#if defined(TAJS_INSPECT_PATH)
+void inspect_lane(uint id)
+{
+    select_sample(path_origin + uint2(id % path_extent.x, id / path_extent.x), id < path_extent.x * path_extent.y);
+}
+#endif
 
 bool work_id(uint lane, out uint id)
 {
@@ -720,6 +767,10 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool, 
             PathWork work = paths[id + offset * path_extent.x * path_extent.y];
             winner = work.winner;
             float3 radiance = work.radiance;
+#if defined(TAJS_INSPECT_PATH)
+            select_sample(pixel, offset == 0u);
+            inspect_radiance(radiance);
+#endif
             if (work.atmosphere_distance >= 0.0 || visible_background_enabled())
                 radiance = view_atmosphere(radiance, origin, direction, work.atmosphere_distance);
             sum += all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
@@ -727,7 +778,7 @@ float4 trace_reference<let optical_surface : bool, let medium_transport : bool, 
         }
         sum += path_sample<optical_surface, medium_transport>(origin, direction, near_distance, far_distance,
                 bounce_limit, random_state, raster_primary, int2(pixel),
-#if defined(TAJS_PATH_FIRST_HIT)
+#if defined(TAJS_INSPECT_PATH)
                 offset,
 #endif
                 winner);
@@ -888,7 +939,8 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
         hit = interactions[id].hit;
         material = ray_surface_material(hit, -work.direction, false, !primary || surface_emission_enabled());
     }
-#if defined(TAJS_PATH_FIRST_HIT)
+#if defined(TAJS_INSPECT_PATH)
+    inspect_lane(id);
     if (primary && id < path_extent.x * path_extent.y)
     {
         const uint2 pixel = path_origin + uint2(id % path_extent.x, id / path_extent.x);
@@ -904,8 +956,14 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
     if (!found)
     {
         if (primary ? visible_background_enabled() : environment_lighting_enabled())
-            paths[id].radiance = work.radiance + work.throughput *
+        {
+            const float3 miss = work.throughput *
                     (primary ? visible_environment_radiance(work.direction) : environment_radiance(work.direction));
+            paths[id].radiance = work.radiance + miss;
+#if defined(TAJS_INSPECT_PATH)
+            inspect_miss(primary, miss);
+#endif
+        }
         paths[id].found = 0u;
         return;
     }
@@ -915,6 +973,10 @@ void PathShade(uint3 lane : SV_DispatchThreadID)
     if (work.previous_pdf > 0.0 && any(material.emission > 0.0))
         emission_weight = continuation_emission_weight(path_mesh_count(), hit, work.direction, work.previous_pdf);
     paths[id].radiance = work.radiance + work.throughput * material.emission * emission_weight;
+#if defined(TAJS_INSPECT_PATH)
+    inspect_emission(primary, work.throughput * material.emission * emission_weight,
+            material.pbr.unlit ? work.throughput * material.pbr.base_color : float3(0.0));
+#endif
     paths[id].found = material.pbr.unlit ? 0u : 1u;
     if (pbr_thin_scatter(material.pbr) == 0.0)
         material.pbr.transmission = 0.0;
@@ -944,6 +1006,10 @@ void PathShadow(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
     PathMedium media[path_medium_capacity] = {};
     PathInteraction surface = interactions[id];
     float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
+#if defined(TAJS_INSPECT_PATH)
+    inspect_lane(id);
+    inspect_direct_throughput(work.throughput);
+#endif
     uint winner = work.winner;
     paths[id].radiance = work.radiance + work.throughput * path_direct_lighting<false>(surface.hit, surface.material,
             opaque_boundary(surface.material.pbr.ior), path_air(), path_air(), media, 0u, path_air(), -work.direction,
@@ -970,8 +1036,13 @@ void PathMeshLight(uint3 lane : SV_DispatchThreadID, uint local : SV_GroupIndex)
         return;
     PathWork work = paths[id];
     float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
-    paths[id].radiance = work.radiance + work.throughput * path_mesh_radiance(surface.hit, surface.material,
+    const float3 mesh = work.throughput * path_mesh_radiance(surface.hit, surface.material,
             boundary, -work.direction, bias, count, work.rng, enabled, false);
+    paths[id].radiance = work.radiance + mesh;
+#if defined(TAJS_INSPECT_PATH)
+    inspect_lane(id);
+    inspect_mesh(iteration == 0u, mesh);
+#endif
 }
 
 bool continue_path(uint id)
@@ -983,6 +1054,9 @@ bool continue_path(uint id)
     float bias = ray_hit_bias(surface.hit, surface.material.geometric_normal, work.direction);
     float3 continuation, weight;
     bool refracts;
+#if defined(TAJS_INSPECT_PATH)
+    inspect_lane(id);
+#endif
     bool scattered = path_scatter<false, false, false>(surface.hit, surface.material, opaque_boundary(surface.material.pbr.ior),
             path_air(), -work.direction, bias, iteration == 0u, path_mesh_count(), false,
             work.throughput, work.radiance, work.rng, continuation, weight, refracts, work.previous_pdf);

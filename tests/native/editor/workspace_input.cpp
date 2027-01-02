@@ -657,6 +657,37 @@ TEST(EditorInputDesktop, TimingHudUsesVisibleRowsEvenWithoutNewFrames) {
     next->path_samples_total = 5;
     workspace.set_completed_frame(next);
     EXPECT_EQ(find("viewport.samples")->label, L"Path Transport · 5 spp");
+    // A canceled pick can complete between the next click and its own
+    // recording. Even the same view and pixel must not accept that sample.
+    auto& inspector = level->path_inspector;
+    auto  activate = [&] { return workspace.semantic_tree().perform("viewport.inspect", ui::Action::Activate); };
+    ASSERT_TRUE(activate());
+    ASSERT_TRUE(inspector.armed);
+    inspector.pick(.25F, .5F);
+    inspector.pending->frame_id = 71;
+    ASSERT_TRUE(activate());
+    EXPECT_FALSE(inspector.active());
+    ASSERT_TRUE(activate());
+    inspector.pick(.25F, .5F);
+    auto stale = std::make_shared<renderer::CompletedRenderFrame>(*next);
+    stale->frame_id = 71;
+    stale->plan.effective.path_pixel = std::array{8U, 16U};
+    stale->path_inspection.emplace().pixel = *stale->plan.effective.path_pixel;
+    inspector.complete(stale);
+    EXPECT_FALSE(inspector.pinned);
+    ASSERT_TRUE(inspector.pending);
+    inspector.pending->frame_id = 72;
+    inspector.complete(stale);
+    EXPECT_FALSE(inspector.pinned);
+    auto accepted = std::make_shared<renderer::CompletedRenderFrame>(*stale);
+    accepted->frame_id = 72;
+    inspector.complete(accepted);
+    workspace.set_completed_frame(accepted);
+    EXPECT_TRUE(find("viewport.inspection.pixel"));
+    inspector.complete(next);
+    EXPECT_EQ(inspector.pinned, accepted);
+    ASSERT_TRUE(activate());
+    EXPECT_FALSE(inspector.active());
 }
 
 TEST(EditorInputDesktop, FailedPreferencePublicationRetainsDraft) {

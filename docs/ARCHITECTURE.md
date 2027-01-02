@@ -2314,17 +2314,30 @@ compute. Check the selected shaders in Diagnostics. A recorded indirect
 dispatch can have zero active groups. Ray counters describe a separate
 replay and cannot establish the wavefront queue population.
 
-For a native first-hit check, set `FrameOptions::path_pixel` to an
-internal render pixel. The opaque wavefront shading kernel or fused
-integrator records the first new camera sample in
-`CompletedRenderFrame::path_first_hit`. The record distinguishes a miss
-from a hit with position, side, UV, surface row and evaluated material
-inputs. Interpret the row within that frame's Scene publication. Software
-rays supply the source triangle directly. Raster uses the visibility
-identity from the same frame for that detail. A cached image has no new
-sample and no record. The diagnostic preserves the execution mode and
-sample sequence. It excludes optical and thin transport, all-hit light
-selection and simultaneous ray counters. Use ordinary shaders for timing.
+In an Edit viewport using Path Transport or Path Reference, choose
+**Inspect path** beside the sample count and pick a pixel. **Restart &
+inspect** restarts a finished view on pick. The panel pins the first new
+sample while accumulation continues. Dismiss it to pick again. Pixel
+coordinates refer to the internal render grid. Disable ray counters first
+because both instruments use the same diagnostic binding.
+
+Native callers set `FrameOptions::path_pixel` for one recording. The
+wavefront or fused integrator writes `CompletedRenderFrame::path_inspection`.
+The camera intersection distinguishes a miss from a hit with position,
+side, UV, surface row and evaluated material inputs. Interpret the row
+within that frame's Scene publication. Software rays supply the source
+triangle directly. Raster uses the visibility identity from that frame.
+A cached image has no new sample and no record.
+
+The RGB rows follow the [first scattering event](DESIGN.md#light-transport),
+which can differ from the first intersection. Analytic light at the first
+surface splits into direct diffuse and specular. A reflected continuation
+or sampled mesh emitter splits by the receiving lobes' RGB response at the
+actual direction, including their common sampling weights. Later events
+retain that classification. Transmission and medium scattering have their
+own rows. Null crossings and pure attenuation preserve the term behind
+them. The raw total comes from the integrator before atmosphere, averaging,
+reconstruction and display. Use ordinary shaders for timing.
 
 BVH8 traversal intersects two groups of four child boxes at a time.
 The ray signs select near and far byte planes before decoding. Parallel axes
@@ -2681,6 +2694,15 @@ Indirect passes may approximate the response using one guide. Secondary
 intersections and Path Reference use the ordinary rule. These opt-in
 approximations do not move a hit, change a geometric horizon or
 establish a physically correct distribution.
+
+Camera switches select contributions at the first receiver. A traced composable
+reflection or probe still evaluates the secondary receiver's own lobes,
+emission and analytic lighting. Incident environment remains a shared
+input. Glossy hits follow the requested shadow policy even if the primary
+receiver needs no shadow map. Probes always test direct visibility.
+Screen estimates use the visible surface's lighting buffers. A separate
+source can retain hidden emission, but missing direct lobes and off-screen
+light paths cannot be recovered from those buffers.
 
 Primary and secondary composable hits share the direct response and
 approximate absorption through a slab. Both scale mesh-space
@@ -3146,7 +3168,7 @@ Storage can outlive valid data. Scratch buffers never authorize a cache hit.
 | GpuAtmosphere per view | Medium tables, directional sky and filtered lighting for the evaluated sky recipe | Retain the latest set. Rebuild changed inputs. Only continuous interactive playback may lag the filtered lighting by up to three updates. |
 | DiffuseProbes per view | World cell stamps, spacing, radius and known lighting coverage | Admit the atlas on first use and retain it across idle frames. Scroll overlapping cells in two neighborhoods. Replace the least recently used neighborhood. Invalidate influenced cells or refresh fully on unknown reach or changed shading. |
 | Reflection scheduling per view | Previously sampled slots in a stable unjittered view | Rotate through the retained target. Reject changed inputs, allocation, unsettled lighting or an intervening incompatible frame. |
-| SecondaryCache per view | Exact secondary direct response for matching hit, bias, enabled lobes, visibility and publication | Read only the previous bank. Never reinsert reused answers. Drop both banks on disable, layout change or history reset. |
+| SecondaryCache per view | Exact secondary direct response for matching hit, bias, visibility and publication | Read only the previous bank. Never reinsert reused answers. Drop both banks on disable, layout change or history reset. |
 | ViewHistory and FSR per view | Reprojectable color and guides for the same unjittered projection, clip range and effective lighting | Keep provider storage while compatible. Reject discontinuities, provider changes, changed shadow coverage or probe updates. Ordinary camera motion uses reprojection and per-pixel rejection. |
 | ViewHistory path accumulation per view | Completed samples for a fixed scene, camera, medium, contribution selection and estimator | Keep the latest batch across idle frames. Restart on changed inputs. Only light proposal reprojection may carry a validated proposal through motion for one frame independently of radiance. |
 | EyeAdaptation per view | Exposure from the preceding metered frame | Keep one meter through motion. Reset on bypass or a surface history cut. |

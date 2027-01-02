@@ -1,6 +1,7 @@
 #include "tests/support/imported_panel.h"
 #include "tests/support/environment.h"
 #include "tests/support/graphics.h"
+#include "tests/support/path_inspection.h"
 #include "tests/support/primary_cases.h"
 #include "tests/support/render_fixture.h"
 #include "tests/support/tm1_specular.h"
@@ -521,7 +522,7 @@ std::array<double, 2> camera_offset(unsigned x, unsigned y, bool software) {
 }
 
 void inspect_path(Renderer& view, scene::Camera const& camera, FrameOptions frame, PanelProbe const& p,
-                  platform::LinearImage const& ordinary, PathFirstHit& hit) {
+                  platform::LinearImage const& ordinary, PathSampleInspection& hit) {
     auto const previous = view.latest_completed_frame();
     frame.path_pixel = std::array{p.x, p.y};
     // A synchronous replay can retain the finished image, even across a
@@ -537,21 +538,22 @@ void inspect_path(Renderer& view, scene::Camera const& camera, FrameOptions fram
     ASSERT_EQ(completed->plan.primary.effective, previous->plan.primary.effective);
     ASSERT_FALSE(completed->ray_counters.instrumented);
     if (frame.path_wavefront) {
-        ASSERT_TRUE(std::ranges::contains(completed->path_kernels, "PathShade-compressed8-first-hit.dxil"));
+        ASSERT_TRUE(std::ranges::contains(completed->path_kernels, "PathShade-compressed8-inspect.dxil"));
     } else {
-        ASSERT_TRUE(completed->shader_variant().ends_with("-first-hit.dxil"));
+        ASSERT_TRUE(completed->shader_variant().ends_with("-inspect.dxil"));
     }
-    ASSERT_TRUE(completed->path_first_hit);
-    hit = *completed->path_first_hit;
+    ASSERT_TRUE(completed->path_inspection);
+    hit = *completed->path_inspection;
     ASSERT_EQ(hit.pixel, *frame.path_pixel);
     EXPECT_EQ(hit.sample, 0U);
     auto const inspected = view.capture_linear();
+    test::check_path_sample(*completed, inspected);
     for (unsigned c = 0; c < 3; ++c) {
         auto const index = 4 * p.pixel() + c;
         auto const value = ordinary.pixels.at(index);
         EXPECT_NEAR(inspected.pixels.at(index), value, value == 0 ? 0 : .002 * std::abs(value) + 1e-6);
     }
-    ASSERT_EQ(hit.state, p.id ? PathFirstHit::State::Hit : PathFirstHit::State::Miss);
+    ASSERT_EQ(hit.state, p.id ? PathSampleInspection::State::Hit : PathSampleInspection::State::Miss);
     if (!p.id)
         return;
     bool const software = frame.software_primary();
@@ -588,7 +590,7 @@ void check_panel_lighting(Renderer& view, scene::Camera const& camera, PanelProb
             ASSERT_EQ(completed->scene_revision, revision);
             ASSERT_EQ(completed->render_width, 256U);
             ASSERT_EQ(completed->render_height, 128U);
-            ASSERT_FALSE(completed->path_first_hit);
+            ASSERT_FALSE(completed->path_inspection);
             auto const& plan = completed->plan;
             ASSERT_EQ(plan.effective.path_wavefront, path);
             ASSERT_TRUE(plan.available() && provider.matches(plan));
@@ -651,7 +653,7 @@ void check_panel_lighting(Renderer& view, scene::Camera const& camera, PanelProb
                 view.draw(camera, control);
                 auto const ordinary = view.capture_linear();
                 auto const baseline = view.latest_completed_frame();
-                ASSERT_FALSE(baseline->path_first_hit);
+                ASSERT_FALSE(baseline->path_inspection);
                 ASSERT_EQ(baseline->plan.effective.path_wavefront, wave);
                 ASSERT_TRUE(provider.matches(baseline->plan));
                 ASSERT_EQ(baseline->path_sample_begin, 0U);
@@ -659,7 +661,7 @@ void check_panel_lighting(Renderer& view, scene::Camera const& camera, PanelProb
                 std::cout << "TajsPT control " << provider.label << " " << baseline->shader_variant() << '\n';
                 for (auto const& p : probes) {
                     SCOPED_TRACE(p.pixel());
-                    PathFirstHit hit;
+                    PathSampleInspection hit;
                     ASSERT_NO_FATAL_FAILURE(inspect_path(view, camera, control, p, ordinary, hit));
                     for (unsigned c = 0; c < 3; ++c) {
                         auto const expected = p.id ? .9216 * p.base[c] + .16 : 0.;
@@ -697,11 +699,9 @@ void light_panel(scene::RenderWorldSnapshot& world) {
     world.environment.strength = 0;
 }
 
-TEST(EditorImportedPanelGpu, MatchedPrimaryLighting) {
-    scene::RenderWorldSnapshot world;
+void accounting_panel(scene::RenderWorldSnapshot& world, PanelProbes& probes) {
     ASSERT_NO_FATAL_FAILURE(reopened_panel(Panel::Mask, world));
     light_panel(world);
-    auto const& camera = world.camera;
     world.bounds.max.z = .25F;
     auto binding = world.sections.front().material.base_color_texture;
     auto mask = platform::decode_texture_image(binding.image->bytes());
@@ -710,7 +710,6 @@ TEST(EditorImportedPanelGpu, MatchedPrimaryLighting) {
     auto image = std::make_shared<assets::ImageAsset>();
     image->encoded = platform::encode_texture_png(mask);
     binding.image = image;
-    PanelProbes probes{};
     world.sections.reserve(4);
     for (unsigned i = 0; i < 2; ++i) {
         auto&          row = world.sections[i];
@@ -733,6 +732,118 @@ TEST(EditorImportedPanelGpu, MatchedPrimaryLighting) {
         probes[left ? 1 : 3] = {x, 38, back.id, 3, i + 3, .25F, {.875, .5, .125}};
     }
     probes[4] = {128, 64, 0, 0, 0, 0, {}};
+}
+
+TEST(EditorImportedPanelGpu, RawContributionAccounting) {
+    using enum TransportTerm;
+    scene::RenderWorldSnapshot world;
+    PanelProbes                probes{};
+    ASSERT_NO_FATAL_FAILURE(accounting_panel(world, probes));
+    world.environment.strength = 1;
+    for (auto& row : world.sections) {
+        row.material.unlit = row.transform._41 > 0;
+        if (!row.material.unlit)
+            row.material.emission = {.25F, .125F, .0625F};
+    }
+    graphics::Device device(test::validation());
+    Renderer         view(device, test::shader_assets());
+    view.resize(256, 128);
+    view.set_world(world, true);
+    for (auto primary : test::primary_cases) {
+        SCOPED_TRACE(primary.label);
+        auto frame = panel_frame();
+        primary.apply(frame);
+        frame.environment_lighting = true;
+        auto draw = [&] {
+            view.reset_surface_history();
+            view.draw(world.camera, frame);
+            EXPECT_TRUE(view.frame_plan().available() && primary.matches(view.frame_plan()));
+            return view.capture_linear();
+        };
+        // At fixed visibility the only switch-independent radiance is
+        // the right panel's unlit color. Never add that baseline twice.
+        auto isolate = [&](bool emission, bool direct_d, bool direct_s, bool indirect_d, bool indirect_s, bool sky) {
+            frame.surface_emission = emission;
+            frame.direct_diffuse = direct_d;
+            frame.direct_specular = direct_s;
+            frame.diffuse_indirect = indirect_d ? scene::DiffuseIndirect::Environment : scene::DiffuseIndirect::Off;
+            frame.specular_indirect = indirect_s ? scene::SpecularIndirect::Environment : scene::SpecularIndirect::Off;
+            frame.visible_background = sky;
+            return draw();
+        };
+        auto const base = isolate(false, false, false, false, false, false);
+        auto const parts = std::array{isolate(true, false, false, false, false, false), isolate(false, true, false, false, false, false),
+                                      isolate(false, false, true, false, false, false), isolate(false, false, false, true, false, false),
+                                      isolate(false, false, false, false, true, false), isolate(false, false, false, false, false, true)};
+        auto const hidden = isolate(true, true, true, true, true, false);
+        auto const all = isolate(true, true, true, true, true, true);
+        for (auto const& p : probes) {
+            for (unsigned c = 0; c < 3; ++c) {
+                unsigned const offset = p.pixel() * 4 + c;
+                double const   baseline = base.pixels.at(offset);
+                EXPECT_PRED2(test::matches_radiance, baseline, p.x == 152 ? p.base[c] : 0.);
+                double total = baseline;
+                for (auto const& part : parts)
+                    total += part.pixels[offset] - baseline;
+                double const expected = all.pixels[offset];
+                EXPECT_PRED2(test::matches_radiance, total, expected);
+                EXPECT_EQ(hidden.pixels[offset], p.id ? expected : 0.);
+                if (p.x == 24) {
+                    for (unsigned i = 0; i < 5; ++i)
+                        EXPECT_GT(parts[i].pixels[offset], 0);
+                    EXPECT_FALSE(test::matches_radiance(total + parts[3].pixels[offset], expected));
+                    EXPECT_FALSE(test::matches_radiance(total - parts[1].pixels[offset], expected));
+                } else if (!p.id)
+                    EXPECT_GT(expected, 0);
+            }
+        }
+        // With paths, removing a lobe can change the proposal. Inspect
+        // the actual mixed response of one path instead of adding reruns.
+        frame.path_transport = true;
+        frame.reference_bounces = 2;
+        for (bool wave : {true, false}) {
+            frame.path_wavefront = wave;
+            frame.path_pixel.reset();
+            frame.visible_background = true;
+            auto const ordinary = draw();
+            bool       mixed = false;
+            for (auto const& p : probes) {
+                SCOPED_TRACE(std::format("wave={} pixel={},{}", wave, p.x, p.y));
+                frame.path_pixel = std::array{p.x, p.y};
+                for (bool sky : {true, false}) {
+                    frame.visible_background = sky;
+                    auto const image = draw();
+                    auto const completed = view.latest_completed_frame();
+                    ASSERT_EQ(completed->plan.effective.path_wavefront, wave);
+                    ASSERT_NO_FATAL_FAILURE(test::check_path_sample(*completed, image, !p.id ? Background : p.x == 152 ? Unlit : Count));
+                    auto const& sample = *completed->path_inspection;
+                    for (unsigned c = 0; c < 3; ++c) {
+                        double const expected = p.id || sky ? ordinary.pixels.at(4 * p.pixel() + c) : 0.;
+                        EXPECT_PRED2(test::matches_radiance, sample.radiance[c], expected);
+                        if (!p.id && sky)
+                            EXPECT_GT(sample.term(Background)[c], 0);
+                        if (p.x == 152)
+                            EXPECT_PRED2(test::matches_radiance, sample.term(Unlit)[c], p.base[c]);
+                        if (p.x != 24)
+                            continue;
+                        EXPECT_EQ(sample.term(Emission)[c], .25F / (1U << c));
+                        // Same analytic normal-incidence control as M2.1.
+                        EXPECT_PRED2(test::matches_radiance, sample.term(DirectDiffuse)[c], .9216 * p.base[c]);
+                        EXPECT_PRED2(test::matches_radiance, sample.term(DirectSpecular)[c], .16);
+                        mixed |= sample.term(IndirectDiffuse)[c] > 0 && sample.term(IndirectSpecular)[c] > 0;
+                    }
+                }
+            }
+            EXPECT_TRUE(mixed);
+        }
+    }
+}
+
+TEST(EditorImportedPanelGpu, MatchedPrimaryLighting) {
+    scene::RenderWorldSnapshot world;
+    PanelProbes                probes{};
+    ASSERT_NO_FATAL_FAILURE(accounting_panel(world, probes));
+    auto const&      camera = world.camera;
     graphics::Device device(test::validation());
     Renderer         view(device, test::shader_assets());
     view.resize(256, 128);
@@ -756,14 +867,25 @@ TEST(EditorImportedPanelGpu, MatchedPrimaryLighting) {
     view.draw(camera, frame);
     auto const first = view.latest_completed_frame();
     ASSERT_EQ(first->path_samples_generated, 2U);
-    ASSERT_TRUE(first->path_first_hit);
-    EXPECT_EQ(first->path_first_hit->sample, 0U);
-    EXPECT_NEAR(first->path_first_hit->position[0], (24 + .34772146 - 128) / 48, .0001);
+    ASSERT_TRUE(first->path_inspection);
+    EXPECT_EQ(first->path_inspection->sample, 0U);
+    EXPECT_NEAR(first->path_inspection->position[0], (24 + .34772146 - 128) / 48, .0001);
     view.draw(camera, frame);
     auto const cached = view.latest_completed_frame();
     EXPECT_EQ(cached->path_samples_generated, 0U);
-    EXPECT_FALSE(cached->path_first_hit);
-    EXPECT_TRUE(first->path_first_hit);
+    EXPECT_FALSE(cached->path_inspection);
+    EXPECT_TRUE(first->path_inspection);
+
+    // Attaching the diagnostic to a live batch must neither restart the
+    // mean nor accumulate entries from the second lane of the batch.
+    frame.reference_samples = 4;
+    view.draw(camera, frame);
+    auto const later = view.latest_completed_frame();
+    ASSERT_TRUE(later->path_inspection);
+    EXPECT_EQ(later->path_inspection->sample, 2U);
+    EXPECT_EQ(later->path_samples_total, 4U);
+    EXPECT_EQ(later->path_inspection->radiance, first->path_inspection->radiance);
+    EXPECT_EQ(later->path_inspection->contributions, first->path_inspection->contributions);
 
     // Check both general opaque kernels with a second bounce. This chart
     // has no mesh emitters. Only shader selection and the first hit are
@@ -785,10 +907,10 @@ TEST(EditorImportedPanelGpu, MatchedPrimaryLighting) {
         bool const compressed = traversal == scene::RayTraversalMethod::Compressed8;
         ASSERT_EQ(other.latest_completed_frame()->shader_variant(),
                   compressed ? "TraceReferenceOpaque-compressed8.dxil" : "TraceReferenceOpaque.dxil");
-        PathFirstHit hit;
+        PathSampleInspection hit;
         ASSERT_NO_FATAL_FAILURE(inspect_path(other, camera, control, probes[1], ordinary, hit));
         EXPECT_EQ(other.latest_completed_frame()->shader_variant(),
-                  compressed ? "TraceReferenceOpaque-compressed8-first-hit.dxil" : "TraceReferenceOpaque-first-hit.dxil");
+                  compressed ? "TraceReferenceOpaque-compressed8-inspect.dxil" : "TraceReferenceOpaque-inspect.dxil");
     }
 }
 
@@ -836,7 +958,7 @@ TEST(EditorImportedPanelGpu, MatchedAuthoredFootprints) {
                 ASSERT_TRUE(provider.matches(completed->plan));
                 ASSERT_EQ(completed->plan.integrates_paths(), path);
                 ASSERT_EQ(completed->plan.effective.path_wavefront, wave);
-                ASSERT_FALSE(completed->path_first_hit);
+                ASSERT_FALSE(completed->path_inspection);
                 auto const ordinary = view.capture_linear();
                 for (unsigned x : {17U, 21U}) {
                     PanelProbe const p{x, 38, row.id, row.primitive, left + 1, 0, {linear_code(224), linear_code(42), linear_code(33)}};
@@ -846,7 +968,7 @@ TEST(EditorImportedPanelGpu, MatchedAuthoredFootprints) {
                     EXPECT_NEAR(guide, center, 2.);
                     double rough = guide;
                     if (path) {
-                        PathFirstHit hit;
+                        PathSampleInspection hit;
                         ASSERT_NO_FATAL_FAILURE(inspect_path(view, camera, frame, p, ordinary, hit));
                         auto const [dx, dy] = camera_offset(x, p.y, software);
                         rough = 255. * hit.roughness;

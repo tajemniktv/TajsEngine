@@ -57,6 +57,7 @@ public:
     void begin(ID3D12GraphicsCommandList& list) const;
     void resolve(ID3D12GraphicsCommandList& list) const;
     [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS address() const { return counters_->GetGPUVirtualAddress(); }
+    [[nodiscard]] ID3D12Resource* resource() const { return counters_.Get(); }
     void read_into(std::span<std::byte> destination) const;
 
 private:

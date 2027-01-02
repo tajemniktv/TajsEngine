@@ -776,7 +776,8 @@ FramePlan plan_passes(FrameOptions requested, FrameAvailability const& published
         plan.effective.path_width = plan.effective.path_height = 0;
         plan.effective.path_scale = 1.F;
     }
-    plan.effective.path_restart_at_target = plan.integrates_paths() && requested.output != Output::PathReference &&
+    plan.effective.path_restart_at_target = plan.integrates_paths() &&
+                                            (requested.output != Output::PathReference || requested.path_pixel) &&
                                             !requested.continuous_reference && requested.path_restart_at_target;
     if (plan.integrates_paths()) {
         using Limits = scene::RenderSettings;

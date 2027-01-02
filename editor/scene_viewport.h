@@ -158,6 +158,7 @@ public:
         std::shared_ptr<application::PlayFrame const> play;
         std::optional<renderer::InteractiveWorld>     world;
         renderer::FrameOptions                        frame;
+        std::weak_ptr<PathPick>                       pick;
         scene::Camera                                 camera;
         std::optional<scene::Bounds>                  selection;
         std::vector<renderer::OverlayTriangle>        overlay;
@@ -174,6 +175,7 @@ public:
     [[nodiscard]] bool temporal_pending() const { return renderer_ && renderer_->renderer && renderer_->renderer->temporal_pending(); }
     [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving);
     [[nodiscard]] std::uint64_t diagnostics_id() const { return renderer_ ? renderer_->id.load() : 0; }
+    void request_sample() { dirty_ = configuration_changed_ = true; }
     void invalidate_overlay() { overlay_dirty_ = true; }
     void retry_pipelines() { retry_ = dirty_ = true; }
     void camera_moved();

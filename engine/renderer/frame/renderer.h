@@ -259,8 +259,7 @@ private:
         bool operator==(ReflectionHistoryKey const&) const = default;
     };
     struct ProbeInputs {
-        bool direct_diffuse, direct_specular, transmission;
-        bool environment, specular, reduced_normals;
+        bool environment, reduced_normals;
         bool operator==(ProbeInputs const&) const = default;
     };
     std::optional<ProbeInputs>               probe_inputs_;

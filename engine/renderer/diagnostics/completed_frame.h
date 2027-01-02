@@ -69,9 +69,9 @@ struct RenderWorkload {
     std::array<GeometrySubmissions, static_cast<unsigned>(Stage::Count)> submissions{};
 };
 
-// Shared with record_first_hit in path_reference.slang. Row indices are
+// Shared with the path inspection shaders. Row indices are
 // local to this publication. Raster supplies triangle identity separately.
-struct PathFirstHit {
+struct PathSampleInspection {
     enum class State : unsigned { Unwritten, Miss, Hit };
     std::array<unsigned, 2> pixel{};
     State                   state{};
@@ -84,8 +84,13 @@ struct PathFirstHit {
     std::array<float, 3>    normal{};
     float                   ior{};
     std::array<float, 2>    uv{};
+    using RGB = std::array<float, 3>;
+    std::array<RGB, static_cast<unsigned>(TransportTerm::Count)> contributions{};
+    RGB                                                          radiance{}; // Independent actual integrator result before atmosphere.
+    RGB const& term(TransportTerm t) const { return contributions.at(static_cast<unsigned>(t)); }
 };
-static_assert(sizeof(PathFirstHit) == 88);
+static_assert(offsetof(PathSampleInspection, contributions) == 88 && offsetof(PathSampleInspection, radiance) == 196);
+static_assert(sizeof(PathSampleInspection) == 208);
 
 // Published only after its owning queue reaches a terminal state. Consumers own
 // const snapshots; no fields borrow renderer slots, current settings or a scene.
@@ -140,7 +145,7 @@ struct CompletedRenderFrame {
     std::vector<GeometryInterval>       geometry_intervals;
     RayCounterResult                    ray_counters;
     std::optional<ShadowReceiverSample> shadow_receiver{};
-    std::optional<PathFirstHit>         path_first_hit{};
+    std::optional<PathSampleInspection> path_inspection{};
     RenderWorkload                      workload;
 
     // Smoothed start-to-start interval of successful recordings from this

@@ -1,5 +1,6 @@
 #include "tests/support/primary_cases.h"
 #include "tests/support/graphics.h"
+#include "tests/support/path_inspection.h"
 #include "engine/assets/density_grid.h"
 #include "engine/assets/absorption_spectrum.h"
 #include "tests/support/render_fixture.h"
@@ -475,6 +476,19 @@ void camera_medium(renderer::Renderer& viewer) {
            "Authored camera medium must attenuate the first segment even when its visible endpoint is unlit");
     renderer::FrameOptions frame;
     frame.output = renderer::Output::PathReference;
+    auto inspect = [&](renderer::TransportTerm term) {
+        renderer::FrameOptions single;
+        single.output = renderer::Output::PathReference;
+        single.reference_samples = single.reference_bounces = 1;
+        single.path_pixel = std::array{extent / 2, extent / 2};
+        viewer.reset_surface_history();
+        viewer.draw(world.camera, single);
+        auto const completed = viewer.latest_completed_frame();
+        ASSERT_NO_FATAL_FAILURE(test::check_path_sample(*completed, viewer.capture_linear(single.output), term));
+        for (float value : completed->path_inspection->term(term))
+            EXPECT_GT(value, 0.F);
+    };
+    inspect(renderer::TransportTerm::Unlit);
     frame.reference_samples = 32;
     frame.reference_samples_per_frame = 1;
     frame.reference_bounces = 4;
@@ -508,6 +522,7 @@ void camera_medium(renderer::Renderer& viewer) {
     light.properties.shadows = true;
     world.lights.push_back(light);
     auto const lit_gas = reference(viewer, world, 32, 1);
+    inspect(renderer::TransportTerm::Media);
     require(lit_gas[0] > 0 && lit_gas[1] > 0 && lit_gas[2] > 0,
             "An unbounded camera medium must scatter a finite local light with no ray geometry published.");
 }

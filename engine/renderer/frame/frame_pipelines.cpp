@@ -888,16 +888,16 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
     path_stage(wave_.generate, "PathGenerate");
     path_stage(wave_.advance, "PathAdvance");
     path_stage(wave_.traverse, "PathTraverse");
-    path_stage(wave_.shade, "PathShade");
-    path_stage(first_hit_shade_, "PathShade", "-compressed8-first-hit");
-    for (unsigned i = 0; i < first_hit_opaque_.size(); ++i)
-        path_stage(first_hit_opaque_[i], "TraceReferenceOpaque", std::string(layout_suffixes[i]) + "-first-hit");
-    path_stage(first_hit_without_mesh_, "TraceReferenceOpaque", "-compressed8-no-mesh-proposals-first-hit");
-    path_stage(wave_.shadow, "PathShadow");
-    path_stage(wave_.mesh_light, "PathMeshLight");
-    path_stage(wave_.continuation, "PathContinue");
-    path_stage(wave_.accumulate, "PathAccumulate");
-    auto const path_variants = [&](PathKernels& paths, char const* suffix, bool counters) {
+    for (auto* kernels : {&wave_.shading, &inspected_shading_}) {
+        auto const suffix = kernels == &wave_.shading ? "-compressed8" : "-compressed8-inspect";
+        path_stage(kernels->shade, "PathShade", suffix);
+        path_stage(kernels->shadow, "PathShadow", suffix);
+        path_stage(kernels->mesh_light, "PathMeshLight", suffix);
+        path_stage(kernels->continuation, "PathContinue", suffix);
+        path_stage(kernels->accumulate, "PathAccumulate", suffix);
+    }
+    path_stage(inspected_without_mesh_, "TraceReferenceOpaque", "-compressed8-no-mesh-proposals-inspect");
+    auto const path_variants = [&](PathKernels& paths, std::string const& suffix, bool counters) {
         auto const add = [&](Pipeline& destination, char const* entry, wchar_t const* name) {
             desc.pixel = material_shader(std::string(entry) + suffix + ".dxil");
             create_pipeline(desc, destination, counters ? "Create instrumented path pipeline" : "Create path pipeline", name);
@@ -908,8 +908,10 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
         add(paths.thin, "TraceReferenceThin", L"Path transport: thin surface");
         add(paths.light_selection, "TraceReferenceAllHits", L"Path transport with all-hit light proposals");
     };
-    for (unsigned i = 0; i < paths_.size(); ++i)
+    for (unsigned i = 0; i < paths_.size(); ++i) {
         path_variants(paths_[i], layout_suffixes[i], false);
+        path_variants(inspected_paths_[i], std::string(layout_suffixes[i]) + "-inspect", false);
+    }
     desc.pixel = material_shader("TraceReferenceOpaque-compressed8-no-mesh-proposals.dxil");
     create_pipeline(desc, opaque_compressed_without_mesh_proposals_, "Create path pipeline",
                     L"Path transport: opaque vacuum without mesh proposals");
@@ -962,12 +964,12 @@ FramePipelines::FramePipelines(RenderResources& resources, std::filesystem::path
 
 bool FramePipelines::wavefront(FramePlan const& plan, bool instrumented) const { return plan.effective.path_wavefront && !instrumented; }
 
-FramePipelines::Pipeline& FramePipelines::path_shade(FramePlan const& plan) {
-    return plan.effective.path_pixel ? first_hit_shade_ : wave_.shade;
+PathWave::Shading& FramePipelines::path_shading(FramePlan const& plan) {
+    return plan.effective.path_pixel ? inspected_shading_ : wave_.shading;
 }
 
 FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, bool instrumented) {
-    auto& paths = instrumented ? instrumented_paths_ : paths_[walk_index(plan.effective)];
+    auto& paths = instrumented ? instrumented_paths_ : (plan.effective.path_pixel ? inspected_paths_ : paths_)[walk_index(plan.effective)];
     if (plan.effective.light_selection == AnalyticLightSelection::WorldAllHits ||
         plan.effective.light_selection == AnalyticLightSelection::UniformAllHits) {
         return paths.light_selection;
@@ -978,8 +980,8 @@ FramePipelines::Pipeline& FramePipelines::path_pipeline(FramePlan const& plan, b
         return paths.thin;
     if (!instrumented && !plan.effective.mesh_light_sampling &&
         plan.effective.ray_build.traversal == scene::RayTraversalMethod::Compressed8)
-        return plan.effective.path_pixel ? first_hit_without_mesh_ : opaque_compressed_without_mesh_proposals_;
-    return plan.effective.path_pixel ? first_hit_opaque_[walk_index(plan.effective)] : paths.opaque;
+        return plan.effective.path_pixel ? inspected_without_mesh_ : opaque_compressed_without_mesh_proposals_;
+    return paths.opaque;
 }
 
 FramePipelines::Pipeline& FramePipelines::local_mask_pipeline(FramePlan const& plan) {
@@ -1204,12 +1206,13 @@ PipelinePreparation FramePipelines::prepare(FramePlan const& plan, NonTriangleTo
             add(wave_.generate);
             add(wave_.advance);
             add(wave_.traverse);
-            add(path_shade(plan));
-            add(wave_.shadow);
+            auto& shading = path_shading(plan);
+            add(shading.shade);
+            add(shading.shadow);
             if (plan.effective.mesh_light_sampling && plan.effective.reference_bounces > 1U)
-                add(wave_.mesh_light);
-            add(wave_.continuation);
-            add(wave_.accumulate);
+                add(shading.mesh_light);
+            add(shading.continuation);
+            add(shading.accumulate);
         } else
             add(path_pipeline(plan, instrument));
     }

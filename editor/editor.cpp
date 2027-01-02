@@ -923,6 +923,7 @@ private:
                 auto& runtime = scene_runtimes_.at(view->id);
                 if (completed->renderer_id == runtime.viewport.diagnostics_id()) {
                     runtime.completed_frame = completed;
+                    view->scene_state->path_inspector.complete(completed);
                     if (last_scene_availability_ != completed->plan.availability) {
                         last_scene_availability_ = completed->plan.availability;
                         availability_changed = true;
@@ -1720,8 +1721,12 @@ private:
                                    cursor.includes_cutouts, scene_view().camera, extent, overlay);
             }
 
-            return viewport.request(size, work, viewport.display_camera(scene_view()),
-                                    previewing_camera ? std::nullopt : viewport.selection_bounds(), overlay);
+            auto        snapshot = viewport.request(size, work, viewport.display_camera(scene_view()),
+                                                    previewing_camera ? std::nullopt : viewport.selection_bounds(), overlay);
+            auto const& inspector = scene_view().path_inspector;
+            if (!viewport.simulating() && inspector.output == snapshot.frame.output)
+                snapshot.pick = inspector.pending;
+            return snapshot;
         }
         return viewport.request(size, work, viewport.display_camera(scene_view()), {}, {});
     }
@@ -6322,7 +6327,13 @@ private:
     ui::InputReply viewport_pointer(ui::InputEvent const& event, ui::Rect bounds) {
         using enum ui::InputReply;
         using enum ui::InputType;
-        auto&      runtime = scene_runtime();
+        auto& runtime = scene_runtime();
+        auto& inspector = scene_view().path_inspector;
+        if (inspector.armed && event.type == PointerDown && event.button == ui::PointerButton::Left && bounds.contains(event.position)) {
+            inspector.pick((event.position.x - bounds.x) / bounds.width, (event.position.y - bounds.y) / bounds.height);
+            runtime.viewport.request_sample();
+            return Handled;
+        }
         auto&      orbit = runtime.orbit;
         bool const middle = event.button == ui::PointerButton::Middle;
         if (event.type == PointerCancel || (middle && event.type == PointerUp)) {

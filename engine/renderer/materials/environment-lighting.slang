@@ -146,12 +146,14 @@ float3 material_environment_transmission(PbrSurface material, float3 view)
 
 // Front diffuse is resolved by the caller. A refractive view layer owns
 // transmission exclusively, so its environment approximation is omitted.
-public float3 material_environment(PbrSurface material, float3 view, float3 front_diffuse, bool screen_transmission = false)
+public float3 material_environment(PbrSurface material, float3 view, float3 front_diffuse,
+        bool screen_transmission = false, bool secondary = false)
 {
     // A disabled environment leaves valid world and screen estimates intact.
     if (!environment_lighting_enabled())
         return front_diffuse;
-    const bool specular = specular_indirect_enabled();
+    const bool specular = secondary || specular_indirect_enabled();
+    const bool transmit = secondary || transmission_enabled();
     if (material.hair)
     {
         if (!specular)
@@ -192,7 +194,7 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
                 ambient += coat_weight * material.sheen_color * pbr_sheen_albedo(nv,
                         material.sheen_roughness) * environment_diffuse(material.normal);
         }
-        if (transmission_enabled())
+        if (transmit)
         {
             float3 back = material.diffuse_transmission_color * ((1.0 - material.metallic) *
                     (1.0 - material.transmission) * material.diffuse_transmission);
@@ -211,7 +213,7 @@ public float3 material_environment(PbrSurface material, float3 view, float3 fron
         ambient += material.coat * coat_radiance * pbr_environment_specular(float4(float3(pbr_dielectric_f0), 1.0),
                 nc, material.coat_roughness);
     }
-    if (transmission_enabled() && !screen_transmission)
+    if (transmit && !screen_transmission)
         ambient += material_environment_transmission(material, view);
     return ambient;
 }

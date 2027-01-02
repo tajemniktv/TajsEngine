@@ -1,6 +1,7 @@
 #include "engine/core/diagnostics/diagnostics.h"
 
 #include "editor/scene_viewport.h"
+#include "engine/graphics/diagnostics/options.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/document.h"
 
@@ -677,6 +678,13 @@ void SceneViewport::Request::prepare(SIZE size, ViewportWork& work, renderer::Re
     if (moved)
         gpu.camera_moved();
     gpu.prepare(camera, frame);
+    if (auto request = pick.lock(); request && !request->frame_id && renderer::frame_uses_path_transport(frame) &&
+                                    !graphics::graphics_diagnostics_options().ray_counters) {
+        auto const& grid = gpu.upscaling_status();
+        auto pixel = [](float uv, unsigned size) { return std::min(static_cast<unsigned>(std::clamp(uv, 0.F, 1.F) * size), size - 1U); };
+        frame.path_pixel = std::array{pixel(request->u, grid.render_width), pixel(request->v, grid.render_height)};
+        frame.path_restart_at_target = true;
+    }
     auto const status = gpu.poll_pipelines(camera, frame);
     target->set_pipeline_status(status);
     if (status.state != renderer::PipelinePreparation::State::Ready) {
@@ -689,6 +697,8 @@ void SceneViewport::Request::record(ViewportWork const& work) const {
     TAJS_PROFILE_SCOPE_CATEGORY("Viewport record", diagnostics::Category::Render);
     if (work.render) {
         target->renderer->record(camera, frame, selection ? &*selection : nullptr, overlay);
+        if (auto request = pick.lock(); request && frame.path_pixel)
+            request->frame_id = target->renderer->last_recorded_frame_id();
         target->retry_frame = false;
     } else if (work.refresh_overlay) {
         target->renderer->record_preview_overlay(selection ? &*selection : nullptr, overlay);

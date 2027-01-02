@@ -4,6 +4,7 @@
 #include "engine/assets/absorption_spectrum.h"
 #include "engine/assets/density_grid.h"
 #include "tests/support/graphics.h"
+#include "tests/support/path_inspection.h"
 #include "tests/native/renderer/direct_light_fixture.h"
 
 #include <algorithm>
@@ -210,6 +211,21 @@ TEST(RendererMeshLightsGpu, DiffuseSquareAndBlocker) {
     EXPECT_NEAR(control.mean, expected, 0.10 * expected);
     EXPECT_NEAR(mixed.mean, expected, 0.012 * expected);
     EXPECT_LT(mixed.variance, control.variance * 0.1);
+    // A mesh proposal hits emission, but reaches the eye through
+    // the same diffuse receiver as the BSDF continuation above.
+    for (bool wave : {true, false}) {
+        auto single = frame;
+        single.reference_samples = single.reference_samples_per_frame = 1;
+        single.path_wavefront = wave;
+        single.path_pixel = std::array{32U, 32U};
+        viewer.reset_surface_history();
+        viewer.draw(world.camera, single);
+        auto const done = viewer.latest_completed_frame();
+        ASSERT_EQ(done->plan.effective.path_wavefront, wave);
+        ASSERT_NO_FATAL_FAILURE(
+            test::check_path_sample(*done, viewer.capture_linear(single.output), renderer::TransportTerm::IndirectDiffuse));
+        EXPECT_GT(done->path_inspection->term(renderer::TransportTerm::IndirectDiffuse)[0], 0.F);
+    }
     // A schedule change must execute a fresh batch. Reusing the last
     // complete result would hide lost paths in the multi-sample queues.
     frame.path_wavefront = true;

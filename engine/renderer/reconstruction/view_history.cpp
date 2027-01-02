@@ -266,23 +266,27 @@ void ViewHistory::record_wave(ID3D12GraphicsCommandList& list, unsigned rows, un
         Device::order_uav(list, queues_.Get(), sync);
         auto const run = [&](auto const& pipeline, char const* label) {
             Device::order_uav(list, work_.Get(), sync);
+            if (wave.inspection)
+                Device::order_uav(list, wave.inspection, sync);
             auto const detail = gpu_detail(list, label);
             list.SetPipelineState(pipeline.Get());
             list.ExecuteIndirect(&dispatch, 1U, arguments_.Get(), 0U, nullptr, 0U);
         };
         if (bounce || !path_raster_primary_)
             run(wave.traverse, "Path traversal");
-        run(wave.shade, "Path shading");
-        run(wave.shadow, "Path shadow");
+        run(wave.shading.shade, "Path shading");
+        run(wave.shading.shadow, "Path shadow");
         if (bounce + 1U < path_bounces_) {
             if (mesh_lights)
-                run(wave.mesh_light, "Path mesh light");
-            run(wave.continuation, "Path continuation");
+                run(wave.shading.mesh_light, "Path mesh light");
+            run(wave.shading.continuation, "Path continuation");
         }
         Device::transition(list, *arguments_.Get(), indirect, storage);
     }
     Device::order_uav(list, work_.Get(), sync);
-    grid(wave.accumulate, "Path accumulation");
+    if (wave.inspection)
+        Device::order_uav(list, wave.inspection, sync);
+    grid(wave.shading.accumulate, "Path accumulation");
     if (readback) {
         Device::transition(list, *queues_.Get(), storage, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list.CopyBufferRegion(readback, 0U, queues_.Get(), 8U, path_bounces_ * sizeof(PathBounceCounters));
